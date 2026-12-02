@@ -840,4 +840,86 @@ p.query(`
   CREATE INDEX IF NOT EXISTS page_views_user_idx ON page_views (user_id, started_at DESC);
   CREATE INDEX IF NOT EXISTS page_views_lesson_idx ON page_views (lesson_id) WHERE lesson_id IS NOT NULL;
 
+  -- Lecture video (docs/media/ARCHITECTURE.md 7.1): the same statements as
+  -- MEDIA_TABLES in src/lib/server/feature-tables.ts, which the app also runs as it
+  -- starts, whether or not MEDIA_PIPELINE is on. The generic media tables come
+  -- first and lesson_media last, so the media part can be lifted without it.
+  -- An uploaded video. university_id has no foreign key on purpose: an asset of a
+  -- deleted university must stop matching its courses, not become a platform video.
+  CREATE TABLE IF NOT EXISTS media_assets (
+    id UUID PRIMARY KEY,
+    university_id INT NULL,
+    owner_user_id INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('video','audio')),
+    status VARCHAR(24) NOT NULL CHECK (status IN ('awaiting_upload','uploading','uploaded','processing','ready','failed','rejected','quarantined','deleting','deleted')),
+    source_key TEXT NOT NULL,
+    container VARCHAR(8) NOT NULL CHECK (container IN ('webm','mp4','mov','mkv')),
+    source VARCHAR(16) NOT NULL CHECK (source IN ('file','recording')),
+    file_name VARCHAR(200) NULL,
+    source_bytes BIGINT NULL,
+    duration_ms INT NULL,
+    upload_id TEXT NULL,
+    current_render_id UUID NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ NULL
+  );
+  CREATE INDEX IF NOT EXISTS media_assets_owner_status_idx ON media_assets (owner_user_id, status, created_at);
+  -- The server's own list of uploaded parts, used to complete an upload.
+  CREATE TABLE IF NOT EXISTS media_upload_parts (
+    asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+    part_number INT NOT NULL CHECK (part_number BETWEEN 1 AND 10000),
+    etag TEXT NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    PRIMARY KEY (asset_id, part_number)
+  );
+  -- One transcode or edit of an asset: its job, its playlists and its wrapped
+  -- content key. error_message holds only fixed text, never MediaConvert's own.
+  CREATE TABLE IF NOT EXISTS media_renders (
+    id UUID PRIMARY KEY,
+    asset_id UUID NOT NULL REFERENCES media_assets(id),
+    kind VARCHAR(16) NOT NULL CHECK (kind IN ('transcode','edit')),
+    edit JSONB NULL,
+    job_id TEXT NULL,
+    status VARCHAR(16) NOT NULL CHECK (status IN ('queued','submitted','complete','error','canceled')),
+    master_playlist TEXT NULL,
+    media_playlists JSONB NULL,
+    renditions JSONB NULL,
+    content_key_wrapped BYTEA NOT NULL,
+    duration_ms INT NULL,
+    error_code VARCHAR(64) NULL,
+    error_message TEXT NULL,
+    checked_at TIMESTAMPTZ NULL,
+    poster_key TEXT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ NULL
+  );
+  -- An asset's renders by age, the id last, so one backward scan finds the newest.
+  CREATE INDEX IF NOT EXISTS media_renders_asset_idx ON media_renders (asset_id, created_at, id);
+  -- One queued or submitted render per asset, so two clicks can't start two jobs.
+  CREATE UNIQUE INDEX IF NOT EXISTS media_renders_one_active_idx ON media_renders (asset_id) WHERE status IN ('queued','submitted');
+  -- Append-only. No foreign keys on asset_id and lesson_id, so a row outlives
+  -- what it names. Only an attach_refused row has a detail, and it always does.
+  CREATE TABLE IF NOT EXISTS media_audit (
+    id BIGSERIAL PRIMARY KEY,
+    at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    user_id INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    action VARCHAR(32) NOT NULL CHECK (action IN ('upload_create','upload_complete','attach','attach_refused','detach','playback_session','render','delete','report','quarantine','release')),
+    asset_id UUID NULL,
+    lesson_id VARCHAR(120) NULL,
+    detail VARCHAR(40) NULL CHECK (detail IS NULL OR detail IN ('lesson_not_in_course','university_mismatch','no_owner','owner_not_allowed')),
+    CHECK ((action = 'attach_refused') = (detail IS NOT NULL))
+  );
+  -- A lesson's video: the live one learners get, and the upload it waits for.
+  CREATE TABLE IF NOT EXISTS lesson_media (
+    lesson_id VARCHAR(120) PRIMARY KEY,
+    course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE,
+    asset_id UUID NULL UNIQUE REFERENCES media_assets(id),
+    pending_asset_id UUID NULL UNIQUE REFERENCES media_assets(id),
+    attached_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    attached_at TIMESTAMPTZ NULL,
+    CHECK (asset_id <> pending_asset_id)
+  );
+  CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON lesson_media (course_slug);
+
 `).then(()=>{console.log('DB schema up to date');process.exit(0)}).catch(e=>{console.error(e.message);process.exit(1)});

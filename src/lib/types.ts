@@ -46,6 +46,11 @@ export interface Lesson {
   /** Scheduled launch: a published lesson stays hidden from learners until
    *  this moment (ISO 8601). Only present while that moment is in the future. */
   publishAt?: string;
+  /** Read only: present when the lesson's uploaded lecture video is live and ready. Its youtubeId is
+   *  then the placeholder. A course save drops this field, so sending it back changes nothing. */
+  media?: { readonly status: "ready"; readonly hasCaptions: boolean };
+  /** Sent on a course save only: true asks the save to detach this lesson's uploaded video and any pending upload. */
+  removeVideo?: boolean;
 }
 
 /**

@@ -5,10 +5,13 @@
   "description": "Requisor Learning — internal employee learning platform",
   "scripts": {
     "dev": "next dev",
+    "dev:local": "node scripts/dev-local.js",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
     "test": "jest --runInBand",
+    "test:coverage": "jest --runInBand --coverage --config jest.coverage.config.js",
+    "test:media-smoke": "jest --config tests/smoke/jest.config.js --runInBand",
     "test:e2e": "bash scripts/run-e2e.sh",
     "prebuild": "rm -rf .next && node scripts/fetch-vosk-model.js",
     "db:migrate": "node scripts/migrate.js",
@@ -18,9 +21,12 @@
     "hash-password": "node scripts/hash-password.js"
   },
   "engines": {
-    "node": ">=20.9"
+    "node": ">=20.12"
   },
   "dependencies": {
+    "@aws-sdk/client-mediaconvert": "3.1163.0",
+    "@aws-sdk/client-s3": "3.1163.0",
+    "@aws-sdk/s3-request-presigner": "3.1163.0",
     "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-python": "^6.2.1",
     "@marsidev/react-turnstile": "^1.6.0",
@@ -30,6 +36,7 @@
     "clsx": "^2.1.1",
     "docx-preview": "^0.4.1",
     "framer-motion": "^11.11.0",
+    "hls.js": "1.7.4",
     "lucide-react": "^0.453.0",
     "next": "^16.4.2",
     "next-auth": "^4.24.15",

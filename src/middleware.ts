@@ -3,12 +3,17 @@ import type { NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { isResourceFileUrl } from "./lib/courses/resource-files";
 import { canonicalLoginRedirect } from "./lib/courses/auth-domain";
+// Loads only the media core's config and rules: this file runs on the Edge runtime.
+import { mediaCspHosts } from "@/lib/server/media/csp-hosts";
 
 /** APIs a person waiting for approval may still call: auth itself and public endpoints. */
 const OPEN_WHILE_PENDING = ["/api/auth", "/api/health", "/api/branding", "/api/public", "/api/landing-chat",
   "/api/signup", "/api/verify", "/api/forgot", "/api/reset"];
 const isUnder = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 export const isOpenWhilePending = (path: string) => OPEN_WHILE_PENDING.some((open) => isUnder(path, open));
+
+/** A CSP directive with more sources after it; each is an exact origin checked before it gets here. */
+const withHosts = (directive: string, hosts: readonly string[]) => [directive, ...hosts].join(" ");
 
 /** The signed-in person's session token, or null. */
 async function readSessionToken(req: NextRequest) {
@@ -137,6 +142,9 @@ export async function middleware(req: NextRequest) {
   const uploadOrigin = /^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test((process.env.RECORDING_UPLOAD_URL ?? "").trim())
     ? (process.env.RECORDING_UPLOAD_URL ?? "").trim().replace(/\/+$/, "")
     : null;
+  // Lecture video uploads straight to the originals bucket and plays from the delivery bucket
+  // (plan task 2.10). Their exact origins are added only while the media pipeline is on.
+  const mediaHosts = mediaCspHosts();
   const csp = [
     "default-src 'self'",
     // The Cloudflare host is needed for the browser-loaded Turnstile API.
@@ -145,12 +153,14 @@ export async function middleware(req: NextRequest) {
     "img-src 'self' data: blob: https:",
     // challenges.cloudflare.com: Turnstile widget makes API calls from the page
     // to Cloudflare to validate challenge responses.
-    // Plus, when set, the copy of this app that takes large recording uploads.
-    `connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://challenges.cloudflare.com${uploadOrigin ? ` ${uploadOrigin}` : ""}`,
+    // Plus, when set, the copy of this app that takes large recording uploads, and the
+    // two media buckets: upload parts go to one, the player fetches segments from the other.
+    withHosts(`connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://challenges.cloudflare.com${uploadOrigin ? ` ${uploadOrigin}` : ""}`, mediaHosts.connect),
     // Edited lesson videos preview from this app's own download route. blob:
     // lets a tutor preview their recording locally and carries subtitle tracks.
     // AI-generated lesson videos are previewed straight from the video service (src/lib/video/ai-video.ts).
-    "media-src 'self' blob: https://*.heygen.ai https://*.heygen.com",
+    // Lecture video segments come from the media delivery bucket.
+    withHosts("media-src 'self' blob: https://*.heygen.ai https://*.heygen.com", mediaHosts.media),
     // fonts.gstatic.com serves the actual Inter font binary files.
     "font-src 'self' data: https://fonts.gstatic.com",
     // challenges.cloudflare.com: Turnstile renders its challenge UI inside a

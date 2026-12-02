@@ -5,6 +5,8 @@ jest.mock("next-auth/jwt", () => ({
 import { NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { middleware } from "@/middleware";
+import { TEST_MEDIA_ENV } from "./media/fixtures/config";
+import { isolateAwsEnvironment } from "./media/fixtures/s3";
 
 const mockedGetToken = getToken as jest.Mock;
 const originalEnv = process.env;
@@ -183,4 +185,63 @@ describe("search indexing headers", () => {
       expect(response.headers.get("x-robots-tag")).toBeNull();
     },
   );
+});
+
+// The browser uploads lecture video straight to the originals bucket and plays it from the
+// delivery bucket (plan task 2.10), so those exact origins join the page policy when the media
+// pipeline is on, and nothing else changes. TEST_MEDIA_ENV's NODE_ENV is "test", as Jest's is,
+// so script-src is the same with the media settings and without them.
+describe("media hosts in the content security policy", () => {
+  const ORIGINALS = "https://test-originals.s3.us-east-2.amazonaws.com";
+  const DELIVERY = "https://test-delivery.s3.us-east-2.amazonaws.com";
+  const MEDIA_ON: Readonly<Record<string, string | undefined>> = { ...TEST_MEDIA_ENV, MEDIA_PIPELINE: "on" };
+
+  isolateAwsEnvironment();
+  beforeEach(() => { delete process.env.MEDIA_PIPELINE; });
+
+  function useEnv(changes: Readonly<Record<string, string | undefined>>): void {
+    for (const [name, value] of Object.entries(changes)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  /** The page policy's directives by name, with the request's nonce blanked so two policies compare. */
+  async function pagePolicy(): Promise<Readonly<Record<string, string>>> {
+    const response = await middleware(request("/"));
+    const header = response.headers.get("content-security-policy") ?? "";
+    return Object.fromEntries(header.split("; ").map((directive) => {
+      const text = directive.replace(/'nonce-[^']+'/, "'nonce'");
+      return [text.split(" ")[0], text];
+    }));
+  }
+
+  it("adds both bucket origins to connect-src and the delivery origin to media-src, and nothing else", async () => {
+    const today = await pagePolicy();
+    useEnv(MEDIA_ON);
+    const policy = await pagePolicy();
+    expect(policy).toEqual({
+      ...today,
+      "connect-src": `${today["connect-src"]} ${ORIGINALS} ${DELIVERY}`,
+      "media-src": `${today["media-src"]} ${DELIVERY}`,
+    });
+    expect(policy["worker-src"]).toBe("worker-src 'self'");
+  });
+
+  it.each<readonly [string, Readonly<Record<string, string | undefined>>]>([
+    ["MEDIA_PIPELINE is unset", { MEDIA_PIPELINE: undefined }],
+    ["MEDIA_PIPELINE is ON", { MEDIA_PIPELINE: "ON" }],
+    ["MEDIA_PIPELINE is off", { MEDIA_PIPELINE: "off" }],
+    ["a bucket adds a host after a space", { MEDIA_DELIVERY_BUCKET: "test-delivery https://evil.example" }],
+    ["a bucket adds a directive after a semicolon", { MEDIA_DELIVERY_BUCKET: "test-delivery; script-src *" }],
+    ["the Region is outside the US", { AWS_REGION: "eu-west-1" }],
+    ["the Region adds a directive after a semicolon", { AWS_REGION: "us-east-2; script-src *" }],
+  ])("leaves the policy as it is today when %s", async (_label, change) => {
+    const today = await pagePolicy();
+    useEnv({ ...MEDIA_ON, ...change });
+    expect(await pagePolicy()).toEqual(today);
+    // The same settings without the change do add the hosts, so the change is what kept them out.
+    useEnv(MEDIA_ON);
+    expect((await pagePolicy())["media-src"]).toBe(`${today["media-src"]} ${DELIVERY}`);
+  });
 });

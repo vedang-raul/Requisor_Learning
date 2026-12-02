@@ -12,7 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { db } from "@/lib/server/db";
 import { PREVIEW_LINK_TABLES } from "@/lib/server/feature-tables";
-import { getCourses } from "@/lib/courses/course-catalog";
+import { ensureCourseCatalog, getCourses } from "@/lib/courses/course-catalog";
 import { PREVIEW_LINK_DAYS, pickPreviewModules, previewModuleChoices } from "@/lib/courses/preview-modules";
 import type { Course } from "@/lib/types";
 
@@ -120,6 +120,8 @@ export async function listMyPreviewLinks(userId: number, now = Date.now()): Prom
     `SELECT id, course_slug, label, module_keys, created_at, expires_at, revoked_at, view_count, last_viewed_at
        FROM course_preview_links WHERE created_by=$1 ORDER BY created_at DESC, id DESC LIMIT 500`, [userId]);
   if (!rows.length) return [];
+  // getCourses joins the video tables, which only the catalog creates; a fresh database may not have them yet.
+  await ensureCourseCatalog();
   const courses = new Map((await getCourses("WHERE c.slug = ANY($1::text[])", [[...new Set(rows.map((r) => r.course_slug))]])).map((c) => [c.slug, c]));
   const titles = new Map([...courses].map(([slug, c]) => [slug, new Map(previewModuleChoices(c, now).map((m) => [m.key, m.title]))]));
   return rows.map((row) => ({

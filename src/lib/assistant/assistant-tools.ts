@@ -320,7 +320,8 @@ const TOOLS: ToolDef[] = [
         course_slug: c.slug, title: c.title, published: c.published !== false, lesson_count: c.lessons.length, tutor: c.tutorName ?? null,
         lessons: c.lessons.slice(0, 200).map((l) => ({
           lesson_id: l.id, title: l.title, format: l.format ?? "video", published: l.published !== false, ...(isLessonScheduled(l) ? { scheduled_for: l.publishAt, visible_to_learners: false } : {}),
-          has_video: l.format !== "reading" && extractYouTubeId(l.youtubeId) !== null && l.youtubeId !== PLACEHOLDER_VIDEO,
+          // media marks an uploaded video that is live and ready; its youtubeId is then the placeholder.
+          has_video: l.format !== "reading" && (l.media !== undefined || (extractYouTubeId(l.youtubeId) !== null && l.youtubeId !== PLACEHOLDER_VIDEO)),
           requires_submission: Boolean(l.requiresSubmission),
         })),
       });
@@ -484,7 +485,8 @@ const TOOLS: ToolDef[] = [
       const schedule = args.published ? parseSchedule(args.publish_at) : null;
       if (schedule && "error" in schedule) return fail(schedule.error);
       if (!schedule && isLessonLive(lesson) === args.published && !isLessonScheduled(lesson)) return { content: json({ status: "no_change", note: `The lesson is already ${args.published ? "published" : "a draft"}.` }) };
-      const hasContent = lesson.format === "reading" ? Boolean(lesson.body || lesson.bodyFileUrl) : lesson.youtubeId !== PLACEHOLDER_VIDEO;
+      // An uploaded video counts once it is live and ready (media); one still processing does not.
+      const hasContent = lesson.format === "reading" ? Boolean(lesson.body || lesson.bodyFileUrl) : lesson.youtubeId !== PLACEHOLDER_VIDEO || lesson.media !== undefined;
       if (args.published && !hasContent) return fail("This lesson has no video or text content yet, so it can't be published. It can stay a draft.");
       return proposed(
         { kind: "set_lesson_published", id: newId(), courseSlug: course.slug, courseTitle: course.title, lessonId: lesson.id, lessonTitle: lesson.title, published: args.published, ...(schedule ? { publishAt: schedule.publishAt } : {}) },
@@ -727,6 +729,9 @@ const TOOLS: ToolDef[] = [
         const videoId = extractYouTubeId(url);
         if (!videoId) return fail("That isn't a valid YouTube URL or video ID.");
         next.format = "video"; next.youtubeId = videoId; delete next.body; delete next.bodyFileUrl;
+        // The link replaces any uploaded video, live or still pending. A pending upload never shows in a
+        // course read, so ask every time; the save ignores the order when there is nothing to remove.
+        next.removeVideo = true;
         summary.push("Video replaced with the YouTube link");
       } else if (body) {
         next.format = "reading"; next.youtubeId = ""; next.body = body; delete next.bodyFileUrl;

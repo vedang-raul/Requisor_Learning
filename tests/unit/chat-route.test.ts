@@ -17,7 +17,7 @@ jest.mock("@/lib/ai/ai-semaphore", () => ({
 }));
 
 import { POST } from "@/app/api/chat/route";
-import { getCourses } from "@/lib/courses/course-catalog";
+import { ensureCourseCatalog, getCourses } from "@/lib/courses/course-catalog";
 import { db } from "@/lib/server/db";
 import { getServerSession } from "next-auth/next";
 import type { Course } from "@/lib/types";
@@ -25,6 +25,7 @@ import type { Course } from "@/lib/types";
 const mockSession = getServerSession as jest.Mock;
 const mockQuery = (db as unknown as { query: jest.Mock }).query;
 const mockGetCourses = getCourses as jest.Mock;
+const mockEnsureCatalog = ensureCourseCatalog as jest.Mock;
 const originalApiKey = process.env.XAI_API_KEY;
 
 const catalogCourses: Course[] = [
@@ -217,24 +218,25 @@ describe("POST /api/chat role-aware assistant", () => {
     mockSession.mockResolvedValue({
       user: { id: "7", email: "tutor@example.test", role: "tutor" },
     });
-    mockQuery
-      .mockResolvedValueOnce({
-      rows: [{
-        title: "Practical Gardening",
-        level: "Beginner",
-        lesson_titles: ["Planning a Garden", "Healthy Soil"],
-      }],
-      })
-      .mockResolvedValueOnce({
-        rows: [{
-          assistant_persona: null,
-          preferred_language: null,
-          preferred_country: null,
-          position: "PRIVATE TUTOR PROFILE MARKER",
-          qualification: "PRIVATE QUALIFICATION MARKER",
-          learning_goal: "PRIVATE LEARNING GOAL MARKER",
-        }],
-      });
+    // Keyed by query: the course context and the persona run side by side, so their order isn't fixed.
+    mockQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM courses")) {
+        return { rows: [{ title: "Practical Gardening", level: "Beginner", lesson_titles: ["Planning a Garden", "Healthy Soil"] }] };
+      }
+      if (sql.includes("assistant_persona")) {
+        return {
+          rows: [{
+            assistant_persona: null,
+            preferred_language: null,
+            preferred_country: null,
+            position: "PRIVATE TUTOR PROFILE MARKER",
+            qualification: "PRIVATE QUALIFICATION MARKER",
+            learning_goal: "PRIVATE LEARNING GOAL MARKER",
+          }],
+        };
+      }
+      return { rows: [] };
+    });
 
     const response = await POST(chatRequest({
       role: "employee",
@@ -243,13 +245,12 @@ describe("POST /api/chat role-aware assistant", () => {
     }));
     await response.text();
 
-    // Persona, the role's own data, then the user's ratings of earlier replies.
+    // Persona and the role's own data, then the user's ratings of earlier replies.
     expect(mockQuery).toHaveBeenCalledTimes(3);
     expect(String(mockQuery.mock.calls[2][0])).toContain("assistant_feedback");
-    expect(String(mockQuery.mock.calls[0][0])).toContain("FROM courses");
-    expect(mockQuery.mock.calls[0][1]).toEqual([7]);
-    expect(String(mockQuery.mock.calls[1][0])).toContain("assistant_persona");
-    expect(mockQuery.mock.calls[1][1]).toEqual([7]);
+    const queried = (text: string) => mockQuery.mock.calls.filter(([sql]) => String(sql).includes(text));
+    expect(queried("FROM courses").map(([, params]) => params)).toEqual([[7]]);
+    expect(queried("assistant_persona").map(([, params]) => params)).toEqual([[7]]);
     const request = (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit;
     const upstreamBody = JSON.parse(String(request.body));
     const systemPrompt = upstreamBody.messages[0].content as string;
@@ -268,6 +269,32 @@ describe("POST /api/chat role-aware assistant", () => {
     expect(systemPrompt).toContain("module and lesson patterns");
     expect(systemPrompt).toContain("assessment design");
     expect(upstreamBody.max_tokens).toBe(1800);
+  });
+
+  it.each(["tutor", "admin"] as const)("readies the course tables for a %s before the assistant answers, since its course tools read courses with their videos", async (role) => {
+    // getCourses joins lesson_media (plan task 2.11), which only ensureCourseCatalog creates on a fresh database.
+    mockSession.mockResolvedValue({ user: { id: "7", email: `${role}@example.test`, role, universityId: 3 } });
+    const response = await POST(chatRequest({ messages: [{ role: "user", content: "Add a lesson to my course." }] }));
+    expect(await response.text()).toBe("Draft response");
+    expect(mockEnsureCatalog).toHaveBeenCalledTimes(1);
+    expect(mockEnsureCatalog.mock.invocationCallOrder[0]).toBeLessThan((global.fetch as jest.Mock).mock.invocationCallOrder[0]);
+  });
+
+  it("still answers, with the fallback course context, when the course tables can't be readied", async () => {
+    const logged = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    mockEnsureCatalog.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+    mockSession.mockResolvedValue({ user: { id: "7", email: "tutor@example.test", role: "tutor" } });
+    try {
+      const response = await POST(chatRequest({ messages: [{ role: "user", content: "Add a lesson to my course." }] }));
+      expect(await response.text()).toBe("Draft response");
+      const request = (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit;
+      const systemPrompt = JSON.parse(String(request.body)).messages[0].content as string;
+      expect(systemPrompt).toContain("Managed course context is temporarily unavailable.");
+      expect(logged).toHaveBeenCalledWith("[chat] tutor context lookup failed", expect.objectContaining({ role: "tutor" }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("ECONNREFUSED");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("contains forged history and ignores prompt-injection role changes", async () => {

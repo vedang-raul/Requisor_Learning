@@ -2,8 +2,10 @@ import type { PoolClient } from "pg";
 import { isValidAssignmentAi, readAssignmentAi } from "@/lib/ai/assignment-ai";
 import { manageReach, manageSql, reachParams, type ScopeUser } from "../server/course-scope";
 import { db } from "@/lib/server/db";
-import { ASSIGNMENT_NDA_TABLES, PREVIEW_LINK_TABLES, QUIZ_TABLES, UNIVERSITY_THEME_TABLES } from "@/lib/server/feature-tables";
+import { ASSIGNMENT_NDA_TABLES, MEDIA_TABLES, PREVIEW_LINK_TABLES, QUIZ_TABLES, UNIVERSITY_THEME_TABLES } from "@/lib/server/feature-tables";
+import { cleanLessonMedia, lessonsToClean } from "@/lib/server/media/lesson-media";
 import { isValidAssignmentBrand, readAssignmentBrand } from "@/lib/courses/assignment-brand";
+import { HAS_LIVE_VIDEO, LESSON_MEDIA_JOIN, LIVE_ASSET_JOIN, LIVE_VIDEO_READY, lessonMediaOf, maskedYoutubeId } from "@/lib/courses/lesson-video-mask";
 import { seedCourses } from "@/lib/courses/data";
 import type { Course, CourseModule, Lesson, Resource } from "@/lib/types";
 import { extractYouTubeId, PLACEHOLDER_VIDEO } from "@/lib/utils";
@@ -37,6 +39,7 @@ type LessonRow = {
   starter_code: string | null;
   language: "python" | "javascript" | null;
   lesson_published: boolean | null; publish_at: Date | string | null;
+  has_live_video: boolean | null; live_video_ready: boolean | null;
 };
 
 let seedPromise: Promise<void> | undefined;
@@ -180,6 +183,8 @@ export function ensureCourseCatalog(): Promise<void> {
         await client.query(QUIZ_TABLES);
         await client.query(UNIVERSITY_THEME_TABLES);
         await client.query(ASSIGNMENT_NDA_TABLES);
+        // Whatever MEDIA_PIPELINE says: course reads join two of these tables.
+        await client.query(MEDIA_TABLES);
       } finally {
         client.release();
       }
@@ -215,6 +220,13 @@ async function saveModules(client: CatalogClient, course: Course): Promise<void>
   await client.query("UPDATE courses SET modules=$2::jsonb WHERE slug=$1", [course.slug, JSON.stringify(readModules(course.modules))]);
 }
 
+/** A lesson's video as a course read shows it: the stored-id rule, then the pipeline video mask (plan task 2.11). */
+function lessonVideo(row: LessonRow): Pick<Lesson, "youtubeId" | "media"> {
+  const stored = row.format === "reading" || row.format === "code-tutorial" ? "" : extractYouTubeId(row.youtube_id ?? "") ?? PLACEHOLDER_VIDEO;
+  const media = lessonMediaOf(row.format, row.live_video_ready);
+  return { youtubeId: maskedYoutubeId(row.format, stored, row.has_live_video), ...(media ? { media } : {}) };
+}
+
 export async function getCourses(where = "", params: unknown[] = []): Promise<Course[]> {
   const { rows } = await db.query<CourseRow & LessonRow>(
     `SELECT c.slug, c.title, c.tagline, c.category, c.level, c.tags, c.cover, c.added_at,
@@ -222,9 +234,12 @@ export async function getCourses(where = "", params: unknown[] = []): Promise<Co
             l.id, l.course_slug, l.title AS lesson_title, l.description AS lesson_description,
              l.youtube_id, l.duration_min, l.resources, l.key_takeaways, l.assignment,
              l.assignment_marks, to_char(l.assignment_due_date, 'YYYY-MM-DD') AS assignment_due_date, l.assignment_ai, l.assignment_brand,
-             l.section, l.format, l.body, l.body_file_url, l.thumbnail_url, l.starter_code, l.language, l.requires_submission, l.published AS lesson_published, l.publish_at
+             l.section, l.format, l.body, l.body_file_url, l.thumbnail_url, l.starter_code, l.language, l.requires_submission, l.published AS lesson_published, l.publish_at,
+             ${HAS_LIVE_VIDEO}, ${LIVE_VIDEO_READY}
      FROM courses c
      LEFT JOIN course_lessons l ON l.course_slug = c.slug
+     ${LESSON_MEDIA_JOIN}
+     ${LIVE_ASSET_JOIN}
      LEFT JOIN users u ON u.id = c.owner_user_id
      ${where} ORDER BY c.added_at, c.slug, l.position, l.id`, params);
   const courses = new Map<string, Course>();
@@ -240,9 +255,7 @@ export async function getCourses(where = "", params: unknown[] = []): Promise<Co
     }
     if (row.id) course.lessons.push({
       id: row.id, title: row.lesson_title!, description: row.lesson_description!,
-      youtubeId: row.format === "reading" || row.format === "code-tutorial"
-        ? ""
-        : extractYouTubeId(row.youtube_id ?? "") ?? PLACEHOLDER_VIDEO,
+      ...lessonVideo(row),
       durationMin: row.duration_min!, resources: row.resources!, keyTakeaways: row.key_takeaways!,
       ...(row.assignment ? { assignment: row.assignment } : {}), ...(row.section ? { section: row.section } : {}),
        ...(row.assignment_marks ? { assignmentMarks: row.assignment_marks } : {}),
@@ -289,7 +302,7 @@ async function assertResourceFileOwnership(client: CatalogClient, course: Course
   if (rows.length !== ids.length) throw new Error("Course references a resource file you do not own.");
 }
 
-export function validateCourse(value: unknown, expectedSlug?: string, requireRevision = false): { ok: true; course: Course } | { ok: false; error: string } {
+export function validateCourse(value: unknown, expectedSlug?: string, requireRevision = false): { ok: true; course: Course; removeVideoIds: readonly string[] } | { ok: false; error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "Course must be an object." };
   const c = value as Record<string, unknown>;
   // syllabus also round-trips but is saved by its own endpoint, so it is ignored here.
@@ -321,7 +334,7 @@ export function validateCourse(value: unknown, expectedSlug?: string, requireRev
   for (const raw of c.lessons) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "Invalid lesson." };
     const l = raw as Record<string, unknown>;
-    const lessonKeys = new Set(["id", "title", "description", "youtubeId", "durationMin", "resources", "keyTakeaways", "assignment", "assignmentMarks", "assignmentDueDate", "assignmentAi", "assignmentBrand", "section", "format", "body", "bodyFileUrl", "thumbnailUrl", "starterCode", "language", "requiresSubmission", "published", "publishAt"]);
+    const lessonKeys = new Set(["id", "title", "description", "youtubeId", "durationMin", "resources", "keyTakeaways", "assignment", "assignmentMarks", "assignmentDueDate", "assignmentAi", "assignmentBrand", "section", "format", "body", "bodyFileUrl", "thumbnailUrl", "starterCode", "language", "requiresSubmission", "published", "publishAt", "media", "removeVideo"]);
     const format = l.format ?? "video";
     const isTextLesson = format === "reading" || format === "code-tutorial";
     const rawYoutubeId = typeof l.youtubeId === "string" ? l.youtubeId.trim() : "";
@@ -353,6 +366,7 @@ export function validateCourse(value: unknown, expectedSlug?: string, requireRev
       (l.requiresSubmission !== undefined && typeof l.requiresSubmission !== "boolean") ||
       (l.published !== undefined && typeof l.published !== "boolean") ||
       (l.publishAt !== undefined && (!string(l.publishAt, 40) || Number.isNaN(Date.parse(l.publishAt as string)))) ||
+      (l.removeVideo !== undefined && typeof l.removeVideo !== "boolean") ||
       ids.has(l.id as string) ||
       !(l.id as string).startsWith(`${c.slug}-`)) return { ok: false, error: "Invalid lesson fields." };
     ids.add(l.id as string);
@@ -361,7 +375,9 @@ export function validateCourse(value: unknown, expectedSlug?: string, requireRev
       const r = resource as Record<string, unknown>;
       if (Object.keys(r).some((key) => !["label", "url", "type"].includes(key)) || !string(r.label, 200) ||  !string(r.url, 2048) || !safeUrl(r.url as string) || (r.type !== "pdf" && r.type !== "link" && r.type !== "file")) return { ok: false, error: "Invalid lesson resource." };
     }
-    normalizedLessons.push({ ...l, youtubeId, format } as unknown as Lesson);
+    // media is what getCourses shows and the server decides it; removeVideo is an order for this save only.
+    const { media: _media, removeVideo: _removeVideo, ...kept } = l; void _media; void _removeVideo;
+    normalizedLessons.push({ ...kept, youtubeId, format } as unknown as Lesson);
   }
   let modules: CourseModule[] | undefined;
   if (c.modules !== undefined) {
@@ -375,7 +391,8 @@ export function validateCourse(value: unknown, expectedSlug?: string, requireRev
   }
   const { universityId: _ignored, modules: _rawModules, ...rest } = c;
   void _ignored; void _rawModules;
-  return { ok: true, course: { ...rest, lessons: normalizedLessons, ...(modules !== undefined ? { modules } : {}) } as unknown as Course };
+  const removeVideoIds = (c.lessons as Record<string, unknown>[]).filter((l) => l.removeVideo === true).map((l) => l.id as string);
+  return { ok: true, course: { ...rest, lessons: normalizedLessons, ...(modules !== undefined ? { modules } : {}) } as unknown as Course, removeVideoIds };
 }
 
 export async function replaceCourse(
@@ -431,8 +448,11 @@ export async function replaceCourse(
 
 export type UpdateCourseResult = "updated" | "not-found-or-forbidden" | "stale";
 
-/** Owner authorization and replacement share one row lock/transaction. */
-export async function updateOwnedCourse(course: Course, userId: number, manager: ScopeUser): Promise<UpdateCourseResult> {
+/**
+ * Owner authorization and replacement share one row lock/transaction. The save also removes the
+ * video links of lessons it drops or turns from video, and of those in removeVideoIds (plan 2.7).
+ */
+export async function updateOwnedCourse(course: Course, userId: number, manager: ScopeUser, removeVideoIds: readonly string[] = []): Promise<UpdateCourseResult> {
   const reach = manageReach(manager);
   const client = await db.connect();
   try {
@@ -444,6 +464,9 @@ export async function updateOwnedCourse(course: Course, userId: number, manager:
     if (!lock.rows[0]) { await client.query("ROLLBACK"); return "not-found-or-forbidden"; }
     if (lock.rows[0].revision !== course.revision) { await client.query("ROLLBACK"); return "stale"; }
     await assertResourceFileOwnership(client, course, userId, reach.all || reach.universityId !== null);
+    // Read before the lessons are replaced, so removals share this save's lock and revision check.
+    const stored = await client.query<{ id: string; format: string | null }>("SELECT id, format FROM course_lessons WHERE course_slug=$1", [course.slug]);
+    const mediaToClean = lessonsToClean(stored.rows, course.lessons, removeVideoIds);
     const next = lock.rows[0].revision + 1;
     await client.query(
       // published uses COALESCE, not a bare value: an editor that doesn't
@@ -462,6 +485,8 @@ export async function updateOwnedCourse(course: Course, userId: number, manager:
         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24::jsonb)`,
       [l.id, course.slug, l.title, l.description, l.youtubeId, l.durationMin, JSON.stringify(l.resources), JSON.stringify(l.keyTakeaways), l.assignment ?? null, l.section ?? null, l.format ?? "video", i, l.requiresSubmission ?? false, l.body ?? null, l.bodyFileUrl ?? null, l.starterCode ?? null, l.language ?? null, l.assignmentMarks ?? null, l.assignmentDueDate ?? null, l.published ?? true, l.published !== false && l.publishAt ? new Date(l.publishAt).toISOString() : null, l.assignmentAi ? JSON.stringify(l.assignmentAi) : null, l.thumbnailUrl ?? null, l.assignmentBrand ? JSON.stringify(l.assignmentBrand) : null]);
     }
+    // On this client, so a rolled-back save removes nothing and writes no detach row.
+    if (mediaToClean.length > 0) await cleanLessonMedia(client, course.slug, mediaToClean, userId);
     await client.query("COMMIT");
     course.revision = next;
     return "updated";

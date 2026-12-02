@@ -84,3 +84,94 @@ export const UNIVERSITY_THEME_TABLES = `
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     );
   `;
+
+/**
+ * Lecture video (docs/media/ARCHITECTURE.md 7.1). Created whether or not MEDIA_PIPELINE is on,
+ * because course reads join lesson_media and media_assets; with the pipeline off they stay
+ * empty. The generic tables come first and lesson_media last, so the media part can be lifted
+ * into another app without it. The app makes the ids with crypto.randomUUID().
+ * - university_id has no foreign key, so an asset whose university was deleted stops matching
+ *   any course and is refused, instead of turning into a platform video.
+ * - current_render_id has no foreign key: renders already point at their asset.
+ * - media_renders.error_message holds only the fixed text mapped from a MediaConvert error
+ *   code, never MediaConvert's own message, which can name buckets, keys and ARNs.
+ * - media_renders_asset_idx ends in id, so one backward scan serves an asset's newest render
+ *   (ORDER BY created_at DESC, id DESC). media_renders_one_active_idx lets an asset have one
+ *   queued or submitted render at a time, so two clicks or two tabs can't start two jobs.
+ * - media_audit is append-only. Its asset_id and lesson_id have no foreign keys, so a row
+ *   outlives what it names; detail says which check refused a go-live. A CHECK keeps detail on
+ *   attach_refused rows only, and always there, as audit.ts does; neither side can be NULL.
+ * - pg returns BIGINT and BIGSERIAL values as strings: readers convert them with Number and
+ *   check Number.isSafeInteger.
+ * No backtick and no dollar-brace here: scripts/migrate.js holds the same statements in a
+ * template literal.
+ */
+export const MEDIA_TABLES = `
+    CREATE TABLE IF NOT EXISTS media_assets (
+      id UUID PRIMARY KEY,
+      university_id INT NULL,
+      owner_user_id INT NULL REFERENCES users(id) ON DELETE SET NULL,
+      kind VARCHAR(16) NOT NULL CHECK (kind IN ('video','audio')),
+      status VARCHAR(24) NOT NULL CHECK (status IN ('awaiting_upload','uploading','uploaded','processing','ready','failed','rejected','quarantined','deleting','deleted')),
+      source_key TEXT NOT NULL,
+      container VARCHAR(8) NOT NULL CHECK (container IN ('webm','mp4','mov','mkv')),
+      source VARCHAR(16) NOT NULL CHECK (source IN ('file','recording')),
+      file_name VARCHAR(200) NULL,
+      source_bytes BIGINT NULL,
+      duration_ms INT NULL,
+      upload_id TEXT NULL,
+      current_render_id UUID NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      deleted_at TIMESTAMPTZ NULL
+    );
+    CREATE INDEX IF NOT EXISTS media_assets_owner_status_idx ON media_assets (owner_user_id, status, created_at);
+    CREATE TABLE IF NOT EXISTS media_upload_parts (
+      asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+      part_number INT NOT NULL CHECK (part_number BETWEEN 1 AND 10000),
+      etag TEXT NOT NULL,
+      size_bytes BIGINT NOT NULL,
+      PRIMARY KEY (asset_id, part_number)
+    );
+    CREATE TABLE IF NOT EXISTS media_renders (
+      id UUID PRIMARY KEY,
+      asset_id UUID NOT NULL REFERENCES media_assets(id),
+      kind VARCHAR(16) NOT NULL CHECK (kind IN ('transcode','edit')),
+      edit JSONB NULL,
+      job_id TEXT NULL,
+      status VARCHAR(16) NOT NULL CHECK (status IN ('queued','submitted','complete','error','canceled')),
+      master_playlist TEXT NULL,
+      media_playlists JSONB NULL,
+      renditions JSONB NULL,
+      content_key_wrapped BYTEA NOT NULL,
+      duration_ms INT NULL,
+      error_code VARCHAR(64) NULL,
+      error_message TEXT NULL,
+      checked_at TIMESTAMPTZ NULL,
+      poster_key TEXT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      completed_at TIMESTAMPTZ NULL
+    );
+    CREATE INDEX IF NOT EXISTS media_renders_asset_idx ON media_renders (asset_id, created_at, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS media_renders_one_active_idx ON media_renders (asset_id) WHERE status IN ('queued','submitted');
+    CREATE TABLE IF NOT EXISTS media_audit (
+      id BIGSERIAL PRIMARY KEY,
+      at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      user_id INT NULL REFERENCES users(id) ON DELETE SET NULL,
+      action VARCHAR(32) NOT NULL CHECK (action IN ('upload_create','upload_complete','attach','attach_refused','detach','playback_session','render','delete','report','quarantine','release')),
+      asset_id UUID NULL,
+      lesson_id VARCHAR(120) NULL,
+      detail VARCHAR(40) NULL CHECK (detail IS NULL OR detail IN ('lesson_not_in_course','university_mismatch','no_owner','owner_not_allowed')),
+      CHECK ((action = 'attach_refused') = (detail IS NOT NULL))
+    );
+    CREATE TABLE IF NOT EXISTS lesson_media (
+      lesson_id VARCHAR(120) PRIMARY KEY,
+      course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE,
+      asset_id UUID NULL UNIQUE REFERENCES media_assets(id),
+      pending_asset_id UUID NULL UNIQUE REFERENCES media_assets(id),
+      attached_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+      attached_at TIMESTAMPTZ NULL,
+      CHECK (asset_id <> pending_asset_id)
+    );
+    CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON lesson_media (course_slug);
+  `;

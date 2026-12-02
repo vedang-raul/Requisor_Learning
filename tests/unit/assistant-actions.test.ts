@@ -117,6 +117,47 @@ describe("assistant tools", () => {
     mockedGetCourses.mockReset();
   });
 
+  describe("a lesson whose uploaded video is live", () => {
+    // As getCourses shows it: the YouTube id is masked to the placeholder and media says the video is ready.
+    const uploaded = { ...course.lessons[0], media: { status: "ready" as const, hasCaptions: false } };
+    const plain = { ...course.lessons[0], id: "demo-course-2", title: "Plain" };
+    const withUpload: Course = { ...course, lessons: [uploaded, plain] };
+    const updatedLesson = (action: unknown) => (action as Extract<AssistantAction, { kind: "update_lesson" }>).lesson;
+
+    // A lasting value, not queued ones: clearAllMocks keeps a queue that a failing test left behind.
+    beforeEach(() => mockedGetCourses.mockResolvedValue([withUpload]));
+    afterEach(() => mockedGetCourses.mockImplementation(async () => []));
+
+    it("counts as having a video when the tutor's courses are listed, as a YouTube video does", async () => {
+      const youtube = { ...course.lessons[0], id: "demo-course-3", youtubeId: "dQw4w9WgXcQ" };
+      mockedGetCourses.mockResolvedValue([{ ...withUpload, lessons: [uploaded, plain, youtube] }]);
+      mockedDb.mockResolvedValueOnce({ rows: [{ slug: "demo-course" }] });
+      const { data } = await outcome("list_my_courses", {});
+      const lessons = data.courses[0].lessons as { lesson_id: string; has_video: boolean }[];
+      expect(lessons.map((l) => [l.lesson_id, l.has_video])).toEqual([["demo-course-1", true], ["demo-course-2", false], ["demo-course-3", true]]);
+    });
+
+    it("can be published, while a lesson with neither a video nor text still can't", async () => {
+      const { action, data } = await outcome("propose_set_lesson_published", { course_slug: "demo-course", lesson_id: "demo-course-1", published: true });
+      expect(data.status).toBe("proposed");
+      expect(action).toMatchObject({ kind: "set_lesson_published", lessonId: "demo-course-1", published: true });
+      expect((await outcome("propose_set_lesson_published", { course_slug: "demo-course", lesson_id: "demo-course-2", published: true })).data.error).toMatch(/no video or text/);
+    });
+
+    it("is removed when a YouTube link replaces it (the save is asked for every lesson), while a text body asks nothing", async () => {
+      const linked = updatedLesson((await outcome("propose_update_lesson", { course_slug: "demo-course", lesson_id: "demo-course-1", youtube_url: "https://youtu.be/dQw4w9WgXcQ" })).action);
+      expect(linked).toMatchObject({ id: "demo-course-1", format: "video", youtubeId: "dQw4w9WgXcQ", removeVideo: true });
+      expect(validateCourse).toHaveBeenLastCalledWith(expect.objectContaining({ lessons: [linked, plain] }), "demo-course", true);
+      // A pending upload never shows in a course read, so a lesson without media is asked too.
+      const plainLinked = updatedLesson((await outcome("propose_update_lesson", { course_slug: "demo-course", lesson_id: "demo-course-2", youtube_url: "dQw4w9WgXcQ" })).action);
+      expect(plainLinked).toMatchObject({ id: "demo-course-2", youtubeId: "dQw4w9WgXcQ", removeVideo: true });
+      // A text lesson stops being a video lesson, and the course save removes its video for that reason alone.
+      const written = updatedLesson((await outcome("propose_update_lesson", { course_slug: "demo-course", lesson_id: "demo-course-1", text_body: "Read this instead." })).action);
+      expect(written).toMatchObject({ id: "demo-course-1", format: "reading", youtubeId: "", body: "Read this instead." });
+      expect(written).not.toHaveProperty("removeVideo");
+    });
+  });
+
   it("doesn't find courses the tutor doesn't manage", async () => {
     mockedGetCourses.mockResolvedValueOnce([]);
     const { data } = await outcome("propose_set_course_published", { course_slug: "someone-elses", published: false });

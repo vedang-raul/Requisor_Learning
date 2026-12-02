@@ -8,9 +8,9 @@ jest.mock("@/lib/courses/course-catalog", () => ({
 
 import { getServerSession } from "next-auth/next";
 import { db } from "@/lib/server/db";
-import { getCourses } from "@/lib/courses/course-catalog";
+import { ensureCourseCatalog, getCourses } from "@/lib/courses/course-catalog";
 import { buildPreview, isPreviewUrl, pickPreviewModules, previewModuleChoices } from "@/lib/courses/preview-modules";
-import { hashPreviewToken, isPreviewToken, newPreviewToken, openPreviewLink } from "@/lib/courses/preview-links";
+import { hashPreviewToken, isPreviewToken, listMyPreviewLinks, newPreviewToken, openPreviewLink } from "@/lib/courses/preview-links";
 import { proposalBlocks } from "@/lib/courses/program-docx";
 import { buildProposal, composeCurriculum, sampleDiscovery, EMPTY_DISCOVERY } from "@/lib/courses/program-builder";
 import { DELETE, GET, POST } from "@/app/api/tutor/preview-links/route";
@@ -19,6 +19,7 @@ import type { Course, Lesson } from "@/lib/types";
 const session = getServerSession as jest.Mock;
 const query = (db as unknown as { query: jest.Mock }).query;
 const mockGetCourses = getCourses as jest.Mock;
+const mockEnsureCatalog = ensureCourseCatalog as jest.Mock;
 
 const lesson = (id: string, section: string | undefined, extra: Partial<Lesson> = {}): Lesson => ({
   id, title: `Lesson ${id}`, description: `About ${id}`, youtubeId: "dQw4w9WgXcQ", durationMin: 10,
@@ -168,6 +169,23 @@ describe("preview link API", () => {
     expect(JSON.stringify(links)).not.toMatch(/token|hash/i);
     const listQuery = query.mock.calls.find(([sql]) => String(sql).includes("WHERE created_by=$1"))!;
     expect(listQuery[1]).toEqual([5]);
+  });
+
+  it("readies the course tables before it reads the courses, so a fresh database has the video tables the read joins", async () => {
+    // getCourses joins lesson_media (plan task 2.11), which only ensureCourseCatalog creates.
+    let ready = false;
+    mockEnsureCatalog.mockImplementationOnce(async () => { ready = true; });
+    mockGetCourses.mockImplementationOnce(async () => {
+      if (!ready) throw new Error('relation "lesson_media" does not exist');
+      return [course];
+    });
+    query.mockImplementation(async (sql: string) => sql.includes("WHERE created_by=$1")
+      ? { rows: [{ id: 3, course_slug: "agentic-ai", label: "Acme", module_keys: ["tools"], created_at: new Date(), expires_at: new Date(Date.now() + 60_000), revoked_at: null, view_count: 0, last_viewed_at: null }] }
+      : { rows: [] });
+    const links = await listMyPreviewLinks(5);
+    expect(links).toEqual([expect.objectContaining({ id: 3, modules: ["Tools"], course: { slug: "agentic-ai", title: "Agentic AI" } })]);
+    expect(mockEnsureCatalog).toHaveBeenCalledTimes(1);
+    expect(mockEnsureCatalog.mock.invocationCallOrder[0]).toBeLessThan(mockGetCourses.mock.invocationCallOrder[0]);
   });
 
   it("turns off only the person's own links", async () => {

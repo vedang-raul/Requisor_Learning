@@ -500,6 +500,9 @@ async function getTutorContext(role: "tutor" | "admin", userId: string, manage: 
   }
 
   try {
+    // The assistant's course tools read through getCourses, whose video joins need tables only the catalog
+    // creates. Readying it here means a failure only drops this context instead of the whole reply.
+    await ensureCourseCatalog();
     // A tutor's own courses; an admin's also include every course of their university (all, for super admins).
     const ownerClause = role === "tutor" ? "WHERE c.owner_user_id = $1" : `WHERE c.owner_user_id = $1 OR ${manageSql("c", 2, 3)}`;
     const params = role === "tutor" ? [numericUserId] : [numericUserId, ...reachParams(manage)];

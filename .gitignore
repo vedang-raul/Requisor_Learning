@@ -8,7 +8,9 @@ next-env.d.ts
 .env*.local
 playwright-report
 test-results
+/coverage/
 /generated-artifacts/
+/tests/unit/media/fixtures/playlists/captured/
 
 # Local tool settings and caches
 .claude/settings.local.json

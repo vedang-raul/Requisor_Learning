@@ -12,10 +12,60 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
   links to it. No database changes.
+- **Lecture video playback, server side** (only while `MEDIA_PIPELINE` is on; no screen uses it
+  yet, and no video can be uploaded until the upload routes come): a signed-in person who may
+  watch a lesson gets a playback session for its uploaded video, then its poster, HLS playlists
+  and decryption key from three more routes. The playlists sit behind a short-lived signed link
+  for that person, lesson and video, and their segment links never outlast it; the key goes
+  only to the same signed-in person. Once a video is replaced or removed, its old links stop
+  working. Each route has its own limit per minute, sessions, playlists and keys are never
+  cached, every session goes into the media audit log, and log lines never hold a link, a token
+  or a key. With the pipeline off the routes answer 503, and outside production they work only
+  on a server started with `npm run dev:local`. While the pipeline is on, the app's content
+  security policy also allows the two media buckets, for uploads and playback; otherwise it is
+  unchanged. No database change.
+- **Lecture video uploads, server side** (only while `MEDIA_PIPELINE` is on; no screen uses them
+  yet): a tutor or admin who manages a lesson's course can upload a lecture video for it. The file
+  goes in parts straight to storage through short-lived signed links, each fixed to its part's
+  size, and only the person who started the upload can pick it up again after a dropped
+  connection, finish it or cancel it. Finishing checks every part and that the file is a video
+  container, then starts processing it for streaming. A video longer than 4 hours is refused, and
+  processing never runs past that limit; the files of a refused or cancelled video are deleted
+  from storage. A lesson's status route says whether its video is uploading, processing, ready or
+  failed, checking on a processing job when asked, and a failed video can be processed again.
+  When a replacement goes live, the video it displaces goes into the media audit log as removed.
+  An upload left unfinished for 3 days counts as gone, since storage discards it. The video's
+  file name is shown to the lesson's managers only (learners never see it), and is cleaned before
+  it is stored: any folder path, control characters, zero-width spaces and invisible direction
+  marks are removed, the Arabic letter mark (U+061C) among them, so these can't be used to make a
+  name look like another; tabs, line breaks and runs of spaces become one space; and it is cut to
+  200 characters. The zero-width non-joiner and joiner (U+200C and U+200D) stay, since Persian
+  and Indian-script names and emoji need them. A name left empty, or holding only those joiners
+  and spaces, is stored as no name. Every route checks who is asking before anything else and
+  has its own limit per minute; with the pipeline off they answer 503, and outside production
+  they work only on a server started with `npm run dev:local`. No database change beyond the new
+  tables listed below.
+- **Uploaded lecture video in courses** (groundwork: it acts only on lessons with an uploaded
+  video, and none can exist yet): course reads hide the older YouTube link of a lesson whose
+  uploaded video is live, and mark the video ready to play once it is. Course exports (the
+  Canvas package and the course file) leave the old link out too, so a re-import gets the
+  placeholder, and proposal preview links show no video for such a lesson for now. The AI
+  assistant counts a ready uploaded video as the lesson's video when it lists lessons or
+  publishes one, and a YouTube link it proposes, once confirmed, replaces the uploaded video.
+  Saving a course removes the uploaded video, live or still uploading, from lessons it deletes,
+  turns into a reading or code tutorial, or marks for removal. Only that course's lessons are
+  touched, a save that fails removes nothing, each live video removed goes into the media audit
+  log under the person saving, and the video files stay in storage. No database change.
 
 Database: three new tables, `course_preview_links`, `lesson_quizzes` and
 `quiz_attempts` (additive; the app also creates them on first use). Nothing
 existing changes.
+
+Database: five new tables for lecture video, `media_assets`, `media_upload_parts`,
+`media_renders`, `media_audit` and `lesson_media`, with four indexes (one on `media_assets`,
+two on `media_renders`, one on `lesson_media`) and a check on `media_audit` that a `detail` is
+given for every refused attach and for nothing else (additive; the app also creates them on
+first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
 - **No more flash of other courses**: Learning Paths and the sidebar showed the seven built-in
@@ -132,6 +182,15 @@ existing changes.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Node.js 20.12 or later**: the app now asks for Node 20.12 or newer (`engines` in
+  `package.json`). The AWS libraries behind lecture video need Node 20, and the media check
+  against AWS (`npm run test:media-smoke`) reads its settings with a feature added in Node 20.12.
+  Check the host's Node version before deploying. No database change.
+- **Course saves answer with the stored course**: saving a course now answers with the course
+  read back from the database instead of the course as sent, or with 404 "Course not found." if
+  it can't be read back. A lesson in a save may also carry `media`, which is ignored, and
+  `removeVideo`, true or false. Nothing else changes for courses without uploaded video. No
+  database change.
 - **Smoother pages**: the course list is now requested as the app opens, alongside the
   sign-in check instead of after it (the server still decides what each account sees). Pages
   fade in once and everything on them appears together: the app-wide second fade, the

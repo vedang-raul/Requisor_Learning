@@ -1,0 +1,256 @@
+// What a lesson's media rows say (plan task 2.3, amendment 9): the status route's view of a lesson
+// (2.6), the live video for playback (2.9), and the rows a course save removes (2.7). Each reads a
+// lesson_media row only for the lesson's current course, since a lesson id can be re-used. None
+// opens a transaction: cleanLessonMedia runs inside the course save's, on the client it is given.
+import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
+import type { AssetStatus, RenderStatus, UploadSource } from "@/lib/media/types";
+import { db } from "@/lib/server/db";
+import { writeAudit, type AuditEntry } from "./audit";
+import type { QueryClient } from "./authorization";
+import {
+  checkClient, checked, countOf, countOrNull, courseSlugOf, idOrNull, isLessonId, isoOf, isUploadSource, jobIdOf, lessonIdOf,
+  positiveOf, textOf, textOrNull, uuidOf, uuidOrNull,
+} from "./fields";
+
+/** The lesson's live video, as its managers see it. */
+export type LiveVideoState = {
+  readonly status: AssetStatus;
+  readonly source: UploadSource;
+  readonly fileName: string | null;
+  readonly durationMs: number | null;
+};
+
+/** The lesson's pending upload, with its newest render. */
+export type PendingUploadState = {
+  readonly assetId: string;
+  readonly status: AssetStatus;
+  readonly renderStatus: RenderStatus | null;
+  readonly errorCode: string | null;
+  readonly source: UploadSource;
+  readonly fileName: string | null;
+  readonly sizeBytes: number | null;
+  /** The sizes of the parts recorded so far. */
+  readonly uploadedBytes: number;
+  readonly createdAt: string;
+  /** An open upload started 3 days ago or more, which S3 has discarded. Reported, never changed here. */
+  readonly expired: boolean;
+  readonly ownerUserId: number | null;
+  // What the status read hands the reconcile (C41). Server-only, like ownerUserId and errorCode:
+  // the status route never answers them.
+  /** The newest render's id and the job it follows; null with no render, and the job until CreateJob's id is adopted. */
+  readonly renderId: string | null;
+  readonly jobId: string | null;
+  /** Submitted, and never checked or last checked 15 seconds ago or more: markRenderChecked's own rule. */
+  readonly claimable: boolean;
+  /** Queued with no job id, made 10 minutes ago or more. */
+  readonly queuedTooLong: boolean;
+  /** The asset's original, which a render over the length cap deletes (K4b). */
+  readonly sourceKey: string;
+};
+
+export type LessonMediaState = {
+  readonly lesson: { readonly title: string; readonly courseTitle: string };
+  readonly live: LiveVideoState | null;
+  readonly pending: PendingUploadState | null;
+};
+
+/** The live asset and its current render, for playback. */
+export type LiveMedia = {
+  readonly assetId: string;
+  readonly renderId: string;
+  readonly masterPlaylist: string;
+  readonly mediaPlaylists: Readonly<Record<string, string>>;
+  readonly renditions: readonly string[];
+  /** The render's content key, wrapped for its own id (decision 18). A copy, so pg's buffer is never shared. */
+  readonly contentKeyWrapped: Uint8Array;
+  readonly posterKey: string | null;
+};
+
+/** A lesson_media row a course save removed, with the live video it held. */
+export type RemovedLessonMedia = { readonly lessonId: string; readonly assetId: string | null };
+
+type Row = Readonly<Record<string, unknown>>;
+
+const STATE_SQL = `SELECT l.title, c.title AS course_title,
+    la.status AS live_status, la.source AS live_source, la.file_name AS live_file_name, la.duration_ms AS live_duration_ms,
+    pa.id AS pending_id, pa.status AS pending_status, pa.source AS pending_source, pa.file_name AS pending_file_name,
+    pa.source_bytes AS pending_size_bytes, pa.created_at AS pending_created_at, pa.owner_user_id AS pending_owner_user_id,
+    pa.source_key AS pending_source_key,
+    (pa.status IN ('awaiting_upload', 'uploading') AND pa.created_at <= NOW() - INTERVAL '3 days') AS pending_expired,
+    (SELECT COALESCE(SUM(up.size_bytes), 0) FROM media_upload_parts up WHERE up.asset_id = pa.id) AS uploaded_bytes,
+    r.id AS render_id, r.status AS render_status, r.error_code AS render_error_code, r.job_id AS render_job_id,
+    (r.status = 'submitted' AND (r.checked_at IS NULL OR r.checked_at <= NOW() - INTERVAL '15 seconds')) AS render_claimable,
+    (r.status = 'queued' AND r.job_id IS NULL AND r.created_at <= NOW() - INTERVAL '10 minutes') AS render_queued_too_long
+  FROM course_lessons l JOIN courses c ON c.slug = l.course_slug
+  LEFT JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug
+  LEFT JOIN media_assets la ON la.id = lm.asset_id
+  LEFT JOIN media_assets pa ON pa.id = lm.pending_asset_id
+  LEFT JOIN LATERAL (SELECT id, status, error_code, job_id, checked_at, created_at FROM media_renders WHERE asset_id = pa.id
+    ORDER BY created_at DESC, id DESC LIMIT 1) r ON TRUE
+  WHERE l.id = $1`;
+// Only a ready, undeleted asset that belongs where the course does, on its current complete render.
+// The pending asset is never joined: a video still rendering plays for no one.
+const LIVE_SQL = `SELECT a.id AS asset_id, r.id AS render_id, r.master_playlist, r.media_playlists, r.renditions,
+    r.content_key_wrapped, r.poster_key
+  FROM course_lessons l JOIN courses c ON c.slug = l.course_slug
+  JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug
+  JOIN media_assets a ON a.id = lm.asset_id
+  JOIN media_renders r ON r.id = a.current_render_id AND r.asset_id = a.id
+  WHERE l.id = $1 AND a.status = 'ready' AND a.deleted_at IS NULL AND r.status = 'complete'
+    AND a.university_id IS NOT DISTINCT FROM c.university_id`;
+const CLEAN_SQL = `DELETE FROM lesson_media WHERE course_slug = $1 AND lesson_id = ANY($2::text[])
+  RETURNING lesson_id, asset_id`;
+
+const WRAPPED_KEY_BYTES = 45; // content-keys.ts: version, nonce, ciphertext and tag
+const ASSET_STATUS_RULE = "must be an asset status";
+const SOURCE_RULE = "must be file or recording";
+
+function readLive(row: Row): LiveVideoState | null {
+  if (row.live_status === null) return null;
+  return Object.freeze({
+    status: checked("live_status", row.live_status, isAssetStatus, ASSET_STATUS_RULE),
+    source: checked("live_source", row.live_source, isUploadSource, SOURCE_RULE),
+    fileName: textOrNull("live_file_name", row.live_file_name),
+    durationMs: countOrNull("live_duration_ms", row.live_duration_ms),
+  });
+}
+
+function readPending(row: Row): PendingUploadState | null {
+  if (row.pending_id === null) return null;
+  return Object.freeze({
+    assetId: uuidOf("pending_id", row.pending_id),
+    status: checked("pending_status", row.pending_status, isAssetStatus, ASSET_STATUS_RULE),
+    renderStatus: row.render_status === null
+      ? null
+      : checked("render_status", row.render_status, isRenderStatus, "must be a render status"),
+    errorCode: textOrNull("render_error_code", row.render_error_code),
+    source: checked("pending_source", row.pending_source, isUploadSource, SOURCE_RULE),
+    fileName: textOrNull("pending_file_name", row.pending_file_name),
+    sizeBytes: countOrNull("pending_size_bytes", row.pending_size_bytes),
+    uploadedBytes: countOf("uploaded_bytes", row.uploaded_bytes),
+    createdAt: isoOf("pending_created_at", row.pending_created_at),
+    expired: row.pending_expired === true,
+    ownerUserId: idOrNull("pending_owner_user_id", row.pending_owner_user_id),
+    renderId: uuidOrNull("render_id", row.render_id),
+    jobId: row.render_job_id === null ? null : jobIdOf("render_job_id", row.render_job_id),
+    // Only a true flag starts a check, so a flag that is null (no render) or damaged leaves the render alone.
+    claimable: row.render_claimable === true,
+    queuedTooLong: row.render_queued_too_long === true,
+    sourceKey: textOf("pending_source_key", row.pending_source_key),
+  });
+}
+
+/** The lesson's title, its live video and its pending upload; null for a lesson in no course. */
+export async function getLessonMediaState(lessonId: string, client: QueryClient = db): Promise<LessonMediaState | null> {
+  checkClient(client);
+  const { rows } = await client.query(STATE_SQL, [lessonIdOf("lessonId", lessonId)]);
+  if (rows.length === 0) return null;
+  const row: Row = rows[0];
+  return Object.freeze({
+    lesson: Object.freeze({ title: textOf("title", row.title), courseTitle: textOf("course_title", row.course_title) }),
+    live: readLive(row),
+    pending: readPending(row),
+  });
+}
+
+function readPlaylists(value: unknown): Readonly<Record<string, string>> {
+  const fits = typeof value === "object" && value !== null && !Array.isArray(value)
+    && Object.values(value).every((text) => typeof text === "string");
+  if (!fits) throw new TypeError("media_playlists must be an object of playlist texts");
+  return Object.freeze({ ...(value as Record<string, string>) });
+}
+
+function readRenditions(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || !value.every((name) => typeof name === "string")) {
+    throw new TypeError("renditions must be a list of names");
+  }
+  return Object.freeze([...(value as string[])]);
+}
+
+function readWrappedKey(value: unknown): Uint8Array {
+  if (!(value instanceof Uint8Array) || value.length !== WRAPPED_KEY_BYTES) {
+    throw new TypeError(`content_key_wrapped must be the ${WRAPPED_KEY_BYTES}-byte wrapped key`);
+  }
+  return Uint8Array.from(value);
+}
+
+/** The lesson's playable live video and its current render, or null when it has none. */
+export async function getLiveMedia(lessonId: string, client: QueryClient = db): Promise<LiveMedia | null> {
+  checkClient(client);
+  const { rows } = await client.query(LIVE_SQL, [lessonIdOf("lessonId", lessonId)]);
+  if (rows.length === 0) return null;
+  const row: Row = rows[0];
+  return Object.freeze({
+    assetId: uuidOf("asset_id", row.asset_id),
+    renderId: uuidOf("render_id", row.render_id),
+    masterPlaylist: textOf("master_playlist", row.master_playlist),
+    mediaPlaylists: readPlaylists(row.media_playlists),
+    renditions: readRenditions(row.renditions),
+    contentKeyWrapped: readWrappedKey(row.content_key_wrapped),
+    posterKey: textOrNull("poster_key", row.poster_key),
+  });
+}
+
+/** A lesson's id and format, as course_lessons holds it or a course save sends it. */
+export type LessonFormat = { readonly id: string; readonly format?: string | null };
+
+// A lesson with no format is a video lesson, as the course save writes it.
+const isVideo = (format: unknown): boolean => (format ?? "video") === "video";
+
+// Whether each lesson is video, by id. An id that isn't a lesson id can have no lesson_media row
+// (createLessonUpload checks it), so leaving it out loses nothing.
+function videoByLesson(field: string, lessons: unknown): ReadonlyMap<string, boolean> {
+  if (!Array.isArray(lessons)) throw new TypeError(`${field} must be a list of lessons`);
+  return new Map(lessons.flatMap((lesson: unknown, index: number): [string, boolean][] => {
+    if (typeof lesson !== "object" || lesson === null) throw new TypeError(`${field}[${index}] must be a lesson`);
+    const { id, format } = lesson as Row;
+    return isLessonId(id) ? [[id, isVideo(format)]] : [];
+  }));
+}
+
+/**
+ * The lessons whose media rows a course save removes (plan task 2.7, decision 23): those it drops,
+ * those that were video and no longer are, and those sent with removeVideo. Only lessons of the
+ * course being saved, before or after the save, count, so naming another course's lesson removes
+ * nothing. Each id comes once, in the order of the stored lessons and then the saved ones.
+ */
+export function lessonsToClean(
+  before: readonly LessonFormat[],
+  after: readonly LessonFormat[],
+  removeVideoIds: readonly string[],
+): readonly string[] {
+  const was = videoByLesson("before", before);
+  const now = videoByLesson("after", after);
+  const list: unknown = removeVideoIds;
+  if (!Array.isArray(list)) throw new TypeError("removeVideoIds must be a list of lesson ids");
+  const named = new Set(list.map((id: unknown, index: number) => textOf(`removeVideoIds[${index}]`, id)));
+  const goes = (id: string): boolean => !now.has(id) || (was.get(id) === true && now.get(id) === false) || named.has(id);
+  return Object.freeze([...new Set([...was.keys(), ...now.keys()])].filter(goes));
+}
+
+/**
+ * For a course save, inside its transaction: deletes the course's lesson_media rows for the lessons
+ * and audits detach, by the person saving, for each row that held a live video. It never inserts or
+ * moves a pointer and calls no AWS; an upload whose row went away is refused on its next call.
+ */
+export async function cleanLessonMedia(
+  client: QueryClient,
+  courseSlug: string,
+  lessonIds: readonly string[],
+  userId: number,
+): Promise<readonly RemovedLessonMedia[]> {
+  checkClient(client);
+  const slug = courseSlugOf("courseSlug", courseSlug);
+  const list: unknown = lessonIds;
+  if (!Array.isArray(list)) throw new TypeError("lessonIds must be a list of lesson ids");
+  const ids = list.map((id: unknown, index: number) => lessonIdOf(`lessonIds[${index}]`, id));
+  const savedBy = positiveOf("userId", userId);
+  if (ids.length === 0) return Object.freeze([]);
+  const { rows } = await client.query(CLEAN_SQL, [slug, ids]);
+  const removed: readonly RemovedLessonMedia[] = rows.map((row: Row) =>
+    Object.freeze({ lessonId: lessonIdOf("lesson_id", row.lesson_id), assetId: uuidOrNull("asset_id", row.asset_id) }));
+  const detached = removed.flatMap(({ lessonId, assetId }): AuditEntry[] =>
+    (assetId === null ? [] : [{ userId: savedBy, action: "detach", assetId, lessonId }]));
+  await writeAudit(detached, client);
+  return Object.freeze(removed);
+}

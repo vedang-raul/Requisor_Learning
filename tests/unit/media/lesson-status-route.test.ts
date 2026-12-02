@@ -1,0 +1,250 @@
+// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 and C42): the
+// lesson status route. This file covers its checks, in order (the dev guard, the session and role,
+// the path's id, the settings, who may manage the lesson, the rate limit), and what it answers:
+// exactly the plan's keys, the render's error as its fixed message, and mine for the uploader alone.
+// A read reconciles only a pending render the reader marks due; lesson-status-reconcile.test.ts
+// covers those reads. The real clients.ts runs with made-up credentials and a stand-in HTTP
+// handler, so nothing can reach AWS (rule 16).
+jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
+jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
+jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
+
+import type { MediaConfig } from "@/lib/media/types";
+import { getServerSession } from "next-auth/next";
+import { GET, runtime } from "@/app/api/media/lessons/[lessonId]/route";
+import type { Who } from "@/lib/server/media/authorization";
+import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
+import { colleague, learner, otherAdmin, otherTutor, owner, superAdmin, uniAdmin } from "./fixtures/authorization";
+import { loose } from "./fixtures/errors";
+import {
+  LESSON, NO_PENDING, NO_RENDER, STATE, accountKey, paramsFor, reads, routeSteps, stateRow, statusRequest,
+} from "./fixtures/lesson-status";
+import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
+import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, getJobReply, paramsOf, setUp, type ClientOptionsHolder } from "./fixtures/reconcile";
+import { CREATED, OWNER, poolQuery, resetPool, type Answers, type Row } from "./fixtures/repository";
+import { isolateAwsEnvironment } from "./fixtures/s3";
+import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
+
+const mockClientOptions: ClientOptionsHolder = { current: {} };
+jest.mock("@/lib/media/s3-client", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/s3-client")>("@/lib/media/s3-client");
+  return { ...actual, createS3Client: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createS3Client(cfg, loose(mockClientOptions.current))) };
+});
+jest.mock("@/lib/media/jobs", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/jobs")>("@/lib/media/jobs");
+  return {
+    ...actual,
+    createMediaConvertClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createMediaConvertClient(cfg, loose(mockClientOptions.current))),
+  };
+});
+
+isolateAwsEnvironment();
+restoreSettingsVariables();
+useRouteEnvironment();
+const output = captureConsole();
+
+beforeEach(() => {
+  resetPool();
+  (getServerSession as jest.Mock).mockReset();
+  signIn(owner);
+});
+afterEach(() => jest.restoreAllMocks());
+
+const NO_STORE = "private, no-store";
+const NO_SUCH_LESSON = { error: "No such lesson." };
+const READ_ONLY = [SQL.lessonCourse, SQL.limit, "STATE"];
+// A render checked in the last 15 seconds, so a read only reports it.
+const settled = (changes: Row = {}): Row => stateRow({ render_claimable: false, ...changes });
+
+const get = (lessonId: string = LESSON, host?: string): Promise<Response> => GET(statusRequest(lessonId, host), paramsFor(lessonId));
+const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line) as unknown);
+type Body = { readonly lesson: object; readonly live: object | null; readonly pending: Readonly<Record<string, unknown>> | null };
+const bodyOf = async (response: Response): Promise<Body> => (await response.json()) as Body;
+
+/** The pool answering the status read with the row, and AWS ready to answer GetJob, so any check would show. */
+const withState = (row: Row | null, answers: Answers = []) =>
+  setUp(mockClientOptions, [getJobReply("COMPLETE")], { answers: [...answers, [STATE, reads(row)]] });
+
+it("runs on Node", () => {
+  expect(runtime).toBe("nodejs");
+});
+
+describe("GET /api/media/lessons/<lessonId>/: the checks before the read", () => {
+  it("answers 503 to a request the dev guard refuses, before reading the session", async () => {
+    const response = await get(LESSON, "evil.example:3000");
+    expect([response.status, await response.json()]).toEqual([503, { error: "Lecture video is not available on this server." }]);
+    expect(getServerSession).not.toHaveBeenCalled();
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it.each<readonly [string, number, string, Who | null]>([
+    ["no session", 401, "Unauthorized", null],
+    ["a learner", 403, "Forbidden", learner],
+  ])("refuses %s with %i before any query", async (_label, status, error, who) => {
+    signIn(who);
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([status, { error }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(["a/b", "x", "lesson 1", "-".repeat(121)])("answers 400 to the lesson id %p before any query", async (lessonId) => {
+    const response = await get(lessonId);
+    expect([response.status, response.headers.get("Cache-Control"), await response.json()]).toEqual([400, NO_STORE, { error: "Invalid lesson id." }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 when the pipeline is off, before any query", async () => {
+    useSettingsInProcessEnv({ MEDIA_PIPELINE: "off" });
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([503, { error: "Lecture video is switched off." }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers a generic 503 when the settings are bad, logging only the variables at fault", async () => {
+    useSettingsInProcessEnv({ MEDIA_PLAYBACK_TOKEN_SECRET: "too-short" });
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([503, { error: "Lecture video is not available right now." }]);
+    expect(logged()).toEqual([{ event: "media_settings_invalid", route: "lesson_status", variables: ["MEDIA_PLAYBACK_TOKEN_SECRET"] }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it.each<readonly [string, Who]>([
+    ["a colleague tutor at the same university", colleague],
+    ["another university's tutor", otherTutor],
+    ["another university's admin", otherAdmin],
+  ])("answers 404 to %s, who can't manage the lesson, before the limiter and the read", async (_label, who) => {
+    signIn(who);
+    const run = withState(stateRow());
+    const response = await get();
+    expect([response.status, response.headers.get("Cache-Control"), await response.json()]).toEqual([404, NO_STORE, NO_SUCH_LESSON]);
+    expect(routeSteps(run)).toEqual([SQL.lessonCourse]);
+    expect(paramsOf(run, SQL.lessonCourse)).toEqual([LESSON]);
+    expect(run.requests).toEqual([]);
+  });
+
+  it("answers the same 404 for a lesson in no course", async () => {
+    const run = withState(stateRow(), [[SQL.lessonCourse, []]]);
+    expect([(await get()).status, routeSteps(run)]).toEqual([404, [SQL.lessonCourse]]);
+  });
+
+  it("limits each person to 120 reads a minute in its own scope, after the access check and before the read", async () => {
+    const run = setUp(mockClientOptions, [], { limited: true, answers: [[STATE, reads(stateRow())]] });
+    const response = await get();
+    expect([response.status, response.headers.get("Retry-After"), await response.json()]).toEqual(
+      [429, "1", { error: "Too many requests. Please wait a moment before trying again." }],
+    );
+    expect(routeSteps(run)).toEqual([SQL.lessonCourse, SQL.limit, SQL.retry]);
+    expect(paramsOf(run, SQL.limit)).toEqual(["media:lesson-status", accountKey(OWNER), 120, 60_000]);
+  });
+
+  it("answers 404 when the lesson is gone by the time it is read", async () => {
+    const run = withState(null);
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([404, NO_SUCH_LESSON]);
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+  });
+
+  it("answers a generic 500 when the read fails, logging the error's name alone", async () => {
+    setUp(mockClientOptions, [], { answers: [[STATE, new Error("connection to db.internal:5432 refused")]] });
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([500, { error: "Lecture video is not available right now." }]);
+    expect(logged()).toEqual([{ event: "media_route_failed", route: "lesson_status", error: "Error" }]);
+  });
+});
+
+describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
+  it("answers the lesson, its live video and its pending upload, never stored, for any manager of the lesson", async () => {
+    for (const who of [owner, uniAdmin, superAdmin]) {
+      signIn(who);
+      const run = withState(settled());
+      const response = await get();
+      expect([response.status, response.headers.get("Cache-Control")]).toEqual([200, NO_STORE]);
+      expect(await response.json()).toEqual({
+        lesson: { title: "Week 1", courseTitle: "Intro" },
+        live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 },
+        pending: {
+          assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
+          sizeBytes: 6_442_450_944, uploadedBytes: 6_442_450_944, createdAt: CREATED.toISOString(), expired: false, mine: who === owner,
+        },
+      });
+      expect(routeSteps(run)).toEqual(READ_ONLY);
+      expect(paramsOf(run, STATE)).toEqual([LESSON]);
+    }
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("C42: answers exactly the plan's keys: never the owner, the render's id or job, its error code, the due flags or the original", async () => {
+    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: "job_error" }));
+    const text = await (await get()).text();
+    const body = JSON.parse(text) as Body;
+    expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
+    expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
+    expect(Object.keys(body.live ?? {})).toEqual(["status", "source", "fileName", "durationMs"]);
+    expect(Object.keys(body.pending ?? {})).toEqual([
+      "assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine",
+    ]);
+    for (const hidden of ["ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error"]) {
+      expect(text).not.toContain(hidden);
+    }
+    for (const value of [RENDER_ID, JOB_ID, SOURCE_KEY, "dev-test/"]) expect(text).not.toContain(value);
+  });
+
+  it.each(Object.entries(RENDER_ERROR_MESSAGES))("C42: shows a render that failed with %s by its fixed message", async (code, message) => {
+    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: code }));
+    expect((await bodyOf(await get())).pending).toMatchObject({ status: "failed", renderStatus: "error", error: message });
+  });
+
+  it.each(["bogus", "constructor", "__proto__", "toString"])("C42: gives error null for a stored code with no message: %p", async (code) => {
+    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: code }));
+    expect((await bodyOf(await get())).pending).toMatchObject({ renderStatus: "error", error: null });
+  });
+
+  it.each<readonly [string, Who, number | null, boolean]>([
+    ["the uploader", owner, OWNER, true],
+    ["the university's admin", uniAdmin, OWNER, false],
+    ["a super admin", superAdmin, OWNER, false],
+    ["the uploader, once the upload's owner is gone", owner, null, false],
+  ])("C42: marks the pending upload mine only for its uploader: %s", async (_label, who, ownerUserId, mine) => {
+    signIn(who);
+    withState(settled({ pending_owner_user_id: ownerUserId }));
+    expect((await bodyOf(await get())).pending?.mine).toBe(mine);
+  });
+
+  it("answers null parts for a lesson with no live video and nothing pending", async () => {
+    withState(stateRow({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, ...NO_PENDING }));
+    expect(await bodyOf(await get())).toEqual({ lesson: { title: "Week 1", courseTitle: "Intro" }, live: null, pending: null });
+  });
+
+  it("C42: reports an expired upload and changes nothing: no statement after the read, no AWS call", async () => {
+    const run = withState(stateRow({ pending_status: "uploading", pending_expired: true, uploaded_bytes: "16777216", ...NO_RENDER }));
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect((await bodyOf(response)).pending).toMatchObject({
+      status: "uploading", expired: true, uploadedBytes: 16_777_216, renderStatus: null, error: null,
+    });
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+    expect(run.requests).toEqual([]);
+  });
+});
+
+describe("GET /api/media/lessons/<lessonId>/: the renders a read leaves alone", () => {
+  it.each<readonly [string, Row]>([
+    ["a submitted render checked in the last 15 seconds", { render_claimable: false }],
+    ["a queued render inside its 10 minutes", { render_status: "queued", render_job_id: null, render_claimable: false }],
+    ["a failed render", { pending_status: "failed", render_status: "error", render_error_code: "job_error", render_claimable: false }],
+    ["a canceled render", { pending_status: "failed", render_status: "canceled", render_error_code: "job_canceled", render_claimable: false }],
+    ["an upload with no render yet", { pending_status: "uploading", ...NO_RENDER }],
+  ])("reconciles nothing for %s: no claim, no AWS call", async (_label, changes) => {
+    const run = withState(stateRow(changes));
+    expect((await get()).status).toBe(200);
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+    expect(run.requests).toEqual([]);
+  });
+
+  it("E3 is deferred: reconciles nothing for a lesson with only a live video, whose renders the read never reads", async () => {
+    const run = withState(stateRow(NO_PENDING));
+    expect((await bodyOf(await get())).pending).toBeNull();
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+    expect(run.requests).toEqual([]);
+  });
+});

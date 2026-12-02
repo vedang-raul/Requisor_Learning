@@ -1,0 +1,280 @@
+// The two playback routes a signed-in viewer calls by lesson (plan task 2.9; build 2.9, amendments
+// 1, 5, 6 and 7): GET /api/media/lessons/<lessonId>/playback/ starts a playback session, and
+// GET /api/media/lessons/<lessonId>/poster/ redirects to the live render's poster. Both check, in
+// order: the dev guard, the session, the lesson id, the settings, who may watch, the rate limit,
+// then the live video.
+jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
+jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
+jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
+
+import { createHash } from "node:crypto";
+import type { StaticCredentials } from "@/lib/media/client-options";
+import type { MediaConfig } from "@/lib/media/types";
+import { getServerSession } from "next-auth/next";
+import { GET as getPoster, runtime as posterRuntime } from "@/app/api/media/lessons/[lessonId]/poster/route";
+import { GET as startSession, runtime as sessionRuntime } from "@/app/api/media/lessons/[lessonId]/playback/route";
+import { verifyPlaybackToken } from "@/lib/server/media/playback-token";
+import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watchRow } from "./fixtures/authorization";
+import { ASSET_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
+import {
+  EDIT_RENDER_ID, LESSON, POSTER_KEY, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, currentSettings, getRequest, liveRow,
+  signIn, useRouteEnvironment,
+} from "./fixtures/playback";
+import { callWith, poolQuery, ran, resetPool } from "./fixtures/repository";
+import { TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, type CapturingHandler } from "./fixtures/s3";
+import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
+
+// Rule 14: the real clients.ts, with both AWS client factories given made-up credentials and a
+// capturing handler, so nothing can reach AWS and any request that tried would be recorded.
+const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
+jest.mock("@/lib/media/s3-client", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/s3-client")>("@/lib/media/s3-client");
+  return { ...actual, createS3Client: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createS3Client(cfg, mockClientOptions.current)) };
+});
+jest.mock("@/lib/media/jobs", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/jobs")>("@/lib/media/jobs");
+  return {
+    ...actual,
+    createMediaConvertClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createMediaConvertClient(cfg, mockClientOptions.current)),
+  };
+});
+
+isolateAwsEnvironment();
+restoreSettingsVariables();
+useRouteEnvironment();
+const output = captureConsole();
+let capture: CapturingHandler;
+
+beforeEach(() => {
+  resetPool();
+  (getServerSession as jest.Mock).mockReset();
+  signIn(learner);
+  capture = capturingHandler();
+  mockClientOptions.current = { credentials: TEST_CREDENTIALS, requestHandler: capture.handler };
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  expect(capture.requests).toEqual([]);
+});
+
+type Route = (request: Request, context: { params: Promise<{ lessonId: string }> }) => Promise<Response>;
+const ROUTES: readonly (readonly [string, Route])[] = [["playback", startSession], ["poster", getPoster]];
+const call = (route: Route, lessonId: string = LESSON, host?: string): Promise<Response> =>
+  route(getRequest(`/api/media/lessons/${lessonId}/x/`, host), { params: Promise.resolve({ lessonId }) });
+const errorOf = async (response: Response): Promise<unknown> => (await response.json() as { error?: unknown }).error;
+const accountKey = (userId: number): string => createHash("sha256").update(String(userId)).digest("hex");
+
+// A poster key outside the live render's posters/ folder is an ingest fault, logged as one line with
+// its event and the route, and nothing that names the key, the asset or a render (pre-flight B17).
+function expectPosterKeyRefusalLogged(route: string): void {
+  const lines = output.lines();
+  expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "media_poster_key_refused", route }]);
+  expect(lines.join("\n")).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}|${EDIT_RENDER_ID}|posters/|hls/|dev-test`));
+}
+
+it("runs both routes on Node", () => {
+  expect([sessionRuntime, posterRuntime]).toEqual(["nodejs", "nodejs"]);
+});
+
+describe.each(ROUTES)("GET /api/media/lessons/<lessonId>/%s/: the checks before the work", (_, route) => {
+  it("answers 503 to a request the dev guard refuses, before reading the session", async () => {
+    const response = await call(route, LESSON, "evil.example:3000");
+    expect(response.status).toBe(503);
+    expect(getServerSession).not.toHaveBeenCalled();
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers 401 without a session", async () => {
+    signIn(null);
+    expect((await call(route)).status).toBe(401);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 to a lesson id that is not one", async () => {
+    const response = await call(route, "a/b");
+    expect(response.status).toBe(400);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 when the pipeline is off, and runs no database query", async () => {
+    useSettingsInProcessEnv({ MEDIA_PIPELINE: "off" });
+    expect((await call(route)).status).toBe(503);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers a generic 503 when the settings are bad, logging only the variables at fault", async () => {
+    useSettingsInProcessEnv({ MEDIA_PLAYBACK_TOKEN_SECRET: "too-short" });
+    const response = await call(route);
+    expect(response.status).toBe(503);
+    expect(await errorOf(response)).toBe("Lecture video is not available right now.");
+    expect(output.lines()).toHaveLength(1);
+    expect(JSON.parse(output.lines()[0])).toMatchObject({ event: "media_settings_invalid", variables: ["MEDIA_PLAYBACK_TOKEN_SECRET"] });
+    expect(output.lines()[0]).not.toContain("too-short");
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a lesson with only a pending upload", NO_MEDIA_ROW],
+    ["a lesson whose video was detached", NO_LIVE_ASSET],
+    ["a reading lesson", { format: "reading" }],
+    ["a draft lesson", DRAFT],
+  ])("answers 404 for %s, to a learner", async (__, changes) => {
+    const pool = answerPool({ watch: watchRow(changes) });
+    expect((await call(route)).status).toBe(404);
+    expect(ran(pool, SQL.limit) || ran(pool, SQL.live)).toBe(false);
+  });
+
+  it("answers 404 to a learner of another university", async () => {
+    signIn(otherLearner);
+    answerPool();
+    expect((await call(route)).status).toBe(404);
+  });
+
+  it("asks who may watch the lesson as the signed-in person, who is never pending, so the check runs", async () => {
+    const pool = answerPool({ watch: null });
+    expect((await call(route)).status).toBe(404);
+    expect(callWith(pool, SQL.watch).params).toEqual([LESSON]);
+  });
+
+  it("answers 404 when no video is live after all, and logs nothing", async () => {
+    answerPool({ live: null });
+    expect((await call(route)).status).toBe(404);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("answers the app's 429 once the person is over the route's limit, before reading the live video", async () => {
+    const pool = answerPool({ limited: true });
+    const response = await call(route);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("Retry-After")).toBe("42");
+    expect(ran(pool, SQL.live)).toBe(false);
+    expect(callWith(pool, SQL.limit).params[1]).toBe(accountKey(learner.userId));
+  });
+
+  it("answers a generic 500 to a database fault, logging only the error's name", async () => {
+    poolQuery.mockRejectedValue(new Error("connection to db.internal.example failed for user app"));
+    const response = await call(route);
+    expect(response.status).toBe(500);
+    expect(output.lines().map((line) => JSON.parse(line))).toEqual([
+      expect.objectContaining({ event: "media_route_failed", error: "Error" }),
+    ]);
+    expect(output.lines().join("\n")).not.toContain("db.internal");
+  });
+});
+
+describe("GET /api/media/lessons/<lessonId>/playback/", () => {
+  const NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
+  const sessionOf = async (response: Response): Promise<Record<string, unknown>> => response.json() as Promise<Record<string, unknown>>;
+
+  it("starts a session: the master playlist under a fresh token, the poster route, no captions yet, the expiry and the version", async () => {
+    jest.spyOn(Date, "now").mockReturnValue(NOW);
+    answerPool();
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const session = await sessionOf(response);
+    const token = /^\/api\/media\/play\/([^/]+)\/master\.m3u8$/.exec(String(session.src))?.[1];
+    expect(verifyPlaybackToken(currentSettings().playbackTokenSecret, token, NOW)).toEqual({
+      v: 1, userId: learner.userId, lessonId: LESSON, assetId: ASSET_ID, renderId: RENDER_ID, exp: NOW + 600_000,
+    });
+    expect(session).toEqual({
+      src: `/api/media/play/${token}/master.m3u8`, poster: `/api/media/lessons/${LESSON}/poster/`, captions: [],
+      expiresAt: new Date(NOW + 600_000).toISOString(), version: expect.stringMatching(/^[0-9a-f]{16}$/),
+    });
+  });
+
+  it("shows no asset or render id outside the token", async () => {
+    answerPool();
+    const { src, ...rest } = await sessionOf(await call(startSession));
+    expect(JSON.stringify(rest)).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}`));
+    expect(String(src)).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}`));
+  });
+
+  it("writes one playback_session audit row, for the person, the asset and the lesson", async () => {
+    const pool = answerPool();
+    await call(startSession);
+    expect(pool.calls.filter((entry) => entry.sql.includes(SQL.audit))).toHaveLength(1);
+    expect(callWith(pool, SQL.audit).params).toEqual([[learner.userId], ["playback_session"], [ASSET_ID], [LESSON], [null]]);
+  });
+
+  it("keeps its version across an edit, and changes it when another video goes live", async () => {
+    const versionWith = async (live: Record<string, unknown>): Promise<unknown> => {
+      answerPool({ live: liveRow(live) });
+      return (await sessionOf(await call(startSession))).version;
+    };
+    const before = await versionWith({});
+    expect(await versionWith({ render_id: EDIT_RENDER_ID, content_key_wrapped: Buffer.alloc(45, 1) })).toBe(before);
+    expect(await versionWith({ asset_id: REPLACEMENT_ASSET_ID })).not.toBe(before);
+  });
+
+  it("offers no poster, and logs nothing, when the render has none", async () => {
+    answerPool({ live: liveRow({ poster_key: null }) });
+    expect((await sessionOf(await call(startSession))).poster).toBeNull();
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("offers no poster when the render's poster is not in its posters/ folder, and logs only that the key was refused", async () => {
+    answerPool({ live: liveRow({ poster_key: `${RENDER_PREFIX}hls/master_720p_00001.ts` }) });
+    expect((await sessionOf(await call(startSession))).poster).toBeNull();
+    expectPosterKeyRefusalLogged("playback_session");
+  });
+
+  it("lets the lesson's tutor preview a draft", async () => {
+    signIn(owner);
+    answerPool({ watch: watchRow(DRAFT) });
+    expect((await call(startSession)).status).toBe(200);
+  });
+
+  it("limits each person to 30 sessions a minute, in its own scope", async () => {
+    const pool = answerPool();
+    await call(startSession);
+    expect(callWith(pool, SQL.limit).params).toEqual(["media:playback-session", accountKey(learner.userId), 30, 60_000]);
+  });
+
+  it("logs nothing on success: no token, no URL", async () => {
+    answerPool();
+    await call(startSession);
+    expect(output.lines()).toEqual([]);
+  });
+});
+
+describe("GET /api/media/lessons/<lessonId>/poster/", () => {
+  it("redirects (307) to a presigned poster on the delivery bucket that lasts the TTL, and is never stored", async () => {
+    const pool = answerPool();
+    const response = await call(getPoster);
+    expect(response.status).toBe(307);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const location = new URL(String(response.headers.get("Location")));
+    expect(location.origin).toBe("https://test-delivery.s3.us-east-2.amazonaws.com");
+    expect(location.pathname).toBe(`/${POSTER_KEY}`);
+    expect(location.searchParams.get("X-Amz-Expires")).toBe("600");
+    expect(location.searchParams.get("response-cache-control")).toBe("private, no-store");
+    expect(ran(pool, SQL.audit)).toBe(false);
+    expect(output.lines()).toEqual([]);
+  });
+
+  const expectNoPoster = async (posterKey: string | null): Promise<void> => {
+    answerPool({ live: liveRow({ poster_key: posterKey }) });
+    const response = await call(getPoster);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Location")).toBeNull();
+  };
+
+  it("answers 404, and logs nothing, when the live render has no poster", async () => {
+    await expectNoPoster(null);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("answers 404 when the live render names a poster of another render, and logs only that the key was refused", async () => {
+    await expectNoPoster(`dev-test/assets/${ASSET_ID}/renders/${EDIT_RENDER_ID}/posters/poster.0000000.jpg`);
+    expectPosterKeyRefusalLogged("poster");
+  });
+
+  it("limits each person to 60 posters a minute, in its own scope", async () => {
+    const pool = answerPool();
+    await call(getPoster);
+    expect(callWith(pool, SQL.limit).params).toEqual(["media:poster", accountKey(learner.userId), 60, 60_000]);
+  });
+});

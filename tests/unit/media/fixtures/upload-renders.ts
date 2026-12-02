@@ -1,0 +1,115 @@
+// The media_renders rows of the upload route tests' fake database (build 2.5b), kept apart from
+// upload-routes.ts so each file stays small. Each statement the parts, complete and renders routes
+// run on a render is applied as Postgres would apply it, including media_renders_one_active_idx,
+// which refuses a second queued or submitted render for one asset. The claim's 15 seconds are a
+// flag on the row, as the asset's stale flag is. Each render has an age instead of a created_at:
+// the resend window is read from latestRender's own SQL and held to that age, so the tests follow
+// the interval the code states, and the retry's daily quota (build 2.6c) reads the age too.
+import type { RenderStatus } from "@/lib/media/types";
+import type { Answers, Row } from "./repository";
+import type { WorldState } from "./upload-routes";
+
+export type RenderState = {
+  readonly id: string;
+  readonly assetId: string;
+  readonly status: RenderStatus;
+  readonly jobId: string | null;
+  readonly contentKeyWrapped: Buffer;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  /** Claimed in the last 15 seconds, as markRenderChecked's filter works it out. */
+  readonly claimed: boolean;
+  /** How long ago the render was made, in milliseconds, for latestRender's resend window and the retry's daily quota. */
+  readonly ageMs: number;
+};
+
+/** A substring of each statement the routes run on media_renders, as the fake matches them. */
+export const RENDER_SQL = Object.freeze({
+  insert: "INSERT INTO media_renders",
+  markChecked: "UPDATE media_renders SET checked_at = NOW()",
+  markSubmitted: "UPDATE media_renders SET status = 'submitted'",
+  move: "UPDATE media_renders SET status = $2",
+  latest: "SELECT id, status, job_id, content_key_wrapped",
+  lockWithAsset: "SELECT a.id FROM media_assets a JOIN media_renders r",
+  counts: "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active",
+});
+
+const ACTIVE: readonly RenderStatus[] = ["queued", "submitted"];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A render of the asset, queued, made just now and unclaimed unless the test changes it. */
+export const renderState = (id: string, assetId: string, wrapped: Buffer, changes: Partial<RenderState> = {}): RenderState => ({
+  id, assetId, status: "queued", jobId: null, contentKeyWrapped: wrapped, errorCode: null, errorMessage: null, claimed: false,
+  ageMs: 0, ...changes,
+});
+
+// latestRender's resendable column: created_at > NOW() - INTERVAL '<n> seconds', so a render exactly
+// n seconds old is no longer resendable.
+function resendWindowMs(sql: string): number {
+  const found = /created_at > NOW\(\) - INTERVAL '(\d+) seconds'\) AS resendable/.exec(sql);
+  if (found === null) throw new Error("latestRender's SQL states no resend window");
+  return Number(found[1]) * 1000;
+}
+
+const latestRow = (render: RenderState, windowMs: number): Row => ({
+  id: render.id, status: render.status, job_id: render.jobId, content_key_wrapped: Buffer.from(render.contentKeyWrapped),
+  resendable: render.status === "queued" && render.jobId === null && render.ageMs < windowMs,
+});
+
+// The retry's counts as Postgres sends them: a COUNT is a bigint, so a string. The wait runs until
+// the oldest render of the last 24 hours is 24 hours old, and is 1 when there is none, since
+// GREATEST skips the null that MIN gives then.
+function countsRow(renders: readonly RenderState[]): Row {
+  const today = renders.filter((render) => render.ageMs < DAY_MS);
+  const oldest = Math.max(...today.map((render) => render.ageMs));
+  return {
+    active: String(renders.filter((render) => ACTIVE.includes(render.status)).length),
+    today: String(today.length),
+    retry_ms: today.length === 0 ? 1 : Math.max(1, Math.ceil(DAY_MS - oldest)),
+  };
+}
+
+/** The statements that read renders. Insertion order stands in for created_at. */
+export function renderReaders(now: () => WorldState): Answers {
+  const newest = (assetId: unknown): RenderState | undefined => now().renders.filter((render) => render.assetId === assetId).at(-1);
+  return [
+    [RENDER_SQL.counts, ([assetId]) => [countsRow(now().renders.filter((render) => render.assetId === assetId))]],
+    [RENDER_SQL.latest, ([assetId], _asked, sql) => {
+      const found = newest(assetId);
+      return found ? [latestRow(found, resendWindowMs(sql))] : [];
+    }],
+    [RENDER_SQL.lockWithAsset, ([assetId, renderId]) =>
+      (now().renders.some((render) => render.id === renderId && render.assetId === assetId) ? [{ id: assetId }] : [])],
+  ];
+}
+
+type Change = (update: (state: WorldState) => Partial<WorldState>, rows?: readonly Row[]) => readonly Row[];
+
+function insertedRender(now: () => WorldState, params: readonly unknown[]): RenderState {
+  const [id, assetId, , , status, wrapped] = params;
+  if (now().renders.some((render) => render.assetId === assetId && ACTIVE.includes(render.status))) {
+    throw Object.assign(new Error("duplicate key value violates unique constraint \"media_renders_one_active_idx\""), { code: "23505" });
+  }
+  return renderState(String(id), String(assetId), Buffer.from(wrapped as Uint8Array), { status: status as RenderStatus });
+}
+
+/** The statements that write renders, each replacing the state with a changed copy. */
+export function renderWriters(now: () => WorldState, change: Change): Answers {
+  const update = (id: unknown, allowed: (render: RenderState) => boolean, changes: Partial<RenderState>): readonly Row[] => {
+    const found = now().renders.find((render) => render.id === id && allowed(render));
+    if (found === undefined) return [];
+    return change((state) => ({ renders: state.renders.map((render) => (render === found ? { ...render, ...changes } : render)) }), [{ id }]);
+  };
+  return [
+    [RENDER_SQL.insert, (params) => {
+      const added = insertedRender(now, params);
+      return change((state) => ({ renders: [...state.renders, added] }));
+    }],
+    [RENDER_SQL.markChecked, ([id]) => update(id, (render) => ACTIVE.includes(render.status) && !render.claimed, { claimed: true })],
+    [RENDER_SQL.markSubmitted, ([id, jobId]) =>
+      update(id, (render) => render.status === "queued" && render.jobId === null, { status: "submitted", jobId: String(jobId) })],
+    [RENDER_SQL.move, ([id, to, errorCode, errorMessage, from]) => update(id, (render) => (from as readonly unknown[]).includes(render.status), {
+      status: to as RenderStatus, errorCode: errorCode as string, errorMessage: errorMessage as string,
+    })],
+  ];
+}

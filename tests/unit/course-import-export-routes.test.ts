@@ -7,6 +7,7 @@ jest.mock("@/lib/server/db", () => ({
   },
 }));
 jest.mock("@/lib/courses/course-catalog", () => ({
+  ensureCourseCatalog: jest.fn(async () => undefined),
   replaceCourse: jest.fn(),
   validateCourse: jest.fn((course) => ({ ok: true, course })),
   CourseConflictError: class CourseConflictError extends Error {},
@@ -19,6 +20,10 @@ import { getServerSession } from "next-auth/next";
 import { db } from "@/lib/server/db";
 import { replaceCourse } from "@/lib/courses/course-catalog";
 import { buildCourseFromImport, COURSE_EXPORT_FORMAT, MAX_IMPORT_RUBRIC_CRITERIA } from "@/lib/courses/course-export";
+import { HAS_LIVE_VIDEO, LESSON_MEDIA_JOIN } from "@/lib/courses/lesson-video-mask";
+import { listZipEntries, readZipTextEntry } from "@/lib/files/browser-zip";
+import { PLACEHOLDER_VIDEO } from "@/lib/utils";
+import { GET as canvasExportGET } from "@/app/api/courses/export/route";
 import { GET } from "@/app/api/tutor/courses/export/route";
 import { POST } from "@/app/api/tutor/courses/import/route";
 
@@ -26,6 +31,34 @@ const mockSession = getServerSession as jest.Mock;
 const mockQuery = db.query as jest.Mock;
 const mockConnect = db.connect as jest.Mock;
 const mockReplaceCourse = replaceCourse as jest.Mock;
+
+// A video lesson as both export routes read it. The first one's uploaded lecture video is live, so its
+// stored YouTube id must never leave the server; the second still plays its YouTube video.
+const LIVE_UPLOAD_ID = "dQw4w9WgXcQ";
+const YOUTUBE_ID = "M7lc1UVf-VE";
+const videoLessonRow = (id: string, youtubeId: string, hasLiveVideo: boolean | null) => ({
+  id, title: `Lesson ${id}`, description: "Watch and discuss.", youtube_id: youtubeId, duration_min: 20,
+  resources: [], key_takeaways: [], assignment: null, assignment_marks: null, assignment_due_date: null,
+  requires_submission: false, published: true, publish_at: null, section: "Foundations", format: "video",
+  body: null, body_file_url: null, has_live_video: hasLiveVideo,
+});
+const maskedLessonRows = [videoLessonRow("leading-teams-01", LIVE_UPLOAD_ID, true), videoLessonRow("leading-teams-02", YOUTUBE_ID, false)];
+
+// lesson_media has its own course_slug, so a bare lesson column is ambiguous and Postgres refuses the query.
+const LESSON_COLUMNS = ["id", "title", "description", "youtube_id", "duration_min", "resources", "key_takeaways", "assignment",
+  "assignment_marks", "assignment_due_date", "requires_submission", "published", "publish_at", "section", "format", "body",
+  "body_file_url", "course_slug", "position"];
+const bareColumns = (sql: string) => LESSON_COLUMNS.filter((name) => new RegExp(`(?<![.\\w])(?<!AS )${name}\\b`).test(sql));
+
+/** The lesson query reuses the shared mask: the join, the live flag and qualified columns. */
+function expectMaskedLessonQuery(call: unknown[]) {
+  const [sql, params] = call as [string, unknown[]];
+  const flat = sql.replace(/\s+/g, " ");
+  expect(flat).toContain(`FROM course_lessons l ${LESSON_MEDIA_JOIN} WHERE l.course_slug = $1 ORDER BY l.position, l.id`);
+  expect(flat).toContain(HAS_LIVE_VIDEO);
+  expect(bareColumns(sql)).toEqual([]);
+  expect(params).toEqual(["leading-teams"]);
+}
 
 const validPackage = {
   format: COURSE_EXPORT_FORMAT,
@@ -186,6 +219,58 @@ describe("GET /api/tutor/courses/export", () => {
     })]);
     // A tutor: no admin reach, so only the owner check applies.
     expect(mockQuery.mock.calls[0][1]).toEqual(["leading-teams", false, 17, null]);
+  });
+
+  it("exports the placeholder for a lesson whose uploaded video is live, so a re-import gets the placeholder too", async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ title: "Leading Teams", tagline: "t", category: "Leadership", level: "Beginner", tags: [], base_assessment: null }] })
+      .mockResolvedValueOnce({ rows: maskedLessonRows })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const response = await GET(new Request("http://localhost/api/tutor/courses/export?slug=leading-teams"));
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(payload.lessons.map((l: { youtubeId: string }) => l.youtubeId)).toEqual([PLACEHOLDER_VIDEO, YOUTUBE_ID]);
+    expect(JSON.stringify(payload)).not.toContain(LIVE_UPLOAD_ID);
+    expectMaskedLessonQuery(mockQuery.mock.calls[1]);
+    const reimported = buildCourseFromImport(payload);
+    expect(reimported.ok && reimported.course.lessons.map((l) => l.youtubeId)).toEqual([PLACEHOLDER_VIDEO, YOUTUBE_ID]);
+  });
+});
+
+describe("GET /api/courses/export (Canvas package)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSession.mockResolvedValue({ user: { id: "17", role: "tutor" } });
+  });
+
+  async function exportedPages(): Promise<Record<string, string | null>> {
+    const response = await canvasExportGET(new Request("http://localhost/api/courses/export?slug=leading-teams"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("application/zip");
+    const bytes = await response.arrayBuffer();
+    const entries = listZipEntries(bytes);
+    const pages = await Promise.all(entries.map(async (e) => [e.name, await readZipTextEntry(bytes, e.name, entries)] as const));
+    return Object.fromEntries(pages);
+  }
+
+  it("leaves out the YouTube link of a lesson whose uploaded video is live, and reads lessons through the shared mask", async () => {
+    mockQuery
+      .mockResolvedValueOnce({ rows: [{ title: "Leading Teams", tagline: "t", category: "Leadership", level: "Beginner", tags: [], cover: "/c.svg", added_at: "2026-09-01", base_assessment: null, published: true }] })
+      .mockResolvedValueOnce({ rows: maskedLessonRows })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const pages = await exportedPages();
+
+    expect(pages["wiki_content/leading-teams-01.html"]).toContain("Watch and discuss.");
+    expect(pages["wiki_content/leading-teams-01.html"]).not.toContain("youtu.be");
+    expect(pages["wiki_content/leading-teams-02.html"]).toContain(`<a href="https://youtu.be/${YOUTUBE_ID}">`);
+    expect(Object.values(pages).join("\n")).not.toContain(LIVE_UPLOAD_ID);
+    // The course is read with the tutor's reach first, then the lessons, then the rubrics.
+    expect(mockQuery.mock.calls[0][1]).toEqual(["leading-teams", false, 17, null]);
+    expectMaskedLessonQuery(mockQuery.mock.calls[1]);
+    expect(mockQuery.mock.calls[2][1]).toEqual([["leading-teams-01", "leading-teams-02"]]);
   });
 });
 
