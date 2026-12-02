@@ -1,8 +1,8 @@
 import type { PoolClient } from "pg";
 import { isValidAssignmentAi, readAssignmentAi } from "@/lib/ai/assignment-ai";
-import { manageReach, manageSql, reachParams, type ScopeUser } from "../server/course-scope";
+import { collaboratorSql, manageReach, manageSql, reachParams, type ScopeUser } from "../server/course-scope";
 import { db } from "@/lib/server/db";
-import { ASSIGNMENT_NDA_TABLES, PREVIEW_LINK_TABLES, QUIZ_TABLES, UNIVERSITY_THEME_TABLES } from "@/lib/server/feature-tables";
+import { ASSIGNMENT_NDA_TABLES, COURSE_COLLABORATOR_TABLES, PREVIEW_LINK_TABLES, QUIZ_TABLES, UNIVERSITY_THEME_TABLES } from "@/lib/server/feature-tables";
 import { isValidAssignmentBrand, readAssignmentBrand } from "@/lib/courses/assignment-brand";
 import { seedCourses } from "@/lib/courses/data";
 import type { Course, CourseModule, Lesson, Resource } from "@/lib/types";
@@ -27,6 +27,7 @@ type CourseRow = {
   published: boolean;
   syllabus: Course["syllabus"];
   modules: unknown;
+  course_thumbnail_url: string | null;
 };
 type LessonRow = {
   course_slug: string | null; id: string | null; lesson_title: string | null; lesson_description: string | null; youtube_id: string | null;
@@ -75,6 +76,7 @@ export async function initializeCourseCatalog(client: CatalogClient): Promise<vo
     `);
     await client.query("ALTER TABLE courses ADD COLUMN IF NOT EXISTS syllabus JSONB");
     await client.query("ALTER TABLE courses ADD COLUMN IF NOT EXISTS modules JSONB");
+    await client.query("ALTER TABLE courses ADD COLUMN IF NOT EXISTS thumbnail_url VARCHAR(500)");
     await client.query(`
       DO $$ BEGIN
         -- Databases created before code tutorials have format VARCHAR(10) limited
@@ -180,6 +182,7 @@ export function ensureCourseCatalog(): Promise<void> {
         await client.query(QUIZ_TABLES);
         await client.query(UNIVERSITY_THEME_TABLES);
         await client.query(ASSIGNMENT_NDA_TABLES);
+        await client.query(COURSE_COLLABORATOR_TABLES);
       } finally {
         client.release();
       }
@@ -218,7 +221,7 @@ async function saveModules(client: CatalogClient, course: Course): Promise<void>
 export async function getCourses(where = "", params: unknown[] = []): Promise<Course[]> {
   const { rows } = await db.query<CourseRow & LessonRow>(
     `SELECT c.slug, c.title, c.tagline, c.category, c.level, c.tags, c.cover, c.added_at,
-             c.base_assessment, c.owner_user_id, c.revision, c.published, c.syllabus, c.modules, c.university_id, u.name AS tutor_name,
+             c.base_assessment, c.owner_user_id, c.revision, c.published, c.syllabus, c.modules, c.university_id, c.thumbnail_url AS course_thumbnail_url, u.name AS tutor_name,
             l.id, l.course_slug, l.title AS lesson_title, l.description AS lesson_description,
              l.youtube_id, l.duration_min, l.resources, l.key_takeaways, l.assignment,
              l.assignment_marks, to_char(l.assignment_due_date, 'YYYY-MM-DD') AS assignment_due_date, l.assignment_ai, l.assignment_brand,
@@ -233,9 +236,10 @@ export async function getCourses(where = "", params: unknown[] = []): Promise<Co
     if (!course) {
       course = { slug: row.slug, title: row.title, tagline: row.tagline, category: row.category,
         level: row.level, tags: row.tags, cover: row.cover, addedAt: new Date(row.added_at).toISOString().slice(0, 10), revision: row.revision,
-        tutorName: row.tutor_name ?? null, published: row.published, universityId: row.university_id ?? null, ...(row.syllabus ? { syllabus: row.syllabus } : {}),
+        tutorName: row.tutor_name ?? null, ownerUserId: row.owner_user_id ?? null, published: row.published, universityId: row.university_id ?? null, ...(row.syllabus ? { syllabus: row.syllabus } : {}),
         ...(readModules(row.modules).length ? { modules: readModules(row.modules) } : {}),
-        lessons: [], ...(row.base_assessment ? { baseAssessment: row.base_assessment } : {}) };
+        lessons: [], ...(row.base_assessment ? { baseAssessment: row.base_assessment } : {}),
+        ...(row.course_thumbnail_url ? { thumbnailUrl: row.course_thumbnail_url } : {}) };
       courses.set(row.slug, course);
     }
     if (row.id) course.lessons.push({
@@ -297,7 +301,7 @@ export function validateCourse(value: unknown, expectedSlug?: string, requireRev
   // the editor UI, but it's never read below — only owner_user_id, set from
   // the session, controls actual ownership. universityId round-trips the same
   // way (courses are loaded with it) and is dropped: the server decides it.
-  const allowed = new Set(["slug", "title", "tagline", "category", "level", "tags", "cover", "addedAt", "lessons", "baseAssessment", "revision", "tutorName", "published", "syllabus", "universityId", "modules"]);
+  const allowed = new Set(["slug", "title", "tagline", "category", "level", "tags", "cover", "addedAt", "lessons", "baseAssessment", "revision", "tutorName", "ownerUserId", "published", "syllabus", "universityId", "modules"]);
   if (Object.keys(c).some((key) => !allowed.has(key))) return { ok: false, error: "Course contains unsupported fields." };
   if (!string(c.slug, 80) || !slugPattern.test(c.slug as string) || (expectedSlug && c.slug !== expectedSlug)) return { ok: false, error: "Invalid course slug." };
   if (!string(c.title, 160) || !string(c.tagline, 400) || !string(c.cover, 200) ||
@@ -438,7 +442,7 @@ export async function updateOwnedCourse(course: Course, userId: number, manager:
   try {
     await client.query("BEGIN");
     const lock = await client.query<{ revision: number }>(
-      `SELECT revision FROM courses c WHERE slug=$1 AND (owner_user_id=$2 OR ${manageSql("c", 3, 4)}) FOR UPDATE`,
+      `SELECT revision FROM courses c WHERE slug=$1 AND (owner_user_id=$2 OR ${manageSql("c", 3, 4)} OR ${collaboratorSql(1, 2)}) FOR UPDATE`,
       [course.slug, userId, ...reachParams(reach)]
     );
     if (!lock.rows[0]) { await client.query("ROLLBACK"); return "not-found-or-forbidden"; }
@@ -450,9 +454,9 @@ export async function updateOwnedCourse(course: Course, userId: number, manager:
       // send the field (anything other than the course editor's own publish
       // toggle) must never silently unpublish a live course.
       `UPDATE courses SET title=$1,tagline=$2,category=$3,level=$4,tags=$5::jsonb,cover=$6,added_at=$7,
-       base_assessment=$8,published=COALESCE($9,published),revision=$10,updated_at=NOW() WHERE slug=$11 AND revision=$12`,
+       base_assessment=$8,published=COALESCE($9,published),revision=$10,thumbnail_url=$11,updated_at=NOW() WHERE slug=$12 AND revision=$13`,
       [course.title, course.tagline, course.category, course.level, JSON.stringify(course.tags), course.cover,
-        course.addedAt, course.baseAssessment ?? null, course.published ?? null, next, course.slug, course.revision]
+        course.addedAt, course.baseAssessment ?? null, course.published ?? null, next, course.thumbnailUrl ?? null, course.slug, course.revision]
     );
     await saveModules(client, course);
     await client.query("DELETE FROM course_lessons WHERE course_slug=$1", [course.slug]);
@@ -597,4 +601,80 @@ export async function assignCourseTutor(slug: string, tutorId: number | null): P
   } finally {
     client.release();
   }
+}
+
+export type CollaboratorInfo = { id: number; name: string | null; email: string; status: "pending" | "accepted" };
+export type CollaboratorError = { ok: false; status: 400 | 403 | 404; error: string };
+
+export async function listCollaborators(slug: string, requestingUserId: number): Promise<CollaboratorInfo[] | CollaboratorError> {
+  const { rows: courses } = await db.query<{ owner_user_id: number | null }>(
+    "SELECT owner_user_id FROM courses WHERE slug=$1",
+    [slug]
+  );
+  if (!courses[0]) return { ok: false, status: 404, error: "Course not found." };
+  if (courses[0].owner_user_id !== requestingUserId) return { ok: false, status: 403, error: "Only the course owner can manage collaborators." };
+  const { rows } = await db.query<CollaboratorInfo>(
+    `SELECT u.id, u.name, u.email, cc.status FROM course_collaborators cc
+     JOIN users u ON u.id = cc.user_id
+     WHERE cc.course_slug = $1
+     ORDER BY cc.status DESC, lower(coalesce(u.name, u.email))`,
+    [slug]
+  );
+  return rows;
+}
+
+export async function addCollaborator(
+  slug: string, targetUserId: number, requestingUserId: number
+): Promise<{ ok: true; inviteToken: string; targetEmail: string; targetName: string | null; courseTitle: string } | CollaboratorError> {
+  const { rows: courses } = await db.query<{ owner_user_id: number | null; university_id: number | null; title: string }>(
+    "SELECT owner_user_id, university_id, title FROM courses WHERE slug=$1",
+    [slug]
+  );
+  if (!courses[0]) return { ok: false, status: 404, error: "Course not found." };
+  if (courses[0].owner_user_id !== requestingUserId) return { ok: false, status: 403, error: "Only the course owner can add collaborators." };
+  if (targetUserId === requestingUserId) return { ok: false, status: 400, error: "You are already the owner of this course." };
+  const { rows: targets } = await db.query<{ role: string; university_id: number | null; university_status: string | null; email: string; name: string | null }>(
+    "SELECT role, university_id, university_status, email, name FROM users WHERE id=$1",
+    [targetUserId]
+  );
+  const target = targets[0];
+  if (!target) return { ok: false, status: 404, error: "User not found." };
+  if (target.role !== "tutor") return { ok: false, status: 400, error: "Collaborators must have the tutor role." };
+  if (target.university_status !== "active") return { ok: false, status: 400, error: "That tutor is not an active member of a university." };
+  if (courses[0].university_id !== null && target.university_id !== courses[0].university_id) {
+    return { ok: false, status: 400, error: "Collaborators must be from the same university as the course." };
+  }
+  const inviteToken = require("crypto").randomBytes(32).toString("hex") as string;
+  await db.query(
+    `INSERT INTO course_collaborators (course_slug, user_id, added_by, status, invite_token)
+     VALUES ($1, $2, $3, 'pending', $4)
+     ON CONFLICT (course_slug, user_id) DO UPDATE SET status='pending', invite_token=$4, added_at=now()`,
+    [slug, targetUserId, requestingUserId, inviteToken]
+  );
+  return { ok: true, inviteToken, targetEmail: target.email, targetName: target.name, courseTitle: courses[0].title };
+}
+
+export async function acceptCollaboratorInvite(token: string): Promise<{ ok: true; courseSlug: string } | CollaboratorError> {
+  const { rows } = await db.query<{ course_slug: string; status: string }>(
+    "SELECT course_slug, status FROM course_collaborators WHERE invite_token=$1",
+    [token]
+  );
+  if (!rows[0]) return { ok: false, status: 404, error: "Invite not found or already used." };
+  if (rows[0].status === "accepted") return { ok: true, courseSlug: rows[0].course_slug };
+  await db.query(
+    "UPDATE course_collaborators SET status='accepted', invite_token=NULL WHERE invite_token=$1",
+    [token]
+  );
+  return { ok: true, courseSlug: rows[0].course_slug };
+}
+
+export async function removeCollaborator(slug: string, targetUserId: number, requestingUserId: number): Promise<{ ok: true } | CollaboratorError> {
+  const { rows: courses } = await db.query<{ owner_user_id: number | null }>(
+    "SELECT owner_user_id FROM courses WHERE slug=$1",
+    [slug]
+  );
+  if (!courses[0]) return { ok: false, status: 404, error: "Course not found." };
+  if (courses[0].owner_user_id !== requestingUserId) return { ok: false, status: 403, error: "Only the course owner can remove collaborators." };
+  await db.query("DELETE FROM course_collaborators WHERE course_slug=$1 AND user_id=$2", [slug, targetUserId]);
+  return { ok: true };
 }

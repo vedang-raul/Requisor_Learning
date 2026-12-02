@@ -53,6 +53,11 @@ export function canManageCourse(user: ScopeUser, courseUniversityId: number | nu
   return reach.all || (courseUniversityId != null && courseUniversityId === reach.universityId);
 }
 
+/** SQL: the user is an accepted collaborator on the given course. slugParam and userParam are $N positions. */
+export function collaboratorSql(slugParam: number, userParam: number): string {
+  return `EXISTS (SELECT 1 FROM course_collaborators cc WHERE cc.course_slug = $${slugParam} AND cc.user_id = $${userParam}::int AND cc.status = 'accepted')`;
+}
+
 /** The university new work belongs to: none for super admins (platform-wide), else the person's own. */
 export function newCourseUniversity(user: ScopeUser): number | null {
   return user.superAdmin ? null : university(user);

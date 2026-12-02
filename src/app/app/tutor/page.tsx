@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Activity, BarChart3, BookPlus, Check, CheckCircle2, Download, Eye, EyeOff, FileText, GraduationCap, Image as ImageIcon, Inbox, LayoutGrid, Paperclip, Upload,
+  Activity, BarChart3, BookPlus, Check, CheckCircle2, Download, Eye, EyeOff, FileText, GraduationCap, Image as ImageIcon, Inbox, LayoutGrid, Paperclip, Tag, Upload,
   GripVertical, ListChecks, Loader2, Pencil, Plus, RotateCcw, Send, Star, Terminal, Trash2, TrendingUp, Users, X,BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, Layers, Sparkles, Video, Youtube
 } from "lucide-react";
 import { RecordStudio } from "@/components/tutor/video-recorder";
@@ -37,7 +37,7 @@ import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/ca
 import { courseFolderToZip, MAX_COURSE_IMPORT_BYTES } from "@/lib/courses/course-folder-import";
 import { Input, Textarea } from "@/components/ui/input";
 import { PageTransition } from "@/components/ui/motion";
-import { getCategoryCover, getCategoryMeta, DEFAULT_COURSE_ICON } from "@/components/course/category-icon";
+import { COURSE_ICONS, getCategoryCover, getCategoryMeta, DEFAULT_COURSE_ICON } from "@/components/course/category-icon";
 import { CourseIconPicker } from "@/components/course/course-icon-picker";
 import { MAX_RESOURCE_FILE_BYTES, RESOURCE_FILE_ACCEPT } from "@/lib/courses/resource-files";
 import { mergeSavedTutorCourse, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
@@ -216,6 +216,9 @@ export default function TutorPage() {
   // Courses the tutor has hidden from My Courses to declutter it (this browser, per account; learners are unaffected).
   const [hiddenSlugs, setHiddenSlugs] = useState<string[]>([]);
   const [showHidden, setShowHidden] = useState(false);
+  const [courseSearch, setCourseSearch] = useState("");
+  type CourseFilter = "all" | "published" | "draft";
+  const [courseFilter, setCourseFilter] = useState<CourseFilter>("all");
   const ownerEmail = state.user?.email ?? "";
   useEffect(() => { setHiddenSlugs(ownerEmail ? readHiddenCourses(ownerEmail) : []); setShowHidden(false); }, [ownerEmail]);
   const toggleHidden = (slug: string) => setHiddenSlugs((current) => {
@@ -224,6 +227,21 @@ export default function TutorPage() {
     return next;
   });
   const courseGroups = partitionHidden(items, hiddenSlugs);
+  const courseSearchLower = courseSearch.toLowerCase();
+  const filteredCourseGroups = {
+    visible: courseGroups.visible.filter((item) => {
+      if (courseSearchLower && !item.course.title.toLowerCase().includes(courseSearchLower)) return false;
+      if (courseFilter === "published" && item.course.published === false) return false;
+      if (courseFilter === "draft" && item.course.published !== false) return false;
+      return true;
+    }),
+    hidden: courseGroups.hidden.filter((item) => {
+      if (courseSearchLower && !item.course.title.toLowerCase().includes(courseSearchLower)) return false;
+      if (courseFilter === "published" && item.course.published === false) return false;
+      if (courseFilter === "draft" && item.course.published !== false) return false;
+      return true;
+    }),
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Course | null>(null);
@@ -421,46 +439,68 @@ export default function TutorPage() {
             loading ? <Card className="flex items-center gap-2 py-10 text-sm text-zinc-600"><Loader2 className="h-5 w-5 animate-spin" /> Loading your courses…</Card> :
             items.length === 0 ? <EmptyCoursesState /> :
             <div className="space-y-4">
-              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Select a course">
-                {items.map(({ course }) => (
-                  <button
-                    key={course.slug}
-                    onClick={() => setAnalyticsSlug(course.slug)}
-                    className={cn(
-                      "focus-ring flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors",
-                      analyticsSlug === course.slug ? "border-primary/50 bg-primary/10 text-primary" : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
-                    )}
-                  >
-                    <span className={cn("h-2 w-2 rounded-full bg-gradient-to-br", course.cover)} />
-                    {course.title}
-                  </button>
-                ))}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-500">
+                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {analyticsCourse ? <>View analytics for the course <span className="text-zinc-700">{analyticsCourse.title}</span></> : "View analytics for"}
+                </label>
+                <CoursePickerDropdown
+                  items={items}
+                  value={analyticsSlug}
+                  onChange={setAnalyticsSlug}
+                />
               </div>
               {analyticsCourse && <CourseInsights course={analyticsCourse} />}
             </div>
           )}
           {tab === "courses" && (
             <div className="space-y-4">
-                <div className="flex justify-end gap-2">
-                  <ImportCourseButton onImported={async (course) => { setCreating(false); setSelected(course); await load(); }} />
-
-                <Button className="min-h-11" onClick={() => { setSelected(null); setAiDraft(false); setCreating(true); }}><Plus className="h-4 w-4" /> Create course</Button>
-              </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-48">
+                    <BookOpen className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" aria-hidden="true" />
+                    <input
+                      type="search"
+                      placeholder="Search courses…"
+                      value={courseSearch}
+                      onChange={(e) => setCourseSearch(e.target.value)}
+                      className="focus-ring h-10 w-full rounded-xl border border-border bg-white pl-9 pr-3 text-sm text-zinc-800 placeholder:text-zinc-400 shadow-sm"
+                    />
+                  </div>
+                  <div className="flex rounded-xl border border-border bg-white shadow-sm overflow-hidden text-sm">
+                    {(["all", "published", "draft"] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setCourseFilter(f)}
+                        className={cn("h-10 px-3.5 capitalize transition-colors focus-ring", courseFilter === f ? "bg-primary text-white font-medium" : "text-zinc-600 hover:bg-zinc-50")}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="ml-auto flex gap-2">
+                    <ImportCourseButton onImported={async (course) => { setCreating(false); setSelected(course); await load(); }} />
+                    <Button className="min-h-11" onClick={() => { setSelected(null); setAiDraft(false); setCreating(true); }}><Plus className="h-4 w-4" /> Create course</Button>
+                  </div>
+                </div>
               {creating && <CourseForm saving={saving} onCancel={() => setCreating(false)} onSave={saveCourse} />}
               {loading ? <Card className="flex items-center gap-2 py-10 text-sm text-zinc-600"><Loader2 className="h-5 w-5 animate-spin" /> Loading your courses…</Card> :
                 items.length === 0 ? <EmptyCoursesState /> : (
                 <div className="space-y-3">
-                  {courseGroups.hidden.length > 0 && (
+                  {filteredCourseGroups.visible.length === 0 && filteredCourseGroups.hidden.length === 0 && (courseSearch || courseFilter !== "all") && (
+                    <p className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-sm text-zinc-500">No courses match your search.</p>
+                  )}
+                  {filteredCourseGroups.hidden.length > 0 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-sm text-zinc-600">
-                      <span className="flex items-center gap-2"><EyeOff className="h-4 w-4 text-zinc-400" aria-hidden="true" />{courseGroups.hidden.length} course{courseGroups.hidden.length === 1 ? "" : "s"} hidden from this list. Learners still see published courses as usual.</span>
+                      <span className="flex items-center gap-2"><EyeOff className="h-4 w-4 text-zinc-400" aria-hidden="true" />{filteredCourseGroups.hidden.length} course{filteredCourseGroups.hidden.length === 1 ? "" : "s"} hidden from this list. Learners still see published courses as usual.</span>
                       <button type="button" onClick={() => setShowHidden((v) => !v)} aria-expanded={showHidden} className="focus-ring rounded-md font-semibold text-primary hover:underline">
-                        {showHidden ? "Hide them again" : `Show hidden (${courseGroups.hidden.length})`}
+                        {showHidden ? "Hide them again" : `Show hidden (${filteredCourseGroups.hidden.length})`}
                       </button>
                     </div>
                   )}
-                  {courseGroups.visible.length === 0 && !showHidden && <p className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-sm text-zinc-500">All your courses are hidden. Use Show hidden to bring one back.</p>}
+                  {filteredCourseGroups.visible.length === 0 && !showHidden && !courseSearch && courseFilter === "all" && <p className="rounded-xl border border-dashed border-zinc-200 px-4 py-6 text-center text-sm text-zinc-500">All your courses are hidden. Use Show hidden to bring one back.</p>}
                   <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                    {[...courseGroups.visible, ...(showHidden ? courseGroups.hidden : [])].map((item) => {
+                    {[...filteredCourseGroups.visible, ...(showHidden ? filteredCourseGroups.hidden : [])].map((item) => {
                       const isHidden = hiddenSlugs.includes(item.course.slug);
                       return (
                         <div key={item.course.slug} className="group relative">
@@ -565,6 +605,134 @@ type InsightsData = {
   }>;
 };
 
+function CoursePickerDropdown({ items, value, onChange }: { items: TutorCourse[]; value: string | null; onChange: (slug: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const selected = items.find((i) => i.course.slug === value);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  function CourseIcon({ course, size = "sm" }: { course: TutorCourse["course"]; size?: "sm" | "md" }) {
+    const meta = getCategoryMeta(course.category ?? "");
+    const Icon = meta.icon;
+    const dim = size === "md" ? "h-8 w-8" : "h-6 w-6";
+    const iconDim = size === "md" ? "h-4 w-4" : "h-3 w-3";
+    return (
+      <span className={cn("flex shrink-0 items-center justify-center rounded-lg bg-gradient-to-br text-white", dim, course.cover)}>
+        <Icon className={iconDim} aria-hidden="true" />
+      </span>
+    );
+  }
+
+  return (
+    <div ref={ref} className="relative w-full sm:max-w-sm">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Select a course"
+        className="focus-ring flex h-10 w-full items-center gap-2.5 rounded-xl border border-border bg-white px-3 text-left text-sm text-zinc-800 shadow-sm transition hover:border-zinc-300"
+      >
+        {selected ? (
+          <>
+            <CourseIcon course={selected.course} />
+            <span className="flex-1 truncate font-medium">{selected.course.title}</span>
+          </>
+        ) : (
+          <span className="flex-1 text-zinc-400">Select a course…</span>
+        )}
+        <ChevronDown className={cn("h-4 w-4 shrink-0 text-zinc-400 transition-transform", open && "rotate-180")} aria-hidden="true" />
+      </button>
+
+      <AnimatePresence>
+        {open && (
+          <motion.ul
+            role="listbox"
+            aria-label="Courses"
+            initial={{ opacity: 0, y: -4, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4, scale: 0.98 }}
+            transition={{ duration: 0.14 }}
+            className="absolute left-0 top-full z-30 mt-1.5 max-h-72 w-full overflow-y-auto rounded-2xl border border-zinc-200 bg-white py-1.5 shadow-lg [scrollbar-width:thin]"
+          >
+            {items.map(({ course }) => {
+              const isSelected = course.slug === value;
+              return (
+                <li
+                  key={course.slug}
+                  role="option"
+                  aria-selected={isSelected}
+                  onClick={() => { onChange(course.slug); setOpen(false); }}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm transition-colors",
+                    isSelected ? "bg-primary/8 text-primary" : "text-zinc-700 hover:bg-zinc-50"
+                  )}
+                >
+                  <CourseIcon course={course} />
+                  <span className="flex-1 truncate">{course.title}</span>
+                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />}
+                </li>
+              );
+            })}
+          </motion.ul>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function ProgressRing({ pct, size = 56, stroke = 5 }: { pct: number; size?: number; stroke?: number }) {
+  const r = (size - stroke) / 2;
+  const circ = 2 * Math.PI * r;
+  const dash = circ * Math.min(pct, 100) / 100;
+  return (
+    <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={stroke} className="stroke-zinc-100" />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={stroke} strokeLinecap="round"
+        strokeDasharray={`${dash} ${circ}`} className="stroke-violet-500 transition-all duration-700" />
+    </svg>
+  );
+}
+
+function StatCard({ label, value, detail, icon: Icon, accentClass, children }: { label: string; value: string; detail: string; icon: typeof Users; accentClass: string; children?: ReactNode }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}
+      className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+      <div className={`absolute inset-x-0 top-0 h-0.5 ${accentClass}`} />
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="truncate text-[11px] font-semibold uppercase tracking-widest text-zinc-400">{label}</p>
+          <p className="mt-1 text-3xl font-bold leading-none text-zinc-900">{value}</p>
+        </div>
+        {children ?? <span className="rounded-xl bg-zinc-50 p-2 border border-zinc-100"><Icon className="h-4 w-4 text-zinc-500" aria-hidden="true" /></span>}
+      </div>
+      <p className="mt-3 text-[11px] leading-4 text-zinc-500">{detail}</p>
+    </motion.div>
+  );
+}
+
+function FunnelStep({ label, count, total, color }: { label: string; count: number; total: number; color: string }) {
+  const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium text-zinc-700">{label}</span>
+        <span className="tabular-nums text-sm font-bold text-zinc-900">{count} <span className="font-normal text-zinc-400">({pct}%)</span></span>
+      </div>
+      <div className="h-2.5 overflow-hidden rounded-full bg-zinc-100">
+        <motion.div initial={{ width: 0 }} animate={{ width: `${pct}%` }} transition={{ duration: 0.6, ease: "easeOut" }}
+          className={`h-full rounded-full ${color}`} />
+      </div>
+    </div>
+  );
+}
+
 function InsightMetric({ label, value, detail, icon: Icon, tone }: { label: string; value: string; detail: string; icon: typeof Users; tone: string }) {
   return <div className="rounded-2xl border border-zinc-200 bg-white p-4">
     <div className="flex items-start justify-between gap-3">
@@ -606,41 +774,161 @@ function CourseInsights({ course }: { course: Course }) {
   const summary = insights?.summary;
   const suppressed = insights?.privacy.suppressed ?? false;
   const hasActivity = (summary?.enrolled ?? 0) > 0;
+  const enrolled = summary?.enrolled ?? 0;
+  const avgPct = summary?.averageProgress ?? 0;
 
-  return <section aria-labelledby="learner-insights-heading" className="space-y-3">
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div>
-        <div className="flex items-center gap-2"><BarChart3 className="h-5 w-5 text-primary" aria-hidden="true" /><h2 id="learner-insights-heading" className="text-lg font-bold text-zinc-900">Learner insights</h2></div>
-        <p className="mt-1 text-sm text-zinc-600">Aggregate progress for {course.title}. No learner identities are shown.</p>
-      </div>
-      <label className="text-sm font-medium text-zinc-700">Time range
-        <select value={days} onChange={(event) => setDays(Number(event.target.value))} className="focus-ring mt-1 block h-10 w-full rounded-xl border border-border bg-white px-3 text-sm sm:w-44">
-          <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 12 months</option>
-        </select>
-      </label>
-    </div>
-    {loading ? <Card className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">{[1, 2, 3, 4, 5].map((item) => <div key={item} className="h-28 animate-pulse rounded-2xl bg-zinc-100" />)}</Card> :
-      error ? <Card className="flex flex-col items-start gap-3 border-red-200 bg-red-50 sm:flex-row sm:items-center sm:justify-between"><p role="alert" className="text-sm text-red-700">{error}</p><Button size="sm" variant="outline" onClick={() => void loadInsights()}>Try again</Button></Card> :
-      suppressed ? <Card className="border-amber-200 bg-amber-50"><div className="flex gap-3"><Users className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" /><div><CardTitle>Insights are temporarily hidden</CardTitle><p className="mt-1 text-sm leading-6 text-amber-800">Metrics stay hidden whenever any course, time-range, or lesson cohort represents fewer than {insights?.privacy.minimumLearners} learners. This protects small groups from being identifiable.</p></div></div></Card> :
-      !hasActivity ? <Card className="py-10 text-center"><Activity className="mx-auto h-8 w-8 text-primary" aria-hidden="true" /><CardTitle className="mt-3">No learner activity yet</CardTitle><p className="mx-auto mt-1 max-w-md text-sm text-zinc-600">Metrics will appear after learners open a lesson. Choose a longer time range if activity happened earlier.</p></Card> :
-      <><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <InsightMetric label="Learners enrolled" value={String(summary?.enrolled ?? 0)} detail="All learners with recorded course activity." icon={Users} tone="from-indigo-500/20 to-indigo-500/5 text-indigo-700" />
-        <InsightMetric label="Learners started" value={String(summary?.started ?? 0)} detail="First course activity in this period." icon={TrendingUp} tone="from-cyan-500/20 to-cyan-500/5 text-cyan-700" />
-        <InsightMetric label="Course completions" value={String(summary?.completed ?? 0)} detail={`Current all-time completions of all ${course.lessons.length} lessons.`} icon={CheckCircle2} tone="from-emerald-500/20 to-emerald-500/5 text-emerald-700" />
-        <InsightMetric label="Average progress" value={`${summary?.averageProgress ?? 0}%`} detail="Current progress across enrolled learners." icon={BarChart3} tone="from-violet-500/20 to-violet-500/5 text-violet-700" />
-        <InsightMetric label="Active recently" value={String(summary?.recentActive ?? 0)} detail="Opened or completed a lesson in this period." icon={Activity} tone="from-amber-500/20 to-amber-500/5 text-amber-700" />
-      </div>
-      <Card>
-        <div className="mb-4 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle>Lesson progress</CardTitle><p className="mt-1 text-xs text-zinc-500">See where learners continue or drop off.</p></div><span className="text-xs text-zinc-500">{days === 365 ? "Last 12 months" : `Last ${days} days`}</span></div>
-        <div className="space-y-4">
-          {insights?.lessons.map((lesson, index) => <div key={lesson.lessonId} className="rounded-xl border border-zinc-100 p-3">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div className="flex min-w-0 items-center gap-2"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{index + 1}</span><span className="truncate text-sm font-medium text-zinc-800">{lesson.title}</span></div><span className="shrink-0 text-xs text-zinc-500">{lesson.started === 0 ? "No starts yet" : `${lesson.completed} of ${lesson.started} completed · ${lesson.completionRate ?? 0}%`}</span></div>
-            <div className="mt-2"><div className="sr-only">{lesson.completionRate ?? 0}% of learners who started this lesson completed it</div><div role="progressbar" aria-label={`${lesson.title} completion rate`} aria-valuenow={lesson.completionRate ?? 0} aria-valuemin={0} aria-valuemax={100} className="h-2 w-full overflow-hidden rounded-full bg-zinc-100"><div className="h-full rounded-full bg-gradient-to-r from-primary to-accent" style={{ width: `${lesson.completionRate ?? 0}%` }} /></div></div>
-          </div>)}
-          {insights?.lessons.length === 0 && <p className="text-sm text-zinc-500">This course has no lessons to measure yet.</p>}
+  return (
+    <section aria-labelledby="learner-insights-heading" className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-xl bg-primary/10 p-1.5"><BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" /></span>
+            <h2 id="learner-insights-heading" className="text-lg font-bold text-zinc-900">Learner Insights</h2>
+          </div>
+          <p className="mt-1 text-sm text-zinc-500">Aggregate progress for <span className="font-medium text-zinc-700">{course.title}</span>. No learner identities are shown.</p>
         </div>
-      </Card></>}
-  </section>;
+        <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+          Time range
+          <select value={days} onChange={(event) => setDays(Number(event.target.value))} className="focus-ring h-9 w-full rounded-xl border border-border bg-white px-3 text-sm font-normal normal-case tracking-normal text-zinc-700 sm:w-44">
+            <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 12 months</option>
+          </select>
+        </label>
+      </div>
+
+      {/* Loading */}
+      {loading && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+            {[1, 2, 3, 4].map((i) => <div key={i} className="h-28 animate-pulse rounded-2xl bg-zinc-100" />)}
+          </div>
+          <div className="h-40 animate-pulse rounded-2xl bg-zinc-100" />
+          <div className="h-64 animate-pulse rounded-2xl bg-zinc-100" />
+        </div>
+      )}
+
+      {/* Error */}
+      {!loading && error && (
+        <div className="flex flex-col items-start gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p role="alert" className="text-sm text-red-700">{error}</p>
+          <Button size="sm" variant="outline" onClick={() => void loadInsights()}>Try again</Button>
+        </div>
+      )}
+
+      {/* Privacy suppressed */}
+      {!loading && !error && suppressed && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <div className="flex gap-3">
+            <span className="rounded-xl bg-amber-100 p-2 shrink-0"><Users className="h-5 w-5 text-amber-700" aria-hidden="true" /></span>
+            <div>
+              <p className="font-semibold text-amber-900">Insights are temporarily hidden</p>
+              <p className="mt-1 text-sm leading-6 text-amber-700">Metrics stay hidden whenever any course, time-range, or lesson cohort represents fewer than {insights?.privacy.minimumLearners} learners. This protects small groups from being identifiable.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* No activity */}
+      {!loading && !error && !suppressed && !hasActivity && (
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-zinc-200 bg-zinc-50 py-14 text-center">
+          <span className="rounded-2xl bg-primary/10 p-3"><Activity className="h-7 w-7 text-primary" aria-hidden="true" /></span>
+          <div>
+            <p className="font-semibold text-zinc-800">No learner activity yet</p>
+            <p className="mt-1 max-w-sm text-sm text-zinc-500">Metrics will appear after learners open a lesson. Try a longer time range if activity happened earlier.</p>
+          </div>
+        </div>
+      )}
+
+      {/* Data */}
+      {!loading && !error && !suppressed && hasActivity && (
+        <>
+          {/* Stat cards */}
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+            <StatCard label="Enrolled" value={String(enrolled)} detail="All learners with recorded course activity." icon={Users} accentClass="bg-gradient-to-r from-indigo-500 to-indigo-400" />
+            <StatCard label="Active recently" value={String(summary?.recentActive ?? 0)} detail={`Opened or completed a lesson in this period.`} icon={Activity} accentClass="bg-gradient-to-r from-amber-400 to-amber-500" />
+            <StatCard label="Completions" value={String(summary?.completed ?? 0)} detail={`All-time completions across all ${course.lessons.length} lessons.`} icon={CheckCircle2} accentClass="bg-gradient-to-r from-emerald-500 to-emerald-400" />
+            {/* Progress ring card */}
+            <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: 0.1 }}
+              className="relative overflow-hidden rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+              <div className="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-violet-500 to-violet-400" />
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-zinc-400">Avg Progress</p>
+              <div className="mt-1 flex items-center gap-3">
+                <div className="relative shrink-0">
+                  <ProgressRing pct={avgPct} />
+                  <span className="absolute inset-0 flex items-center justify-center text-sm font-bold text-violet-700">{avgPct}%</span>
+                </div>
+                <p className="text-[11px] leading-4 text-zinc-500">Current average across enrolled learners.</p>
+              </div>
+            </motion.div>
+          </div>
+
+          {/* Enrollment funnel */}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: 0.15 }}
+            className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm">
+            <div className="mb-4 flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+              <p className="font-semibold text-zinc-800">Enrollment funnel</p>
+              <span className="ml-auto text-xs text-zinc-400">{days === 365 ? "Last 12 months" : `Last ${days} days`}</span>
+            </div>
+            <div className="space-y-3">
+              <FunnelStep label="Enrolled" count={enrolled} total={enrolled} color="bg-gradient-to-r from-indigo-500 to-indigo-400" />
+              <FunnelStep label="Started at least one lesson" count={summary?.started ?? 0} total={enrolled} color="bg-gradient-to-r from-cyan-500 to-cyan-400" />
+              <FunnelStep label="Completed the course" count={summary?.completed ?? 0} total={enrolled} color="bg-gradient-to-r from-emerald-500 to-emerald-400" />
+            </div>
+          </motion.div>
+
+          {/* Lesson breakdown */}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3, delay: 0.2 }}
+            className="rounded-2xl border border-zinc-200 bg-white shadow-sm">
+            <div className="flex items-center gap-2 border-b border-zinc-100 px-5 py-4">
+              <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
+              <p className="font-semibold text-zinc-800">Lesson breakdown</p>
+              <p className="ml-1 text-xs text-zinc-400">— where learners continue or drop off</p>
+            </div>
+            <div className="divide-y divide-zinc-100">
+              {insights?.lessons.length === 0 && (
+                <p className="px-5 py-6 text-sm text-zinc-500">This course has no lessons to measure yet.</p>
+              )}
+              {insights?.lessons.map((lesson, index) => {
+                const startedPct = enrolled > 0 ? Math.round(((lesson.started ?? 0) / enrolled) * 100) : 0;
+                const completedPct = enrolled > 0 ? Math.round(((lesson.completed ?? 0) / enrolled) * 100) : 0;
+                return (
+                  <div key={lesson.lessonId} className="px-5 py-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{index + 1}</span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-800">{lesson.title}</span>
+                      <span className="shrink-0 tabular-nums text-xs text-zinc-400">
+                        {lesson.started === 0 ? "No starts" : `${lesson.completionRate ?? 0}% completed`}
+                      </span>
+                    </div>
+                    <div className="mt-2 space-y-1 pl-8">
+                      <div className="flex items-center gap-2">
+                        <span className="w-16 text-[10px] text-zinc-400">Started</span>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-100">
+                          <motion.div initial={{ width: 0 }} animate={{ width: `${startedPct}%` }} transition={{ duration: 0.5, ease: "easeOut" }}
+                            className="h-full rounded-full bg-cyan-400" />
+                        </div>
+                        <span className="w-7 text-right text-[10px] tabular-nums text-zinc-500">{startedPct}%</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-16 text-[10px] text-zinc-400">Completed</span>
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-100"
+                          role="progressbar" aria-label={`${lesson.title} completion rate`} aria-valuenow={completedPct} aria-valuemin={0} aria-valuemax={100}>
+                          <motion.div initial={{ width: 0 }} animate={{ width: `${completedPct}%` }} transition={{ duration: 0.5, ease: "easeOut", delay: 0.08 }}
+                            className="h-full rounded-full bg-gradient-to-r from-primary to-accent" />
+                        </div>
+                        <span className="w-7 text-right text-[10px] tabular-nums text-zinc-500">{completedPct}%</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
+        </>
+      )}
+    </section>
+  );
 }
 
 /* ---------------- Learners (cross-course, aggregate-only rollup) ---------------- */
@@ -969,13 +1257,475 @@ function TutorSubmissionsPanel({ lesson, onClose }: { lesson: Lesson; onClose: (
 
 const DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60];
 
-function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, allowUploads = true }: { course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<void>; onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<void>; allowUploads?: boolean }) {
+const COURSE_WIZARD_STEPS = [
+  { key: "details",    label: "Details"    },
+  { key: "icon",       label: "Icon"       },
+  { key: "assessment", label: "Assessment" },
+  { key: "save",       label: "Save"       },
+] as const;
+type CourseWizardStep = (typeof COURSE_WIZARD_STEPS)[number]["key"];
+
+function CourseWizardTracker({ current, completed, onJump }: { current: number; completed: boolean[]; onJump: (i: number) => void }) {
+  return (
+    <nav aria-label="Course setup steps" className="overflow-x-auto pb-1">
+      <ol className="flex min-w-max items-center">
+        {COURSE_WIZARD_STEPS.map((s, i) => {
+          const active = i === current;
+          const done   = completed[i] && !active;
+          return (
+            <li key={s.key} className="flex items-center">
+              <button type="button" onClick={() => onJump(i)} aria-current={active ? "step" : undefined}
+                className="focus-ring group flex items-center gap-2 rounded-full py-1 pr-2 text-left">
+                <span className={cn(
+                  "flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 text-xs font-bold transition-colors",
+                  active ? "border-primary bg-primary text-white shadow-sm shadow-primary/30"
+                         : done  ? "border-primary bg-primary/10 text-primary"
+                                 : "border-zinc-200 bg-white text-zinc-400 group-hover:border-zinc-300",
+                )}>
+                  {done ? <Check className="h-4 w-4" aria-hidden="true" /> : i + 1}
+                </span>
+                <span className={cn("text-sm font-medium", active ? "text-zinc-900" : done ? "text-primary" : "text-zinc-500")}>
+                  {s.label}
+                </span>
+              </button>
+              {i < COURSE_WIZARD_STEPS.length - 1 && (
+                <span aria-hidden="true" className={cn("mx-2 h-0.5 w-8 rounded-full sm:w-12", completed[i] ? "bg-primary/60" : "bg-zinc-200")} />
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </nav>
+  );
+}
+
+function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, allowUploads = true }: {
+  course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<void>;
+  onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>;
+  onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<void>; allowUploads?: boolean;
+}) {
   const { state } = useStore();
-  const [title, setTitle] = useState(course?.title ?? ""); const [tagline, setTagline] = useState(course?.tagline ?? ""); const [category, setCategory] = useState(course?.category ?? DEFAULT_COURSE_ICON); const [level, setLevel] = useState<Course["level"]>(course?.level ?? "Beginner"); const [tags, setTags] = useState(course?.tags.join(", ") ?? ""); const [assessment, setAssessment] = useState(course?.baseAssessment ?? "");
-  const submit = (event: FormEvent) => { event.preventDefault(); const cleanCategory = category.trim(); if (!title.trim() || !cleanCategory) return; void onSave(course ? { ...course, title: title.trim(), tagline: tagline.trim(), category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), baseAssessment: assessment.trim() || undefined, cover: getCategoryCover(cleanCategory) } : { slug: title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`, title: title.trim(), tagline: tagline.trim() || "New learning path.", category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), cover: getCategoryCover(cleanCategory), addedAt: new Date().toISOString().slice(0, 10), lessons: [], baseAssessment: assessment.trim() || undefined, published: false }); };
-    return <Card className="space-y-4"><div className="flex items-center justify-between"><CardTitle>{course ? `Edit ${course.title}` : "New course"}</CardTitle><div className="flex gap-1">{course && <ShareCourseButton course={course} className="focus-ring inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-white px-3 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50" />}{course && <Button type="button" size="sm" variant="outline" onClick={() => window.open(`/api/courses/export?slug=${encodeURIComponent(course.slug)}`, "_blank")}><Download className="h-3.5 w-3.5" />Export ZIP</Button>}<Button size="sm" variant="ghost" onClick={onCancel}>Close</Button></div></div><form onSubmit={submit} className="grid gap-3 sm:grid-cols-2"><Field label="Course title"><Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={160} /></Field><Field label="Tagline"><Input value={tagline} onChange={(e) => setTagline(e.target.value)} required maxLength={400} /></Field><div className="sm:col-span-2"><p className="mb-1.5 text-sm font-medium text-zinc-800">Course icon</p><CourseIconPicker value={category} onChange={setCategory} /></div><Field label="Level"><Select value={level} onChange={(e) => setLevel(e.target.value as Course["level"])}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></Select></Field><Field label="Tags (comma separated)"><Input value={tags} onChange={(e) => setTags(e.target.value)} /></Field><Field label="Base assessment"><Textarea value={assessment} onChange={(e) => setAssessment(e.target.value)} maxLength={5000} /></Field><div className="flex items-end gap-2"><Button type="submit" disabled={saving} className="min-h-11">{saving && <Loader2 className="h-4 w-4 animate-spin" />}Save course</Button>{course && onDeleteCourse && <Button type="button" variant="danger" disabled={saving} onClick={() => void onDeleteCourse()} aria-label={`Delete ${course.title}`}><Trash2 className="h-4 w-4" /></Button>}</div></form>
-    {course && onAddLesson && <LessonsSection course={course} saving={saving} onAddLesson={onAddLesson} onDeleteLesson={onDeleteLesson} onChangeCourse={onChangeCourse} allowUploads={allowUploads} />}
-  </Card>;
+  const [title,        setTitle]        = useState(course?.title          ?? "");
+  const [tagline,      setTagline]      = useState(course?.tagline         ?? "");
+  const [category,     setCategory]     = useState(course?.category        ?? DEFAULT_COURSE_ICON);
+  const [level,        setLevel]        = useState<Course["level"]>(course?.level ?? "Beginner");
+  const [tags,         setTags]         = useState(course?.tags.join(", ") ?? "");
+  const [assessment,   setAssessment]   = useState(course?.baseAssessment  ?? "");
+  const [thumbnailUrl, setThumbnailUrl] = useState(course?.thumbnailUrl);
+  const [thumbBusy,    setThumbBusy]    = useState(false);
+  const [thumbError,   setThumbError]   = useState<string | null>(null);
+  const thumbInputRef = useRef<HTMLInputElement>(null);
+
+  async function uploadThumbnail(file: File | undefined) {
+    if (!file) return;
+    setThumbError(null);
+    if (!/\.(png|jpe?g)$/i.test(file.name) || !/^image\/(png|jpeg)$/.test(file.type)) { setThumbError("Choose a PNG or JPG image."); return; }
+    if (file.size > 5 * 1024 * 1024) { setThumbError("That image is larger than 5 MB."); return; }
+    setThumbBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error("Could not read the image.")); reader.readAsDataURL(file); });
+      const response = await fetch("/api/tutor/resources-files", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: file.name, dataUrl }) });
+      const data = await response.json().catch(() => ({})) as { url?: string; error?: string };
+      if (!response.ok || !data.url) throw new Error(data.error ?? "Couldn't upload the image.");
+      setThumbnailUrl(data.url);
+    } catch (cause) {
+      setThumbError(cause instanceof Error ? cause.message : "Couldn't upload the image.");
+    } finally {
+      setThumbBusy(false);
+      if (thumbInputRef.current) thumbInputRef.current.value = "";
+    }
+  }
+
+  const [stepIndex, setStepIndex] = useState(0);
+  const [direction, setDirection] = useState(1);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const detailsOk    = Boolean(title.trim() && tagline.trim());
+  const iconOk       = Boolean(category.trim());
+  const assessmentOk = true; // optional field
+  const completed    = [detailsOk, iconOk, assessmentOk, false];
+
+  function goTo(i: number) {
+    if (i === stepIndex) return;
+    if (stepIndex === 0 && i > 0 && !detailsOk) { setFormError("Add a title and tagline first."); return; }
+    setFormError(null);
+    setDirection(i > stepIndex ? 1 : -1);
+    setStepIndex(i);
+  }
+
+  function buildCourse(): Course {
+    const cleanCategory = category.trim();
+    if (!title.trim() || !cleanCategory) throw new Error("Add a title and icon first.");
+    const tagList = tags.split(",").map((t) => t.trim()).filter(Boolean);
+    if (course) return { ...course, title: title.trim(), tagline: tagline.trim(), category: cleanCategory, level, tags: tagList, baseAssessment: assessment.trim() || undefined, cover: getCategoryCover(cleanCategory), thumbnailUrl: thumbnailUrl || undefined };
+    return { slug: title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`, title: title.trim(), tagline: tagline.trim() || "New learning path.", category: cleanCategory, level, tags: tagList, cover: getCategoryCover(cleanCategory), addedAt: new Date().toISOString().slice(0, 10), lessons: [], baseAssessment: assessment.trim() || undefined, published: false, thumbnailUrl: thumbnailUrl || undefined };
+  }
+
+  function handleSave(e: FormEvent) {
+    e.preventDefault();
+    try { void onSave(buildCourse()); } catch (err) { setFormError(err instanceof Error ? err.message : "Something went wrong."); }
+  }
+
+  const step = COURSE_WIZARD_STEPS[stepIndex].key as CourseWizardStep;
+
+  return (
+    <Card className="overflow-hidden p-0">
+      {/* ── Header ── */}
+      <div className="flex items-center justify-between gap-3 border-b border-border bg-zinc-50 px-5 py-4">
+        <div>
+          <CardTitle className="text-base">{course ? `Edit ${course.title}` : "New course"}</CardTitle>
+          <p className="mt-0.5 text-[12px] text-zinc-500">{course ? "Update course details" : "Fill in the details to create your course"}</p>
+        </div>
+        <div className="flex shrink-0 gap-1.5">
+          {course && <ShareCourseButton course={course} className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-white px-3 text-[13px] font-medium text-zinc-700 transition hover:bg-zinc-50" />}
+          {course && <Button type="button" size="sm" variant="outline" onClick={() => window.open(`/api/courses/export?slug=${encodeURIComponent(course.slug)}`, "_blank")}><Download className="h-3.5 w-3.5" />Export ZIP</Button>}
+          <Button size="sm" variant="ghost" onClick={onCancel}>Close</Button>
+        </div>
+      </div>
+
+      {/* ── Tracker ── */}
+      <div className="border-b border-border px-5 py-3">
+        <CourseWizardTracker current={stepIndex} completed={completed} onJump={goTo} />
+      </div>
+
+      {/* ── Step panels ── */}
+      <form onSubmit={handleSave}>
+        <div className="overflow-hidden px-5 py-5">
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.div
+              key={step}
+              initial={{ opacity: 0, x: direction * 48 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: direction * -48 }}
+              transition={{ duration: 0.2, ease: "easeOut" }}
+            >
+              {step === "details" && (
+                <div className="space-y-4">
+                  <div>
+                    <label htmlFor="ce-title" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />Course title
+                    </label>
+                    <Input id="ce-title" value={title} onChange={(e) => { setTitle(e.target.value); setFormError(null); }} required maxLength={160} placeholder="e.g. System Design Fundamentals" />
+                  </div>
+                  <div>
+                    <label htmlFor="ce-tagline" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />Tagline
+                    </label>
+                    <Input id="ce-tagline" value={tagline} onChange={(e) => { setTagline(e.target.value); setFormError(null); }} maxLength={400} placeholder="One-line description of this course" />
+                  </div>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="ce-level" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                        <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />Level
+                      </label>
+                      <Select id="ce-level" value={level} onChange={(e) => setLevel(e.target.value as Course["level"])}>
+                        <option>Beginner</option><option>Intermediate</option><option>Advanced</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <label htmlFor="ce-tags" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                        <Tag className="h-3.5 w-3.5" aria-hidden="true" />Tags <span className="normal-case font-normal tracking-normal text-zinc-400">(comma separated)</span>
+                      </label>
+                      <Input id="ce-tags" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="e.g. AI, Design, Beginner" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {step === "icon" && (
+                <div className="space-y-6">
+                  {/* Icon grid — always visible, no dropdown */}
+                  <div>
+                    <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />Course icon
+                    </p>
+                    <div role="radiogroup" aria-label="Course icon" className="grid grid-cols-7 gap-2 sm:grid-cols-9">
+                      {COURSE_ICONS.map(({ key, name, icon: Icon, cover }) => {
+                        const selected = key === category;
+                        return (
+                          <button key={key} type="button" role="radio" aria-checked={selected} aria-label={name} title={name}
+                            onClick={() => setCategory(key)}
+                            className={cn(
+                              "focus-ring relative flex aspect-square items-center justify-center rounded-xl bg-gradient-to-br text-white transition-all",
+                              cover,
+                              selected ? "scale-110 ring-2 ring-primary ring-offset-2 shadow-md" : "opacity-70 hover:opacity-100 hover:scale-105",
+                            )}>
+                            <Icon className="h-5 w-5" aria-hidden="true" />
+                            {selected && (
+                              <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-white ring-2 ring-white">
+                                <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {/* Selected preview */}
+                    {(() => {
+                      const sel = COURSE_ICONS.find((i) => i.key === category) ?? COURSE_ICONS[0];
+                      const SelIcon = sel.icon;
+                      return (
+                        <div className="mt-3 flex items-center gap-2 text-[13px] text-zinc-500">
+                          <span className={cn("flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br text-white", sel.cover)}>
+                            <SelIcon className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <span><span className="font-medium text-zinc-800">{sel.name}</span> selected</span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Thumbnail upload */}
+                  <div>
+                    <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      <ImageIcon className="h-3.5 w-3.5" aria-hidden="true" />Course thumbnail <span className="normal-case font-normal tracking-normal text-zinc-400">(optional)</span>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-4">
+                      {/* Preview box */}
+                      <div className={cn("flex aspect-video w-44 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border", thumbnailUrl ? "" : "bg-gradient-to-br " + (COURSE_ICONS.find((i) => i.key === category)?.cover ?? "from-zinc-400 to-zinc-600"))}>
+                        {thumbnailUrl
+                          // eslint-disable-next-line @next/next/no-img-element
+                          ? <img src={thumbnailUrl} alt="Course thumbnail" className="h-full w-full object-cover" />
+                          : <ImageIcon className="h-7 w-7 text-white/70" aria-hidden="true" />}
+                      </div>
+                      <div className="space-y-2">
+                        <p className="text-[12px] text-zinc-500">
+                          {thumbnailUrl ? "Your image is shown as the course cover." : "No image yet — the icon gradient is used. Upload a 16:9 image to customise it."}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" size="sm" variant="outline" onClick={() => thumbInputRef.current?.click()} disabled={thumbBusy || !course}>
+                            {thumbBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                            {thumbnailUrl ? "Replace image" : "Upload image"}
+                          </Button>
+                          {thumbnailUrl && (
+                            <Button type="button" size="sm" variant="ghost" onClick={() => setThumbnailUrl(undefined)}>
+                              <X className="h-3.5 w-3.5" />Remove
+                            </Button>
+                          )}
+                        </div>
+                        {!course && <p className="text-[11px] text-zinc-400">Save the course first to upload a thumbnail.</p>}
+                        <p className="text-[11px] text-zinc-400">PNG or JPG, up to 5 MB. 16:9 looks best (e.g. 1280 × 720).</p>
+                        {thumbError && <p role="alert" className="text-[12px] text-red-600">{thumbError}</p>}
+                      </div>
+                    </div>
+                    <input ref={thumbInputRef} type="file" accept=".png,.jpg,.jpeg,image/png,image/jpeg" className="hidden" onChange={(e) => void uploadThumbnail(e.target.files?.[0])} />
+                  </div>
+                </div>
+              )}
+
+              {step === "assessment" && (
+                <div>
+                  <label htmlFor="ce-assessment" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                    <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />Base assessment
+                  </label>
+                  <p className="mb-3 text-[13px] text-zinc-500">The capstone task learners complete at the end of this course. Optional — you can add it later.</p>
+                  <Textarea id="ce-assessment" value={assessment} onChange={(e) => setAssessment(e.target.value)} maxLength={5000} rows={5}
+                    placeholder="Describe the final task or project learners complete…" />
+                </div>
+              )}
+
+              {step === "save" && (
+                <div className="space-y-4">
+                  <p className="text-sm font-medium text-zinc-700">Review &amp; save</p>
+                  {/* Summary card */}
+                  <div className="rounded-xl border border-border bg-zinc-50 p-4 space-y-2 text-[13px]">
+                    <div className="flex items-start gap-3">
+                      <span className="mt-0.5 shrink-0 rounded-lg bg-primary/10 p-1.5 text-primary"><BookOpen className="h-4 w-4" aria-hidden="true" /></span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-zinc-900 truncate">{title || <span className="text-zinc-400 italic">No title yet</span>}</p>
+                        <p className="text-zinc-500 truncate">{tagline || <span className="italic">No tagline</span>}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-zinc-500 pl-10">
+                      <span className="flex items-center gap-1"><GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />{level}</span>
+                      {tags.trim() && <span className="flex items-center gap-1"><Tag className="h-3.5 w-3.5" aria-hidden="true" />{tags}</span>}
+                      {assessment.trim() && <span className="flex items-center gap-1"><ListChecks className="h-3.5 w-3.5" aria-hidden="true" />Assessment set</span>}
+                    </div>
+                  </div>
+                  {!detailsOk && <p className="text-[13px] text-amber-700 flex items-center gap-1.5"><span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500" />Go back to step 1 to add a title and tagline.</p>}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="submit" disabled={saving || !detailsOk}>
+                      {saving && <Loader2 className="h-4 w-4 animate-spin" />}Save course
+                    </Button>
+                    {course && onDeleteCourse && (
+                      <Button type="button" variant="danger" disabled={saving} onClick={() => void onDeleteCourse()} aria-label={`Delete ${course.title}`}>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </div>
+
+        {formError && (
+          <p role="alert" className="mx-5 mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-700">{formError}</p>
+        )}
+
+        {/* ── Step nav footer ── */}
+        {step !== "save" && (
+          <div className="flex items-center justify-between border-t border-border bg-zinc-50 px-5 py-3">
+            <Button type="button" size="sm" variant="outline" disabled={stepIndex === 0} onClick={() => goTo(stepIndex - 1)}>
+              <ChevronLeft className="h-3.5 w-3.5" />Back
+            </Button>
+            <Button type="button" size="sm" onClick={() => goTo(stepIndex + 1)}>
+              Next<ChevronRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        )}
+      </form>
+
+      {course && <CollaboratorsSection course={course} />}
+      {course && onAddLesson && (
+        <LessonsSection course={course} saving={saving} onAddLesson={onAddLesson}
+          onDeleteLesson={onDeleteLesson} onChangeCourse={onChangeCourse} allowUploads={allowUploads} />
+      )}
+    </Card>
+  );
+}
+
+/* ---------------- Course collaborators (owner-only) ---------------- */
+type CollaboratorUser = { id: number; name: string | null; email: string; status: "pending" | "accepted" };
+
+function CollaboratorsSection({ course }: { course: Course }) {
+  const session = useSession();
+  const userId = session.data?.user?.id ? Number(session.data.user.id) : null;
+  const isOwner = userId !== null && course.ownerUserId === userId;
+  const [collaborators, setCollaborators] = useState<CollaboratorUser[]>([]);
+  const [candidates, setCandidates] = useState<{ id: number; name: string | null; email: string }[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [invited, setInvited] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOwner) return;
+    fetch(`/api/tutor/courses/${encodeURIComponent(course.slug)}/collaborators`)
+      .then((r) => r.json())
+      .then((data: { collaborators?: CollaboratorUser[]; candidates?: typeof candidates }) => {
+        setCollaborators(data.collaborators ?? []);
+        setCandidates(data.candidates ?? []);
+      })
+      .catch(() => setError("Could not load collaborators."));
+  }, [course.slug, isOwner]);
+
+  if (!isOwner) return null;
+
+  const handleAdd = async () => {
+    if (!selectedId) return;
+    setBusy(true); setError(null); setInvited(null);
+    const res = await fetch(`/api/tutor/courses/${encodeURIComponent(course.slug)}/collaborators`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: Number(selectedId) }),
+    });
+    const data = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok) { setError(data.error ?? "Failed to send invite."); setBusy(false); return; }
+    const added = candidates.find((c) => c.id === Number(selectedId));
+    if (added) {
+      setCollaborators((prev) => [...prev, { ...added, status: "pending" }]);
+      setCandidates((prev) => prev.filter((c) => c.id !== Number(selectedId)));
+      setInvited(added.name ?? added.email);
+    }
+    setSelectedId("");
+    setBusy(false);
+  };
+
+  const handleRemove = async (targetId: number) => {
+    setBusy(true); setError(null); setInvited(null);
+    const res = await fetch(`/api/tutor/courses/${encodeURIComponent(course.slug)}/collaborators`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId: targetId }),
+    });
+    const data = await res.json() as { ok?: boolean; error?: string };
+    if (!res.ok) { setError(data.error ?? "Failed to remove collaborator."); setBusy(false); return; }
+    const removed = collaborators.find((c) => c.id === targetId);
+    if (removed) {
+      setCollaborators((prev) => prev.filter((c) => c.id !== targetId));
+      setCandidates((prev) => [...prev, { id: removed.id, name: removed.name, email: removed.email }].sort((a, b) => (a.name ?? a.email).localeCompare(b.name ?? b.email)));
+    }
+    setBusy(false);
+  };
+
+  function initials(c: CollaboratorUser) {
+    const name = c.name ?? c.email;
+    return name.split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("");
+  }
+
+  return (
+    <div className="border-t border-border">
+      {/* Section header */}
+      <div className="flex items-center justify-between gap-3 px-5 py-4">
+        <div className="flex items-center gap-2">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <Users className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-sm font-semibold text-zinc-900">Collaborators</p>
+            <p className="text-[11px] text-zinc-500">{collaborators.length === 0 ? "No co-tutors yet" : `${collaborators.length} co-tutor${collaborators.length === 1 ? "" : "s"}`}</p>
+          </div>
+        </div>
+        {collaborators.length > 0 && (
+          <div className="flex -space-x-2">
+            {collaborators.slice(0, 4).map((c) => (
+              <span key={c.id} title={c.name ?? c.email}
+                className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-primary/20 text-[10px] font-bold text-primary">
+                {initials(c)}
+              </span>
+            ))}
+            {collaborators.length > 4 && (
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-zinc-200 text-[10px] font-bold text-zinc-600">+{collaborators.length - 4}</span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Feedback banners */}
+      {error   && <p role="alert"  className="mx-5 mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-700">{error}</p>}
+      {invited && <p role="status" className="mx-5 mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[13px] text-emerald-700">Invite sent to <strong>{invited}</strong>. They will appear here once they accept.</p>}
+
+      {/* Collaborator list */}
+      {collaborators.length > 0 && (
+        <ul className="mx-5 mb-4 divide-y divide-zinc-100 overflow-hidden rounded-xl border border-border">
+          {collaborators.map((c) => (
+            <li key={c.id} className="flex items-center gap-3 px-4 py-3">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">
+                {initials(c)}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] font-medium text-zinc-900">{c.name ?? c.email}</p>
+                {c.name && <p className="truncate text-[12px] text-zinc-400">{c.email}</p>}
+              </div>
+              {c.status === "pending" && (
+                <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-700">Pending</span>
+              )}
+              <button type="button" disabled={busy} onClick={() => void handleRemove(c.id)}
+                className="focus-ring shrink-0 rounded-lg p-1.5 text-zinc-400 transition hover:bg-red-50 hover:text-red-600"
+                aria-label={`Remove ${c.name ?? c.email}`}>
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Invite row */}
+      {candidates.length > 0 && (
+        <div className="flex gap-2 px-5 pb-5">
+          <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)} disabled={busy}
+            className="focus-ring flex-1 rounded-xl border border-border bg-white px-3 py-2 text-[13px] text-zinc-700">
+            <option value="">Invite a collaborator…</option>
+            {candidates.map((c) => <option key={c.id} value={String(c.id)}>{c.name ?? c.email}{c.name ? ` (${c.email})` : ""}</option>)}
+          </select>
+          <Button type="button" size="sm" disabled={busy || !selectedId} onClick={() => void handleAdd()}>
+            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}Invite
+          </Button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /* ---------------- Lessons list + create/edit flow ---------------- */
@@ -1069,7 +1819,7 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
   ) : null;
 
   return (
-    <section className="border-t pt-4">
+    <section className="border-t pt-4 px-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="flex items-center gap-2 font-semibold text-zinc-900"><Layers className="h-4 w-4 text-primary" aria-hidden="true" />Modules &amp; lessons</h2>
@@ -1077,7 +1827,7 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
             {course.lessons.length === 0 && !hasModules ? "Nothing here yet. Add a module to organise the course, then its lessons." : `${hasModules ? `${moduleTitles.length} module${moduleTitles.length === 1 ? "" : "s"} · ` : ""}${course.lessons.length} lesson${course.lessons.length === 1 ? "" : "s"} · ${videoCount} video · ${readingCount} reading${codeCount ? ` · ${codeCount} code tutorial` : ""} · ~${totalMinutes} min total`}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 pr-1">
           {onChangeCourse && <Button size="sm" variant="outline" onClick={() => { setModuleDraft({ original: null, title: "", description: "" }); setModuleError(null); }} disabled={saving || moduleDraft !== null}><Plus className="h-4 w-4" />Add module</Button>}
           <motion.div whileTap={{ scale: 0.97 }}>
             <Button size="sm" onClick={() => openNew()} disabled={saving || adding} className="shadow-sm"><Plus className="h-4 w-4" />Add lesson</Button>
@@ -1246,7 +1996,7 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
                   // Dropped on the module itself (not on a lesson in it): to the end of this module.
                   onDragOver={canDrag && dragId ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!(dropAt && "module" in dropAt && dropAt.module === group.title)) setDropAt({ module: group.title }); } : undefined}
                   onDrop={canDrag && dragId ? (e) => { e.preventDefault(); dropLesson({ module: group.title }); } : undefined}
-                  className={cn("rounded-2xl border p-3", group.title ? "border-zinc-200 bg-zinc-50/60" : "border-dashed border-zinc-300 bg-white",
+                  className={cn("rounded-2xl border p-4", group.title ? "border-zinc-200 bg-zinc-50/60" : "border-dashed border-zinc-300 bg-white",
                     dropAt && "module" in dropAt && dropAt.module === group.title && "ring-2 ring-primary/40", moduleHidden && "opacity-60 hover:opacity-100")}>
                   {editingThis ? (
                     <ModuleForm draft={moduleDraft!} error={moduleError} saving={saving} onChange={setModuleDraft} onSave={saveModuleDraft} onCancel={() => { setModuleDraft(null); setModuleError(null); }} />

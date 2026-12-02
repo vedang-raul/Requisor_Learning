@@ -53,6 +53,8 @@ const STUDENTS = [
   { key: "liam", name: "Liam O'Connor", position: "Student" },
   { key: "zara", name: "Zara Ahmed", position: "Student" },
   { key: "noah", name: "Noah Fischer", position: "Student" },
+  { key: "preet", name: "Preethi Nair", position: "Student" },
+  { key: "carlos", name: "Carlos Mendez", position: "Student" },
 ];
 
 const lesson = (title, description, body, takeaways, extra = {}) => ({ title, description, body, takeaways, minutes: 8, ...extra });
@@ -110,11 +112,13 @@ const COVERS = {
 
 // Which demo student has done what in which course: [student, tutor's course, lessons completed].
 const PROGRESS = [
-  ["aiden", "priya", 3], ["aiden", "elena", 1], ["aiden", "james", 2],
-  ["maya", "priya", 2], ["maya", "sofia", 3], ["maya", "marcus", 1],
-  ["liam", "elena", 3], ["liam", "james", 1],
-  ["zara", "sofia", 2], ["zara", "priya", 1], ["zara", "marcus", 3],
-  ["noah", "james", 3], ["noah", "elena", 2],
+  ["aiden", "priya", 3], ["aiden", "elena", 3], ["aiden", "james", 3], ["aiden", "marcus", 2], ["aiden", "sofia", 2],
+  ["maya", "priya", 3], ["maya", "sofia", 3], ["maya", "marcus", 2], ["maya", "elena", 2], ["maya", "james", 2],
+  ["liam", "elena", 3], ["liam", "james", 3], ["liam", "priya", 3], ["liam", "marcus", 3], ["liam", "sofia", 3],
+  ["zara", "sofia", 3], ["zara", "priya", 3], ["zara", "marcus", 3], ["zara", "elena", 2], ["zara", "james", 2],
+  ["noah", "james", 3], ["noah", "elena", 3], ["noah", "priya", 3], ["noah", "sofia", 2], ["noah", "marcus", 2],
+  ["preet", "priya", 3], ["preet", "james", 3], ["preet", "sofia", 3], ["preet", "marcus", 3], ["preet", "elena", 2],
+  ["carlos", "elena", 3], ["carlos", "priya", 3], ["carlos", "james", 3], ["carlos", "sofia", 3], ["carlos", "marcus", 3],
 ];
 const REVIEWS = [
   ["aiden", "priya", 5, "Clear and practical. The three-sentence caption trick is great."],

@@ -20,8 +20,8 @@ export async function GET() {
   if (!canManage(session.user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   try {
     await ensureCourseCatalog();
-    // A tutor's own courses; an admin also every course of their university (all, for super admins).
-    const ownerWhere = `WHERE c.owner_user_id=$1 OR ${manageSql("c", 2, 3)}`;
+    // A tutor's own courses, their collaborated courses, or (for admins) their university's courses.
+    const ownerWhere = `WHERE c.owner_user_id=$1 OR ${manageSql("c", 2, 3)} OR EXISTS (SELECT 1 FROM course_collaborators cc WHERE cc.course_slug = c.slug AND cc.user_id = $1 AND cc.status = 'accepted')`;
     const ownerParams = [Number(session.user.id), ...reachParams(manageReach(session.user))];
     const courses = await getCourses(ownerWhere, ownerParams);
     const { rows } = await db.query<SummaryRow>(

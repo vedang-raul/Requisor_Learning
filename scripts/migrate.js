@@ -246,6 +246,7 @@ p.query(`
   ALTER TABLE course_lessons ADD COLUMN IF NOT EXISTS thumbnail_url VARCHAR(200);
   -- A course's modules in order: [{ title, description }]. Lessons join one by its title (course_lessons.section).
   ALTER TABLE courses ADD COLUMN IF NOT EXISTS modules JSONB;
+  ALTER TABLE courses ADD COLUMN IF NOT EXISTS thumbnail_url VARCHAR(500);
   ALTER TABLE course_lessons ADD COLUMN IF NOT EXISTS assignment_marks INT;
   ALTER TABLE course_lessons ADD COLUMN IF NOT EXISTS assignment_due_date DATE;
   -- AI-curated assignment: the tutor's guardrails and which learner data may be used. NULL = off.
@@ -842,5 +843,20 @@ p.query(`
   );
   CREATE INDEX IF NOT EXISTS page_views_user_idx ON page_views (user_id, started_at DESC);
   CREATE INDEX IF NOT EXISTS page_views_lesson_idx ON page_views (lesson_id) WHERE lesson_id IS NOT NULL;
+
+  -- Course collaborators: tutors from the same university who share edit access.
+  CREATE TABLE IF NOT EXISTS course_collaborators (
+    course_slug   VARCHAR(80) REFERENCES courses(slug) ON DELETE CASCADE,
+    user_id       INT         REFERENCES users(id)     ON DELETE CASCADE,
+    added_by      INT         REFERENCES users(id)     ON DELETE SET NULL,
+    added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    status        VARCHAR(10) NOT NULL DEFAULT 'pending',
+    invite_token  CHAR(64)    UNIQUE,
+    PRIMARY KEY (course_slug, user_id)
+  );
+  ALTER TABLE course_collaborators ADD COLUMN IF NOT EXISTS status VARCHAR(10) NOT NULL DEFAULT 'pending';
+  ALTER TABLE course_collaborators ADD COLUMN IF NOT EXISTS invite_token CHAR(64);
+  CREATE INDEX IF NOT EXISTS course_collaborators_user_idx ON course_collaborators (user_id);
+  CREATE INDEX IF NOT EXISTS course_collaborators_token_idx ON course_collaborators (invite_token) WHERE invite_token IS NOT NULL;
 
 `).then(()=>{console.log('DB schema up to date');process.exit(0)}).catch(e=>{console.error(e.message);process.exit(1)});

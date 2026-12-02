@@ -217,3 +217,21 @@ export async function sendAssignmentSubmittedEmail(to: string, name: string, opt
     )
   );
 }
+
+/** A tutor invited another tutor to collaborate on a course. */
+export async function sendCollaboratorInviteEmail(to: string, rawName: string | null, rawCourseTitle: string, rawInviterName: string | null, inviteToken: string) {
+  const name = escapeHtml(rawName ?? "");
+  const courseTitle = escapeHtml(rawCourseTitle);
+  const inviterName = escapeHtml(rawInviterName ?? "A fellow tutor");
+  const acceptUrl = `${getBaseUrl()}/api/tutor/courses/accept-invite?token=${encodeURIComponent(inviteToken)}`;
+  await sendEmail(
+    to,
+    `You've been invited to collaborate on "${rawCourseTitle.replace(/[\r\n]+/g, " ")}"`,
+    shell(
+      `Hi ${name || "there"} — you have a collaboration invite!`,
+      `${inviterName} has invited you to co-edit <b>${courseTitle}</b> on Alma 41.<br/><br/>
+       As a collaborator you can edit lessons, update course settings and manage resources. Click below to accept the invite and start working on the course.`,
+      { label: "Accept invitation", href: acceptUrl }
+    )
+  );
+}

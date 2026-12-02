@@ -2,7 +2,7 @@
 
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, BookOpenCheck, Check, ChevronDown, ChevronUp, Copy, Download, FileText, Link2, Loader2, MessagesSquare, Plus, Printer, RotateCcw, Sparkles, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpenCheck, Building2, Check, ChevronDown, ChevronUp, Copy, Download, FileText, GraduationCap, Layers, Link2, Loader2, MessagesSquare, Plus, Printer, RotateCcw, Sparkles, Target, Users, Wand2, X } from "lucide-react";
 import { DATA_CHANGED_EVENT } from "@/components/assistant/assistant-action-card";
 import { DEFAULT_COURSE_ICON, getCategoryCover } from "@/components/course/category-icon";
 import { Button } from "@/components/ui/button";
@@ -1319,94 +1319,183 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
 
       {!showLinks && step === 1 && (
         <div className="space-y-4">
+          {/* Origin selector */}
           <div role="group" aria-label="How to start" className="grid gap-3 sm:grid-cols-2">
-            {ORIGINS.map(({ key, title, detail, Icon }) => (
-              <button key={key} type="button" aria-pressed={origin === key} onClick={() => setOrigin(key)} className={cn(
-                "focus-ring rounded-xl border bg-white p-4 text-left transition",
-                origin === key ? "border-primary ring-1 ring-primary" : "border-zinc-200 hover:border-primary/50"
-              )}>
-                <span className="flex items-center gap-2 text-sm font-semibold text-zinc-900"><Icon className="h-4 w-4 text-primary" aria-hidden="true" />{title}</span>
-                <span className="mt-1 block text-[13px] text-zinc-600">{detail}</span>
-              </button>
-            ))}
+            {ORIGINS.map(({ key, title, detail, Icon }) => {
+              const active = origin === key;
+              return (
+                <button key={key} type="button" aria-pressed={active} onClick={() => setOrigin(key)}
+                  className={cn(
+                    "focus-ring group relative overflow-hidden rounded-2xl border bg-white p-5 text-left transition-all",
+                    active ? "border-primary shadow-sm ring-1 ring-primary/40" : "border-zinc-200 hover:border-primary/40 hover:shadow-sm",
+                  )}>
+                  <span className={cn(
+                    "mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors",
+                    active ? "bg-primary text-white" : "bg-primary/10 text-primary group-hover:bg-primary/15",
+                  )}>
+                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span className="block text-[15px] font-semibold text-zinc-900">{title}</span>
+                  <span className="mt-1 block text-[13px] leading-relaxed text-zinc-500">{detail}</span>
+                  {active && (
+                    <span className="absolute right-3 top-3 flex h-5 w-5 items-center justify-center rounded-full bg-primary">
+                      <Check className="h-3 w-3 text-white" aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {origin === "course" && (
-            <Card className="p-5">
-              <FieldLabel htmlFor="pb-course">Your course</FieldLabel>
-              <select id="pb-course" className={selectClass} value={pickedCourse} onChange={(e) => { setPickedCourse(e.target.value); setCourseNote(null); }} disabled={!myCourses?.length}>
-                <option value="">{myCourses === null ? "Loading your courses…" : myCourses.length ? "Choose a course…" : "No courses with lessons yet"}</option>
-                {courseChoiceGroups(myCourses ?? []).map((group) => (
-                  <optgroup key={group.label} label={`${group.label} (${group.courses.length})`}>
-                    {group.courses.map((c) => <option key={c.slug} value={c.slug}>{c.title} · {c.lessons.length} lesson{c.lessons.length === 1 ? "" : "s"}</option>)}
-                  </optgroup>
-                ))}
-              </select>
-              <FieldLabel htmlFor="pb-employer">Employer / organization</FieldLabel>
-              <Input id="pb-employer" value={form.employer} onChange={(e) => update("employer", e.target.value)} maxLength={160} placeholder="e.g. Findorff Construction" />
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button type="button" onClick={() => void continueWithCourse()} disabled={!pickedCourse}>Continue<ArrowRight className="h-4 w-4" /></Button>
+            <Card className="overflow-hidden p-0">
+              {/* Card header */}
+              <div className="border-b border-zinc-100 bg-zinc-50 px-6 py-4">
+                <p className="text-[13px] font-semibold text-zinc-700">Select the course you want to build a program around</p>
+                <p className="mt-0.5 text-[12px] text-zinc-500">Its modules and lessons will form the curriculum.</p>
+              </div>
+              <div className="space-y-5 p-6">
+                {/* Course picker */}
+                <div>
+                  <label htmlFor="pb-course" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                    <BookOpenCheck className="h-3.5 w-3.5" aria-hidden="true" />Course
+                  </label>
+                  <select id="pb-course" className={selectClass} value={pickedCourse}
+                    onChange={(e) => { setPickedCourse(e.target.value); setCourseNote(null); }}
+                    disabled={!myCourses?.length}>
+                    <option value="">{myCourses === null ? "Loading your courses…" : myCourses.length ? "Choose a course…" : "No courses with lessons yet"}</option>
+                    {courseChoiceGroups(myCourses ?? []).map((group) => (
+                      <optgroup key={group.label} label={`${group.label} (${group.courses.length})`}>
+                        {group.courses.map((c) => <option key={c.slug} value={c.slug}>{c.title} · {c.lessons.length} lesson{c.lessons.length === 1 ? "" : "s"}</option>)}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+                {/* Employer */}
+                <div>
+                  <label htmlFor="pb-employer-c" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                    <Building2 className="h-3.5 w-3.5" aria-hidden="true" />Employer / organization
+                  </label>
+                  <Input id="pb-employer-c" value={form.employer} onChange={(e) => update("employer", e.target.value)} maxLength={160} placeholder="e.g. Findorff Construction" />
+                </div>
+                <Button type="button" onClick={() => void continueWithCourse()} disabled={!pickedCourse} className="w-full sm:w-auto">
+                  Continue<ArrowRight className="h-4 w-4" />
+                </Button>
               </div>
             </Card>
           )}
 
           {origin === "discovery" && (
-            <Card className="p-5">
-              <p className="text-[13px] text-zinc-600">Paste the transcript of the discovery call (for example from a Concap recording), or fill the fields directly. Everything extracted stays editable.</p>
+            <Card className="overflow-hidden p-0">
+              {/* Card header */}
+              <div className="border-b border-zinc-100 bg-zinc-50 px-6 py-4">
+                <p className="text-[13px] font-semibold text-zinc-700">Discovery call details</p>
+                <p className="mt-0.5 text-[12px] text-zinc-500">Paste a transcript and extract the fields automatically, or fill them in directly.</p>
+              </div>
 
-            <FieldLabel htmlFor="pb-transcript">Discovery transcript / notes</FieldLabel>
-            <Textarea id="pb-transcript" rows={7} value={form.transcript} onChange={(e) => update("transcript", e.target.value)} maxLength={6000} placeholder="Paste the meeting transcript or rough notes here…" />
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button type="button" size="sm" variant="outline" onClick={analyze}><Wand2 className="h-3.5 w-3.5" />Analyze transcript</Button>
-              <Button type="button" size="sm" variant="outline" onClick={loadSample}>Load sample (pre-construction)</Button>
-            </div>
-            <NoticeBox notice={analyzeNote} />
+              <div className="divide-y divide-zinc-100">
+                {/* Transcript section */}
+                <div className="px-6 py-5">
+                  <label htmlFor="pb-transcript" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                    <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />Transcript / notes
+                  </label>
+                  <Textarea id="pb-transcript" rows={6} value={form.transcript} onChange={(e) => update("transcript", e.target.value)} maxLength={6000}
+                    placeholder="Paste the meeting transcript or rough notes here…"
+                    className="resize-y" />
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" onClick={analyze}><Wand2 className="h-3.5 w-3.5" />Analyze transcript</Button>
+                    <Button type="button" size="sm" variant="outline" onClick={loadSample}>Load sample (pre-construction)</Button>
+                  </div>
+                  <NoticeBox notice={analyzeNote} />
+                </div>
 
-            <FieldLabel htmlFor="pb-employer">Employer / organization</FieldLabel>
-            <Input id="pb-employer" value={form.employer} onChange={(e) => update("employer", e.target.value)} maxLength={160} placeholder="e.g. Findorff Construction" />
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <FieldLabel htmlFor="pb-industry">Industry</FieldLabel>
-                <select id="pb-industry" className={selectClass} value={form.industry} onChange={(e) => update("industry", e.target.value as Industry)}>
-                  {INDUSTRIES.map((industry) => <option key={industry.key} value={industry.key}>{industry.label}</option>)}
-                </select>
-              </div>
-              <div>
-                <FieldLabel htmlFor="pb-level">Level</FieldLabel>
-                <select id="pb-level" className={selectClass} value={form.level} onChange={(e) => update("level", e.target.value as Level)}>
-                  {LEVELS.map((level) => <option key={level}>{level}</option>)}
-                </select>
-              </div>
-            </div>
-            <FieldLabel htmlFor="pb-audience">Audience</FieldLabel>
-            <Input id="pb-audience" value={form.audience} onChange={(e) => update("audience", e.target.value)} maxLength={160} placeholder="e.g. construction managers" />
-            <FieldLabel htmlFor="pb-topic">Training topic</FieldLabel>
-            <Input id="pb-topic" value={form.topic} onChange={(e) => update("topic", e.target.value)} maxLength={200} placeholder="e.g. AI applications in pre-construction" />
-            <FieldLabel htmlFor="pb-pains">Pains / goals the employer named (one per line)</FieldLabel>
-            <Textarea id="pb-pains" rows={3} value={form.pains} onChange={(e) => update("pains", e.target.value)} maxLength={1200} placeholder={"e.g. estimates take too long\nbid decisions rely on gut feel"} />
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <FieldLabel htmlFor="pb-modules">Modules</FieldLabel>
-                <select id="pb-modules" className={selectClass} value={form.modules} onChange={(e) => update("modules", Number(e.target.value))}>
-                  {MODULE_COUNTS.map((n) => <option key={n} value={n}>{n}</option>)}
-                </select>
-              </div>
-              <div>
-                <FieldLabel htmlFor="pb-format">Format</FieldLabel>
-                <select id="pb-format" className={selectClass} value={form.format} onChange={(e) => update("format", e.target.value)}>
-                  {FORMATS.map((format) => <option key={format}>{format}</option>)}
-                </select>
-              </div>
-            </div>
+                {/* Core details section */}
+                <div className="px-6 py-5">
+                  <p className="mb-4 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                    <Target className="h-3.5 w-3.5" aria-hidden="true" />Program details
+                  </p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="pb-employer" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
+                        <Building2 className="h-3 w-3" aria-hidden="true" />Employer / organization
+                      </label>
+                      <Input id="pb-employer" value={form.employer} onChange={(e) => update("employer", e.target.value)} maxLength={160} placeholder="e.g. Findorff Construction" />
+                    </div>
+                    <div>
+                      <label htmlFor="pb-audience" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
+                        <Users className="h-3 w-3" aria-hidden="true" />Audience
+                      </label>
+                      <Input id="pb-audience" value={form.audience} onChange={(e) => update("audience", e.target.value)} maxLength={160} placeholder="e.g. construction managers" />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="pb-topic" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />Training topic
+                      </label>
+                      <Input id="pb-topic" value={form.topic} onChange={(e) => update("topic", e.target.value)} maxLength={200} placeholder="e.g. AI applications in pre-construction" />
+                    </div>
+                    <div>
+                      <label htmlFor="pb-industry" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
+                        <Layers className="h-3 w-3" aria-hidden="true" />Industry
+                      </label>
+                      <select id="pb-industry" className={selectClass} value={form.industry} onChange={(e) => update("industry", e.target.value as Industry)}>
+                        {INDUSTRIES.map((industry) => <option key={industry.key} value={industry.key}>{industry.label}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="pb-level" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
+                        <GraduationCap className="h-3 w-3" aria-hidden="true" />Level
+                      </label>
+                      <select id="pb-level" className={selectClass} value={form.level} onChange={(e) => update("level", e.target.value as Level)}>
+                        {LEVELS.map((level) => <option key={level}>{level}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                </div>
 
-            <label className="mt-4 flex items-start gap-2 text-[13px] text-zinc-700">
-              <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-primary" />
-              <span><span className="font-medium text-zinc-900">Write it with AI</span> so every line is tailored to the transcript. Untick to compose from the built-in curriculum engine, which works without AI.</span>
-            </label>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button type="button" onClick={() => void generateFromForm()} disabled={generating}>
-                  {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}Generate curriculum
-                </Button>
+                {/* Pains section */}
+                <div className="px-6 py-5">
+                  <label htmlFor="pb-pains" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                    <Target className="h-3.5 w-3.5" aria-hidden="true" />Pains &amp; goals <span className="normal-case font-normal text-zinc-400 tracking-normal">(one per line)</span>
+                  </label>
+                  <Textarea id="pb-pains" rows={3} value={form.pains} onChange={(e) => update("pains", e.target.value)} maxLength={1200}
+                    placeholder={"e.g. estimates take too long\nbid decisions rely on gut feel"} />
+                </div>
+
+                {/* Format section */}
+                <div className="px-6 py-5">
+                  <p className="mb-4 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                    <Layers className="h-3.5 w-3.5" aria-hidden="true" />Structure
+                  </p>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="pb-modules" className="mb-1.5 block text-xs font-semibold text-zinc-600">Modules</label>
+                      <select id="pb-modules" className={selectClass} value={form.modules} onChange={(e) => update("modules", Number(e.target.value))}>
+                        {MODULE_COUNTS.map((n) => <option key={n} value={n}>{n}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="pb-format" className="mb-1.5 block text-xs font-semibold text-zinc-600">Format</label>
+                      <select id="pb-format" className={selectClass} value={form.format} onChange={(e) => update("format", e.target.value)}>
+                        {FORMATS.map((format) => <option key={format}>{format}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Generate footer */}
+                <div className="bg-zinc-50 px-6 py-4">
+                  <label className="mb-4 flex items-start gap-2.5 text-[13px] text-zinc-700">
+                    <input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-zinc-300 accent-primary" />
+                    <span>
+                      <span className="font-semibold text-zinc-900">Write with AI</span>
+                      {" "}— tailors every line to your transcript. Untick to use the built-in curriculum engine instead.
+                    </span>
+                  </label>
+                  <Button type="button" onClick={() => void generateFromForm()} disabled={generating} className="w-full sm:w-auto">
+                    {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                    {generating ? "Generating curriculum…" : "Generate curriculum"}
+                  </Button>
+                </div>
               </div>
             </Card>
           )}

@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AWS Migration Plan — Alma 41 by Requisor</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
+  :root {
+    --brand: #6C47FF;
+    --brand-light: #EDE9FF;
+    --text: #111827;
+    --muted: #6B7280;
+    --border: #E5E7EB;
+    --bg: #F9FAFB;
+    --white: #FFFFFF;
+    --green: #059669;
+    --green-light: #ECFDF5;
+    --amber: #D97706;
+    --amber-light: #FFFBEB;
+    --blue: #2563EB;
+    --blue-light: #EFF6FF;
+    --red: #DC2626;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'Inter', sans-serif;
+    font-size: 14px;
+    color: var(--text);
+    background: var(--white);
+    line-height: 1.6;
+  }
+
+  .page {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 48px 56px;
+  }
+
+  /* Header */
+  .doc-header {
+    border-bottom: 3px solid var(--brand);
+    padding-bottom: 32px;
+    margin-bottom: 40px;
+  }
+
+  .doc-header .label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--brand);
+    margin-bottom: 8px;
+  }
+
+  .doc-header h1 {
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.25;
+    margin-bottom: 12px;
+  }
+
+  .doc-header .meta {
+    display: flex;
+    gap: 24px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
+  .doc-header .meta span { display: flex; align-items: center; gap: 6px; }
+
+  /* Section */
+  .section { margin-bottom: 40px; }
+
+  .section-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--brand);
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .section-title::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--brand-light);
+  }
+
+  h2 { font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+  h3 { font-size: 14px; font-weight: 600; margin-bottom: 8px; color: var(--text); }
+
+  p { margin-bottom: 10px; color: var(--text); }
+
+  /* Cards */
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 14px;
+    margin-bottom: 24px;
+  }
+
+  .card {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    background: var(--white);
+  }
+
+  .card .card-icon {
+    font-size: 22px;
+    margin-bottom: 8px;
+  }
+
+  .card .card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 4px;
+  }
+
+  .card .card-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  /* Table */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    margin-bottom: 20px;
+  }
+
+  thead tr {
+    background: var(--bg);
+    border-bottom: 2px solid var(--border);
+  }
+
+  thead th {
+    text-align: left;
+    padding: 10px 14px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+
+  tbody tr {
+    border-bottom: 1px solid var(--border);
+  }
+
+  tbody tr:last-child { border-bottom: none; }
+
+  tbody td {
+    padding: 10px 14px;
+    vertical-align: top;
+  }
+
+  tbody tr:hover { background: #FAFAFA; }
+
+  /* Badge */
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 20px;
+  }
+
+  .badge-green { background: var(--green-light); color: var(--green); }
+  .badge-blue { background: var(--blue-light); color: var(--blue); }
+  .badge-amber { background: var(--amber-light); color: var(--amber); }
+  .badge-purple { background: var(--brand-light); color: var(--brand); }
+
+  /* Architecture box */
+  .arch-box {
+    background: #0F172A;
+    color: #E2E8F0;
+    border-radius: 10px;
+    padding: 24px 28px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+    line-height: 1.8;
+    margin-bottom: 20px;
+    overflow-x: auto;
+  }
+
+  .arch-box .comment { color: #64748B; }
+  .arch-box .highlight { color: #818CF8; font-weight: 500; }
+  .arch-box .green { color: #34D399; }
+  .arch-box .yellow { color: #FCD34D; }
+  .arch-box .orange { color: #FB923C; }
+
+  /* Phase timeline */
+  .phases { display: flex; flex-direction: column; gap: 0; }
+
+  .phase-row {
+    display: flex;
+    gap: 0;
+  }
+
+  .phase-line {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 40px;
+    flex-shrink: 0;
+  }
+
+  .phase-dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--brand);
+    color: white;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    z-index: 1;
+  }
+
+  .phase-connector {
+    width: 2px;
+    flex: 1;
+    background: var(--brand-light);
+    min-height: 24px;
+  }
+
+  .phase-content {
+    padding: 4px 0 24px 20px;
+    flex: 1;
+  }
+
+  .phase-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+
+  .phase-title {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .phase-duration {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--brand);
+    background: var(--brand-light);
+    padding: 2px 10px;
+    border-radius: 20px;
+  }
+
+  .phase-tasks {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .phase-tasks li {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .phase-tasks li::before {
+    content: '→';
+    color: var(--brand);
+    font-weight: 600;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  /* Cost table */
+  .cost-total {
+    background: var(--brand);
+    color: white;
+  }
+
+  .cost-total td { font-weight: 600; color: white !important; }
+
+  /* Info callout */
+  .callout {
+    display: flex;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 8px;
+    margin-bottom: 16px;
+    font-size: 13px;
+  }
+
+  .callout-blue { background: var(--blue-light); border-left: 3px solid var(--blue); }
+  .callout-amber { background: var(--amber-light); border-left: 3px solid var(--amber); }
+  .callout-green { background: var(--green-light); border-left: 3px solid var(--green); }
+
+  .callout .icon { font-size: 16px; flex-shrink: 0; }
+  .callout .text { color: var(--text); }
+  .callout strong { font-weight: 600; }
+
+  /* Files list */
+  .file-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+
+  .file-list li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+  }
+
+  .file-pill {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    padding: 2px 8px;
+    border-radius: 4px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .file-action { color: var(--muted); }
+
+  /* Footer */
+  .doc-footer {
+    border-top: 1px solid var(--border);
+    padding-top: 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  /* Print */
+  @media print {
+    body { background: white; }
+    .page { padding: 24px 32px; }
+    .arch-box { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .badge, .phase-dot, .cost-total { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .callout { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .section { page-break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- Header -->
+  <div class="doc-header">
+    <div class="label">Infrastructure · Migration Plan</div>
+    <h1>AWS Migration Plan<br>Alma 41 by Requisor</h1>
+    <div class="meta">
+      <span>📅 December 2026</span>
+      <span>👥 Small team</span>
+      <span>🔄 Replit → AWS</span>
+      <span>📌 Version 1.0 (Draft)</span>
+    </div>
+  </div>
+
+  <!-- Overview -->
+  <div class="section">
+    <div class="section-title">Overview</div>
+    <p>Alma 41 currently runs entirely on Replit — hosting, domains, SSL, deployments, and environment secrets. This plan moves the application to AWS using managed services that require minimal operational overhead, keeping the team focused on product rather than infrastructure.</p>
+
+    <div class="card-grid" style="margin-top:20px">
+      <div class="card">
+        <div class="card-icon">⚡</div>
+        <div class="card-title">Total effort</div>
+        <div class="card-value">~5 days</div>
+      </div>
+      <div class="card">
+        <div class="card-icon">💰</div>
+        <div class="card-title">Est. monthly cost</div>
+        <div class="card-value">$20 – $45 / mo</div>
+      </div>
+      <div class="card">
+        <div class="card-icon">🚀</div>
+        <div class="card-title">Downtime</div>
+        <div class="card-value">Near zero (DNS cut)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Current stack -->
+  <div class="section">
+    <div class="section-title">Current Stack</div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Component</th>
+          <th>Technology</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Frontend + Backend</strong></td>
+          <td>Next.js 16 (Node 20, App Router)</td>
+          <td>Single unified process</td>
+        </tr>
+        <tr>
+          <td><strong>Microservice</strong></td>
+          <td>Python 3 · FastAPI + Uvicorn</td>
+          <td>Canvas .imscc importer — stateless</td>
+        </tr>
+        <tr>
+          <td><strong>Database</strong></td>
+          <td>PostgreSQL via Supabase</td>
+          <td>Already external (not on Replit)</td>
+        </tr>
+        <tr>
+          <td><strong>Email</strong></td>
+          <td>Brevo or Resend</td>
+          <td>Transactional only</td>
+        </tr>
+        <tr>
+          <td><strong>AI</strong></td>
+          <td>xAI Grok (streaming), ElevenLabs TTS, HeyGen video</td>
+          <td>Third-party APIs — unchanged</td>
+        </tr>
+        <tr>
+          <td><strong>Auth</strong></td>
+          <td>NextAuth v4 · Google OAuth + credentials</td>
+          <td>JWT sessions</td>
+        </tr>
+        <tr>
+          <td><strong>Domains / SSL</strong></td>
+          <td>Replit</td>
+          <td>Moving to Route 53 + ACM</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout callout-blue">
+      <span class="icon">ℹ️</span>
+      <span class="text"><strong>Good news:</strong> Supabase (the database) is already external — it stays untouched. No data migration required.</span>
+    </div>
+  </div>
+
+  <!-- Service Mapping -->
+  <div class="section">
+    <div class="section-title">Service Mapping — Replit → AWS</div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Replit today</th>
+          <th>AWS replacement</th>
+          <th>Complexity</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>App hosting (Node.js)</td>
+          <td><strong>AWS App Runner</strong></td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>IMSCC Python microservice</td>
+          <td><strong>AWS App Runner</strong> (separate service)</td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>Domain management</td>
+          <td><strong>Route 53</strong> (or keep Cloudflare DNS)</td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>SSL certificates</td>
+          <td><strong>ACM</strong> (free, auto-renewing)</td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>Secrets / env vars</td>
+          <td><strong>AWS Secrets Manager</strong></td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>Logs / monitoring</td>
+          <td><strong>CloudWatch</strong> (App Runner streams automatically)</td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+        <tr>
+          <td>Static assets (Vosk model, public)</td>
+          <td><strong>S3 + CloudFront CDN</strong></td>
+          <td><span class="badge badge-blue">Medium</span></td>
+        </tr>
+        <tr>
+          <td>Email (Brevo / Resend)</td>
+          <td><strong>Amazon SES</strong> (or keep existing providers)</td>
+          <td><span class="badge badge-blue">Medium</span></td>
+        </tr>
+        <tr>
+          <td>CI/CD (Replit pull hook)</td>
+          <td><strong>GitHub Actions</strong> → App Runner deploy</td>
+          <td><span class="badge badge-blue">Medium</span></td>
+        </tr>
+        <tr>
+          <td>Container registry</td>
+          <td><strong>ECR</strong> (Elastic Container Registry)</td>
+          <td><span class="badge badge-green">Low</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout callout-amber">
+      <span class="icon">⚠️</span>
+      <span class="text"><strong>Why App Runner?</strong> It's the simplest managed AWS container service — no ECS cluster, no Kubernetes, no load balancer config. Deploy a Docker image and it handles scaling, health checks, TLS termination and rolling deploys. Perfect for a small team.</span>
+    </div>
+  </div>
+
+  <!-- Architecture -->
+  <div class="section">
+    <div class="section-title">Target Architecture</div>
+
+    <div class="arch-box">
+<span class="comment">┌─ CI/CD ──────────────────────────────────────────────┐</span>
+<span class="yellow">  GitHub (main branch push)</span>
+<span class="comment">         │</span>
+<span class="yellow">  GitHub Actions</span>  <span class="comment">── build Docker image → push to ECR → deploy</span>
+<span class="comment">└──────────────────────────────────────────────────────┘</span>
+
+<span class="comment">┌─ Request path ───────────────────────────────────────┐</span>
+<span class="yellow">  User browser</span>
+<span class="comment">       │</span>
+<span class="highlight">  Route 53</span>  <span class="comment">── DNS  (or Cloudflare DNS → App Runner)</span>
+<span class="comment">       │</span>
+<span class="highlight">  ACM cert</span>  <span class="comment">── TLS termination (free, auto-renews)</span>
+<span class="comment">       │</span>
+<span class="green">  App Runner  ──  Next.js app  (Node 20, port 3000)</span>
+<span class="comment">       │                │</span>
+<span class="comment">       │         internal call (HTTPS)</span>
+<span class="comment">       │                │</span>
+<span class="green">       │       App Runner  ── FastAPI IMSCC service</span>
+<span class="comment">       │</span>
+<span class="orange">  Supabase PostgreSQL</span>  <span class="comment">── unchanged, stays external</span>
+<span class="comment">└──────────────────────────────────────────────────────┘</span>
+
+<span class="comment">┌─ Supporting services ────────────────────────────────┐</span>
+<span class="yellow">  ECR</span>          <span class="comment">── Docker image storage</span>
+<span class="yellow">  Secrets Mgr</span>  <span class="comment">── all env vars (injected at runtime)</span>
+<span class="yellow">  CloudWatch</span>   <span class="comment">── logs + alerts</span>
+<span class="yellow">  S3</span>           <span class="comment">── Vosk model + large public assets (optional)</span>
+<span class="yellow">  CloudFront</span>   <span class="comment">── CDN for S3 assets (optional)</span>
+<span class="yellow">  SES</span>          <span class="comment">── transactional email (optional swap)</span>
+<span class="comment">└──────────────────────────────────────────────────────┘</span>
+    </div>
+  </div>
+
+  <!-- Phases -->
+  <div class="section">
+    <div class="section-title">Migration Phases</div>
+
+    <div class="phases">
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">1</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Containerise</span>
+            <span class="phase-duration">1–2 days</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Write <code>Dockerfile</code> for Next.js app (Node 20 Alpine, multi-stage build)</li>
+            <li>Write <code>services/imscc-api/Dockerfile</code> for Python FastAPI service</li>
+            <li>Test both images locally (docker compose)</li>
+            <li>Push images to <strong>ECR</strong></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">2</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">App Runner Setup</span>
+            <span class="phase-duration">1 day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Create two App Runner services (main app + imscc-api)</li>
+            <li>Wire all env vars from <strong>Secrets Manager</strong></li>
+            <li>Confirm <code>/api/health</code> returns 200</li>
+            <li>Set internal service URL for IMSCC API calls</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">3</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Domains, DNS &amp; SSL</span>
+            <span class="phase-duration">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Issue ACM certificate for <code>*.requisor.io</code></li>
+            <li>Attach custom domain to App Runner (auto-provisions TLS)</li>
+            <li>Update Route 53 / Cloudflare DNS to point to App Runner</li>
+            <li>Verify HTTPS, HSTS, and security headers</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">4</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">CI/CD Pipeline</span>
+            <span class="phase-duration">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>GitHub Actions workflow: push to <code>main</code> → build → push ECR → deploy App Runner</li>
+            <li>Run <code>node scripts/migrate.js</code> as a pre-deploy step</li>
+            <li>Replaces Replit's <code>post-merge.sh</code> hook entirely</li>
+            <li>Add Slack / email notification on deploy failure</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">5</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Email — SES (optional)</span>
+            <span class="phase-duration">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Verify sending domain in SES console</li>
+            <li>Request production sending limit removal (SES starts in sandbox)</li>
+            <li>Swap <code>BREVO_API_KEY</code> / <code>RESEND_API_KEY</code> env var to SES SMTP credentials</li>
+            <li>Keep existing provider as fallback until verified</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot">6</div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Static Assets — S3 + CloudFront (optional)</span>
+            <span class="phase-duration">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Upload Vosk speech model (~50 MB) and large public assets to S3</li>
+            <li>Serve via CloudFront for global CDN delivery</li>
+            <li>Update <code>scripts/fetch-vosk-model.js</code> to pull from S3 URL</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Files -->
+  <div class="section">
+    <div class="section-title">Files Changed</div>
+
+    <ul class="file-list">
+      <li><span class="file-pill">Dockerfile</span> <span class="file-action">New — Next.js container (Node 20 Alpine, multi-stage)</span> <span class="badge badge-purple">New</span></li>
+      <li><span class="file-pill">services/imscc-api/Dockerfile</span> <span class="file-action">New — Python 3.12 slim FastAPI container</span> <span class="badge badge-purple">New</span></li>
+      <li><span class="file-pill">.github/workflows/deploy.yml</span> <span class="file-action">New — GitHub Actions CI/CD pipeline</span> <span class="badge badge-purple">New</span></li>
+      <li><span class="file-pill">.env.example</span> <span class="file-action">Add AWS-specific vars, remove Replit vars</span> <span class="badge badge-blue">Modify</span></li>
+      <li><span class="file-pill">next.config.mjs</span> <span class="file-action">Remove Replit dev origin whitelists</span> <span class="badge badge-blue">Modify</span></li>
+      <li><span class="file-pill">package.json</span> <span class="file-action">Remove <code>@replit/connectors-sdk</code> dependency</span> <span class="badge badge-blue">Modify</span></li>
+      <li><span class="file-pill">replit.nix</span> <span class="file-action">Delete — Nix environment no longer needed</span> <span class="badge badge-red" style="background:#FEE2E2;color:#DC2626">Remove</span></li>
+      <li><span class="file-pill">scripts/post-merge.sh</span> <span class="file-action">Delete — replaced by GitHub Actions</span> <span class="badge badge-red" style="background:#FEE2E2;color:#DC2626">Remove</span></li>
+    </ul>
+  </div>
+
+  <!-- Cost -->
+  <div class="section">
+    <div class="section-title">Cost Estimate (Small Team / Low Traffic)</div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Service</th>
+          <th>Config</th>
+          <th>Est. / month</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>App Runner — main app</td>
+          <td>0.25 vCPU, 0.5 GB RAM, auto-pause when idle</td>
+          <td>$10 – $25</td>
+        </tr>
+        <tr>
+          <td>App Runner — imscc-api</td>
+          <td>0.25 vCPU, 0.5 GB RAM, auto-pause</td>
+          <td>$5 – $10</td>
+        </tr>
+        <tr>
+          <td>ECR (image storage)</td>
+          <td>~1 GB images</td>
+          <td>~$1</td>
+        </tr>
+        <tr>
+          <td>Route 53</td>
+          <td>1 hosted zone</td>
+          <td>$0.50</td>
+        </tr>
+        <tr>
+          <td>ACM certificates</td>
+          <td>Wildcard cert</td>
+          <td>Free</td>
+        </tr>
+        <tr>
+          <td>CloudWatch logs</td>
+          <td>Basic retention (7 days)</td>
+          <td>$2 – $5</td>
+        </tr>
+        <tr>
+          <td>Secrets Manager</td>
+          <td>~10 secrets</td>
+          <td>$0.40</td>
+        </tr>
+        <tr>
+          <td>SES email</td>
+          <td>&lt; 10,000 emails/mo</td>
+          <td>~$1</td>
+        </tr>
+        <tr>
+          <td>S3 + CloudFront (optional)</td>
+          <td>Vosk model + public assets</td>
+          <td>&lt; $2</td>
+        </tr>
+        <tr class="cost-total">
+          <td colspan="2"><strong>Total (est.)</strong></td>
+          <td><strong>$20 – $45 / mo</strong></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout callout-green">
+      <span class="icon">✅</span>
+      <span class="text"><strong>App Runner auto-pause:</strong> When there's no traffic, App Runner pauses your containers — you're only billed for active request time. Great for a low-traffic or staging environment.</span>
+    </div>
+  </div>
+
+  <!-- Hosting Option Comparison -->
+  <div class="section">
+    <div class="section-title">Hosting Option: App Runner vs EC2</div>
+
+    <div class="callout callout-blue">
+      <span class="icon">ℹ️</span>
+      <span class="text">Both options use the same Docker images and GitHub Actions CI/CD. The difference is <strong>who manages the server</strong>. Both paths are documented below — pick one before Phase 2.</span>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th></th>
+          <th>App Runner</th>
+          <th>EC2 (t3.small)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Setup effort</strong></td>
+          <td>Deploy Docker image → done</td>
+          <td>Provision instance, nginx, pm2, security groups</td>
+        </tr>
+        <tr>
+          <td><strong>SSL / TLS</strong></td>
+          <td>Automatic, free, managed</td>
+          <td>ACM + ALB, or certbot on instance</td>
+        </tr>
+        <tr>
+          <td><strong>Scaling</strong></td>
+          <td>Auto, zero config</td>
+          <td>Manual or Auto Scaling Groups</td>
+        </tr>
+        <tr>
+          <td><strong>OS patching</strong></td>
+          <td>AWS handles it</td>
+          <td>Your responsibility</td>
+        </tr>
+        <tr>
+          <td><strong>Cold starts</strong></td>
+          <td>Yes — ~5–10 s after idle pause</td>
+          <td>None — always on</td>
+        </tr>
+        <tr>
+          <td><strong>SSH / full access</strong></td>
+          <td>No</td>
+          <td>Yes</td>
+        </tr>
+        <tr>
+          <td><strong>Cost (low traffic)</strong></td>
+          <td>~$15–35/mo (pauses idle)</td>
+          <td>~$17/mo always running</td>
+        </tr>
+        <tr>
+          <td><strong>Cost (sustained load)</strong></td>
+          <td>Expensive per-request</td>
+          <td>Much cheaper — owned CPU</td>
+        </tr>
+        <tr>
+          <td><strong>Ops overhead</strong></td>
+          <td>Near zero</td>
+          <td>Moderate (patching, restarts, disk)</td>
+        </tr>
+        <tr>
+          <td><strong>Best for</strong></td>
+          <td>Small team, variable traffic, fast start</td>
+          <td>Predictable load, need full control, cost-conscious at scale</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3 style="margin-bottom:12px">Option A — App Runner (Recommended for now)</h3>
+    <p style="color:#6B7280;font-size:13px;margin-bottom:16px">Same as the phases above. No changes needed.</p>
+
+    <h3 style="margin-bottom:12px">Option B — EC2 Migration Phases</h3>
+
+    <div class="phases">
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot" style="background:#2563EB">1</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Provision EC2 Instance</span>
+            <span class="phase-duration" style="background:#EFF6FF;color:#2563EB">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Launch <strong>t3.small</strong> (2 vCPU, 2 GB RAM) — Ubuntu 24.04 LTS in a public subnet</li>
+            <li>Attach an <strong>Elastic IP</strong> so the address survives reboots</li>
+            <li>Security group: inbound 80, 443 from anywhere; 22 from your IP only</li>
+            <li>Attach an <strong>IAM role</strong> with ECR pull and Secrets Manager read permissions</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot" style="background:#2563EB">2</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Install Runtime &amp; nginx</span>
+            <span class="phase-duration" style="background:#EFF6FF;color:#2563EB">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Install Docker + Docker Compose on the instance</li>
+            <li>Install <strong>nginx</strong> as a reverse proxy (port 443 → localhost:3000 and :8765)</li>
+            <li>Issue SSL cert via <strong>ACM + ALB</strong> (recommended) or <code>certbot --nginx</code></li>
+            <li>Write a <code>docker-compose.yml</code> that pulls both images from ECR and sets env vars</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot" style="background:#2563EB">3</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Process Management</span>
+            <span class="phase-duration" style="background:#EFF6FF;color:#2563EB">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Use <strong>systemd</strong> to auto-start <code>docker compose up</code> on boot</li>
+            <li>Set <code>restart: unless-stopped</code> in compose for automatic container restarts</li>
+            <li>Run <code>node scripts/migrate.js</code> inside the container on each deploy</li>
+            <li>Set up <strong>CloudWatch agent</strong> on the instance to ship logs</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot" style="background:#2563EB">4</div>
+          <div class="phase-connector"></div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">CI/CD — GitHub Actions SSH Deploy</span>
+            <span class="phase-duration" style="background:#EFF6FF;color:#2563EB">½ day</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>GitHub Actions: build images → push to ECR → SSH into instance → <code>docker compose pull &amp;&amp; docker compose up -d</code></li>
+            <li>Store the EC2 SSH private key as a GitHub secret</li>
+            <li>Zero-downtime: compose replaces containers one at a time with health check wait</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase-row">
+        <div class="phase-line">
+          <div class="phase-dot" style="background:#2563EB">5</div>
+        </div>
+        <div class="phase-content">
+          <div class="phase-header">
+            <span class="phase-title">Ongoing Ops (recurring)</span>
+            <span class="phase-duration" style="background:#EFF6FF;color:#2563EB">Ongoing</span>
+          </div>
+          <ul class="phase-tasks">
+            <li>Apply Ubuntu security patches monthly (<code>apt upgrade</code>)</li>
+            <li>Monitor disk usage — Docker images accumulate; prune regularly</li>
+            <li>Rotate SSH keys and review security group rules periodically</li>
+            <li>Set up a <strong>CloudWatch alarm</strong> on CPU &gt; 80% and disk &gt; 70%</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <h3 style="margin:16px 0 10px">EC2 Cost Estimate</h3>
+    <table>
+      <thead><tr><th>Service</th><th>Config</th><th>Est. / month</th></tr></thead>
+      <tbody>
+        <tr><td>EC2 t3.small</td><td>2 vCPU, 2 GB — both services on one instance</td><td>~$17</td></tr>
+        <tr><td>Elastic IP</td><td>Static public IP</td><td>Free (while attached)</td></tr>
+        <tr><td>ALB (optional)</td><td>For ACM-managed SSL termination</td><td>~$16</td></tr>
+        <tr><td>EBS (storage)</td><td>20 GB gp3 root volume</td><td>~$1.60</td></tr>
+        <tr><td>ECR, Route 53, SES, CloudWatch</td><td>Same as App Runner plan</td><td>~$5</td></tr>
+        <tr style="background:#EFF6FF"><td colspan="2"><strong>Total without ALB</strong> (use certbot)</td><td><strong>~$25/mo</strong></td></tr>
+        <tr style="background:#EFF6FF"><td colspan="2"><strong>Total with ALB</strong> (recommended)</td><td><strong>~$40/mo</strong></td></tr>
+      </tbody>
+    </table>
+
+    <div class="callout callout-amber" style="margin-top:16px">
+      <span class="icon">⚠️</span>
+      <span class="text"><strong>ALB recommendation:</strong> Without an Application Load Balancer, you manage SSL renewal yourself (certbot cron). With ALB + ACM, certs auto-renew but add ~$16/mo. For a production app, the ALB is worth it.</span>
+    </div>
+  </div>
+
+  <!-- Decisions -->
+  <div class="section">
+    <div class="section-title">Key Decisions &amp; Tradeoffs</div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Decision</th>
+          <th>Chosen</th>
+          <th>Alternative</th>
+          <th>Why</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Container platform</td>
+          <td><strong>App Runner</strong></td>
+          <td>ECS Fargate / EKS</td>
+          <td>No cluster management; App Runner handles TLS, scaling, health checks automatically</td>
+        </tr>
+        <tr>
+          <td>Database</td>
+          <td><strong>Keep Supabase</strong></td>
+          <td>Migrate to RDS</td>
+          <td>Zero migration risk; Supabase already works. Consider RDS only if AWS-only compliance required.</td>
+        </tr>
+        <tr>
+          <td>DNS</td>
+          <td><strong>Route 53 or keep Cloudflare</strong></td>
+          <td>—</td>
+          <td>Cloudflare DNS is free and good. Route 53 adds ~$0.50/zone but stays fully in AWS.</td>
+        </tr>
+        <tr>
+          <td>Email</td>
+          <td><strong>SES (optional swap)</strong></td>
+          <td>Keep Brevo/Resend</td>
+          <td>SES is cheapest at scale but requires domain verification + sandbox removal. Keep existing provider if low volume.</td>
+        </tr>
+        <tr>
+          <td>Static assets</td>
+          <td><strong>S3 + CloudFront (Phase 6)</strong></td>
+          <td>Serve from Next.js</td>
+          <td>Vosk model is 50 MB — not ideal in a container. S3/CDN offloads this but Phase 6 is optional initially.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Verification -->
+  <div class="section">
+    <div class="section-title">Verification Checklist</div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Check</th>
+          <th>How to verify</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>App loads</td>
+          <td><code>https://app.requisor.io</code> returns 200, no mixed content warnings</td>
+        </tr>
+        <tr>
+          <td>Health endpoint</td>
+          <td><code>GET /api/health</code> returns <code>{"status":"ok"}</code></td>
+        </tr>
+        <tr>
+          <td>SSL / HSTS</td>
+          <td>Valid cert, HSTS header present, redirects HTTP → HTTPS</td>
+        </tr>
+        <tr>
+          <td>Login works</td>
+          <td>Google OAuth and credentials login both succeed</td>
+        </tr>
+        <tr>
+          <td>AI chat streams</td>
+          <td>Open chat, send message, confirm streaming response from Grok</td>
+        </tr>
+        <tr>
+          <td>IMSCC API reachable</td>
+          <td>Upload a <code>.imscc</code> file in the tutor studio and confirm parsing works</td>
+        </tr>
+        <tr>
+          <td>Email delivery</td>
+          <td>Trigger a password reset email, confirm it arrives</td>
+        </tr>
+        <tr>
+          <td>DB migrations ran</td>
+          <td><code>node scripts/migrate.js</code> exits 0 during CI deploy step</td>
+        </tr>
+        <tr>
+          <td>Logs visible</td>
+          <td>CloudWatch log group for App Runner service has request entries</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Footer -->
+  <div class="doc-footer">
+    <span>Alma 41 by Requisor · AWS Migration Plan · Draft v1.0 · December 2026</span>
+    <span>Prepared by Claude Code · support@requisor.io</span>
+  </div>
+
+</div>
+</body>
+</html>

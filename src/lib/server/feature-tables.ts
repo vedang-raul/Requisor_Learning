@@ -84,3 +84,19 @@ export const UNIVERSITY_THEME_TABLES = `
       updated_at TIMESTAMP NOT NULL DEFAULT NOW()
     );
   `;
+
+export const COURSE_COLLABORATOR_TABLES = `
+    CREATE TABLE IF NOT EXISTS course_collaborators (
+      course_slug   VARCHAR(80) REFERENCES courses(slug) ON DELETE CASCADE,
+      user_id       INT         REFERENCES users(id)     ON DELETE CASCADE,
+      added_by      INT         REFERENCES users(id)     ON DELETE SET NULL,
+      added_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+      status        VARCHAR(10) NOT NULL DEFAULT 'pending',
+      invite_token  CHAR(64)    UNIQUE,
+      PRIMARY KEY (course_slug, user_id)
+    );
+    ALTER TABLE course_collaborators ADD COLUMN IF NOT EXISTS status VARCHAR(10) NOT NULL DEFAULT 'pending';
+    ALTER TABLE course_collaborators ADD COLUMN IF NOT EXISTS invite_token CHAR(64);
+    CREATE INDEX IF NOT EXISTS course_collaborators_user_idx ON course_collaborators (user_id);
+    CREATE INDEX IF NOT EXISTS course_collaborators_token_idx ON course_collaborators (invite_token) WHERE invite_token IS NOT NULL;
+  `;

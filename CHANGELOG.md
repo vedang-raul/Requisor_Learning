@@ -8,6 +8,7 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- **Course collaborators**: tutors can now add other tutors from the same university as collaborators on a course. Collaborators gain full edit access (lessons, settings, resources) but cannot delete the course or manage its collaborators. The owner manages the list from the course editor. New DB table: `course_collaborators`.
 - **Companies / Organisations section** in the Super Admin Panel: a new "Companies" tab lets super admins add corporate partners the same way universities are added. Staff whose email domain matches a registered company domain are automatically placed in that company's environment at sign-up (Google OAuth and password signup both supported). A user belongs to either a university or a company, never both — university matching takes priority. The existing email-domain routing, session plumbing and pending-approval flow all work identically for companies.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
