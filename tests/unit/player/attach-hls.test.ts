@@ -3,6 +3,7 @@
 // writes down every call, and an object in place of the element: Jest runs in node, with no DOM.
 import type Hls from "hls.js";
 import { attachHls, type HlsLibrary } from "@/lib/player/attach-hls";
+import { hlsOptions } from "@/lib/player/hls-options";
 import { FAKE_VIDEO as video, PLAYLIST_SRC as SRC, destroys, fakeHls } from "./fixtures/fake-hls";
 
 describe("attachHls", () => {
@@ -52,6 +53,73 @@ describe("attachHls", () => {
     const settings = steps.filter(([step]) => step === "new").map(([, options]) => options);
     expect(settings).toHaveLength(2);
     expect(settings[0]).not.toBe(settings[1]);
+  });
+
+  // The wiring here adds one listener, so its place among the calls shows when wire ran.
+  it("wires the player before it loads", () => {
+    const { Hls, steps, emit } = fakeHls();
+    const heard: unknown[] = [];
+    const attached = attachHls({
+      Hls,
+      media: video,
+      src: SRC,
+      wire: (hls) => hls.on(Hls.Events.MANIFEST_PARSED, (event, data) => {
+        heard.push([event, data]);
+      }),
+    });
+    expect(attached.status).toBe("attached");
+    expect(steps).toEqual([["isSupported"], ["new", hlsOptions()], ["on", "hlsManifestParsed"], ["loadSource", SRC], ["attachMedia", video]]);
+    // emit fires on the player the fake made last, so hearing it shows wire got the player attachHls made.
+    emit("hlsManifestParsed", { levels: [] });
+    expect(heard).toEqual([["hlsManifestParsed", { levels: [] }]]);
+  });
+
+  // hls.js 1.7.4's destroy() ends with removeAllListeners(), so after the cleanup the wiring hears
+  // nothing more. The fake does the same, so later tests can't count on events hls.js never sends.
+  it("a destroyed player sends the wiring no more events", () => {
+    const { Hls, emit } = fakeHls();
+    const heard: unknown[] = [];
+    const attached = attachHls({ Hls, media: video, src: SRC, wire: (hls) => hls.on(Hls.Events.ERROR, (event) => heard.push(event)) });
+    if (attached.status !== "attached") throw new Error("expected an attached player");
+    attached.destroy();
+    emit("hlsError", { fatal: true });
+    expect(heard).toEqual([]);
+  });
+
+  // The controller (task 4.2.7) loads and recovers through the player wire is handed; the fake
+  // writes each of those calls down, in order, among the others.
+  it("hands the wiring a player whose load and recovery calls are written down", () => {
+    const { Hls, steps } = fakeHls();
+    attachHls({
+      Hls,
+      media: video,
+      src: SRC,
+      wire: (hls) => {
+        hls.startLoad(0);
+        hls.stopLoad();
+        hls.recoverMediaError();
+      },
+    });
+    expect(steps).toEqual([
+      ["isSupported"], ["new", hlsOptions()], ["startLoad", 0], ["stopLoad"], ["recoverMediaError"], ["loadSource", SRC], ["attachMedia", video],
+    ]);
+  });
+
+  it("destroys the player and rethrows when wiring throws", () => {
+    const { Hls, steps } = fakeHls();
+    const wire = (): void => {
+      throw new Error("wire failed");
+    };
+    expect(() => attachHls({ Hls, media: video, src: SRC, wire })).toThrow("wire failed");
+    expect(steps).toEqual([["isSupported"], ["new", hlsOptions()], ["destroy"]]);
+  });
+
+  it("does not wire where hls.js is unsupported", () => {
+    const { Hls, steps } = fakeHls({ supported: false });
+    const wire = jest.fn();
+    expect(attachHls({ Hls, media: video, src: SRC, wire })).toEqual({ status: "unsupported" });
+    expect(wire).not.toHaveBeenCalled();
+    expect(steps).toEqual([["isSupported"]]);
   });
 
   // hls.js's own class must fit what attachHls asks for. Types only, so nothing here loads
