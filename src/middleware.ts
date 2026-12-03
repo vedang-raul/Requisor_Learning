@@ -159,7 +159,9 @@ export async function middleware(req: NextRequest) {
     // Edited lesson videos preview from this app's own download route. blob:
     // lets a tutor preview their recording locally and carries subtitle tracks.
     // AI-generated lesson videos are previewed straight from the video service (src/lib/video/ai-video.ts).
-    // Lecture video segments come from the media delivery bucket.
+    // Lecture video segments come from the media delivery bucket. hls.js plays them through a
+    // MediaSource blob: URL, so blob: must stay in media-src (tests/unit/middleware.test.ts pins it).
+    // blob: never goes into worker-src (below): hls.js runs without a worker (src/lib/player/hls-options.ts).
     withHosts("media-src 'self' blob: https://*.heygen.ai https://*.heygen.com", mediaHosts.media),
     // fonts.gstatic.com serves the actual Inter font binary files.
     "font-src 'self' data: https://fonts.gstatic.com",

@@ -206,9 +206,9 @@ describe("media hosts in the content security policy", () => {
     }
   }
 
-  /** The page policy's directives by name, with the request's nonce blanked so two policies compare. */
-  async function pagePolicy(): Promise<Readonly<Record<string, string>>> {
-    const response = await middleware(request("/"));
+  /** The policy's directives by name for the page at path, with the nonce blanked so two policies compare. */
+  async function pagePolicy(path = "/"): Promise<Readonly<Record<string, string>>> {
+    const response = await middleware(request(path));
     const header = response.headers.get("content-security-policy") ?? "";
     return Object.fromEntries(header.split("; ").map((directive) => {
       const text = directive.replace(/'nonce-[^']+'/, "'nonce'");
@@ -243,5 +243,23 @@ describe("media hosts in the content security policy", () => {
     // The same settings without the change do add the hosts, so the change is what kept them out.
     useEnv(MEDIA_ON);
     expect((await pagePolicy())["media-src"]).toBe(`${today["media-src"]} ${DELIVERY}`);
+  });
+
+  // hls.js plays lecture video through a MediaSource blob: URL (it sets the video's source to
+  // URL.createObjectURL(mediaSource)), so the lesson page's media-src keeps blob: with the pipeline
+  // on. With it off, blob: still carries a tutor's local recording preview and subtitle tracks, so
+  // it never moves behind the pipeline switch (plan task 4.2.2).
+  it("media-src keeps blob: with the pipeline off", async () => {
+    // Every media setting but the switch, so the missing delivery host shows the switch keeps it out.
+    useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined });
+    const sources = (await pagePolicy("/app/learn/"))["media-src"].split(" ").slice(1);
+    expect(sources).toEqual(expect.arrayContaining(["'self'", "blob:"]));
+    expect(sources).not.toContain(DELIVERY);
+  });
+
+  it("media-src keeps blob: with the pipeline on", async () => {
+    useEnv(MEDIA_ON);
+    const sources = (await pagePolicy("/app/learn/"))["media-src"].split(" ").slice(1);
+    expect(sources).toEqual(expect.arrayContaining(["blob:", DELIVERY]));
   });
 });
