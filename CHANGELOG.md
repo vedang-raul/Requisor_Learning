@@ -182,6 +182,9 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
+  video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
+  change.
 - **Node.js 20.12 or later**: the app now asks for Node 20.12 or newer (`engines` in
   `package.json`). The AWS libraries behind lecture video need Node 20, and the media check
   against AWS (`npm run test:media-smoke`) reads its settings with a feature added in Node 20.12.

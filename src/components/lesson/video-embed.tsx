@@ -222,8 +222,7 @@ export function VideoEmbed({
         </div>
         <p className="text-sm font-medium text-zinc-800">Video coming soon</p>
         <p className="max-w-sm px-6 text-xs leading-relaxed text-zinc-500">
-          This lesson doesn&apos;t have a valid video yet. A tutor can paste a YouTube URL or video ID
-          in the lesson editor and it will appear here automatically.
+          This lesson doesn&apos;t have a video yet.
         </p>
       </div>
     );
