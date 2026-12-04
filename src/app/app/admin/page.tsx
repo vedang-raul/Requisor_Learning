@@ -13,7 +13,7 @@ import { useStore } from "@/lib/store";
 import { Course, Lesson } from "@/lib/types";
 import { cn, extractYouTubeId, formatMinutes, youTubeThumb, isPlaceholder } from "@/lib/utils";
 import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/canvas-import";
-import { lessonFromAdminForm } from "@/lib/courses/admin-lesson-edit";
+import { lessonFromAdminForm, uploadedVideoNote } from "@/lib/courses/admin-lesson-edit";
 import { Card, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
@@ -524,8 +524,11 @@ function ContentManager() {
             </div>
             {!aiDraft && <AnimatePresence>
               {(creatingLesson || editingLesson) && (
+                // The link field fills from the lesson's video id when the form mounts, and the save reads any
+                // other id there as a pasted link, which removes an uploaded video. So a copy with another video
+                // id (Edit clicked again after the lesson's upload went live) gets a fresh form, not the old link.
                 <LessonForm
-                  key={editingLesson?.id ?? "new"}
+                  key={editingLesson ? `${editingLesson.id}:${editingLesson.youtubeId}` : "new"}
                   courseSlug={course.slug}
                   lesson={editingLesson}
                   nextIndex={course.lessons.length + 1}
@@ -785,6 +788,7 @@ function LessonForm({ courseSlug, lesson, nextIndex, onSave, onClose }: { course
   const [codeLanguage, setCodeLanguage] = useState<"python" | "javascript">(lesson?.language ?? "python");
   const videoId = useMemo(() => (url.trim() ? extractYouTubeId(url) : null), [url]);
   const urlInvalid = mode === "video" && url.trim().length > 0 && !videoId;
+  const videoNote = uploadedVideoNote(lesson);
   const contentOk = mode === "video" ? true : mode === "reading" ? Boolean(body.trim() || lesson?.bodyFileUrl) : Boolean(body.trim() || starterCode.trim());
 
   return (
@@ -815,6 +819,7 @@ function LessonForm({ courseSlug, lesson, nextIndex, onSave, onClose }: { course
               <Input placeholder="Paste YouTube URL (watch, share, embed or shorts link)" value={url} onChange={(e) => setUrl(e.target.value)} className={cn("pl-10", urlInvalid && "border-red-500/50")} />
             </div>
             {urlInvalid && <p className="mt-1 text-[11px] text-red-600">Couldn&apos;t find a video ID in that URL.</p>}
+            {videoNote && <p className="mt-1 text-[11px] text-zinc-500">{videoNote}</p>}
             <AnimatePresence>
               {videoId && (
                 <motion.div

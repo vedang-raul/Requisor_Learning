@@ -1,12 +1,14 @@
-// The lesson the admin Courses & Lessons tab's lesson form saves (plan task F2c3-N7). The course save
-// replaces every lesson row with what it is sent, so a field the form left out was lost: a save took
-// a lesson out of its module, deleted a video's reading for good, and published a draft or launched a
-// scheduled lesson at once. These tests save each kind of loaded lesson through lessonFromAdminForm
-// and check that only what the form edits changes, and that what it builds passes the course save's
-// own checks. The page has no component tests (Jest runs in node, with no DOM), so its Save button is
-// held to the helper, and the form's text to the loaded lesson's, by a parse of the page, as
-// learn-page-video.test.ts holds the lesson page's VideoEmbed, and each rule of those checks is shown
-// to fail on a fixture.
+// The lesson the admin Courses & Lessons tab's lesson form saves (plan task F2c3-N7), and what the
+// form says about an uploaded video (plan task 3.7). The course save replaces every lesson row with
+// what it is sent, so a field the form left out was lost: a save took a lesson out of its module,
+// deleted a video's reading for good, and published a draft or launched a scheduled lesson at once.
+// These tests save each kind of loaded lesson through lessonFromAdminForm and check that only what
+// the form edits changes, that a newly pasted link orders the uploaded video removed, and that what
+// it builds passes the course save's own checks. The page has no component tests (Jest runs in node,
+// with no DOM), so its Save button is held to the helper, the form's text to the loaded lesson's, its
+// video block's note to uploadedVideoNote and its key to the lesson's id and video id, by a parse of
+// the page, as learn-page-video.test.ts holds the lesson page's VideoEmbed, and each rule of those
+// checks is shown to fail on a fixture.
 //
 // course-catalog imports the database pool. validateCourse never queries it, and the stand-in keeps
 // the test from making a pool at all.
@@ -15,7 +17,7 @@ jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn()
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
-import { lessonFromAdminForm, type AdminLessonForm } from "@/lib/courses/admin-lesson-edit";
+import { lessonFromAdminForm, uploadedVideoNote, type AdminLessonForm } from "@/lib/courses/admin-lesson-edit";
 import { validateCourse } from "@/lib/courses/course-catalog";
 import type { Lesson } from "@/lib/types";
 import { extractYouTubeId, isPlaceholder, PLACEHOLDER_VIDEO } from "@/lib/utils";
@@ -255,6 +257,7 @@ describe("lessonFromAdminForm", () => {
     const built = [
       ...LOADED.map((lesson) => save(lesson)),
       save(VIDEO, { videoId: PASTED }),
+      save(withoutMedia(VIDEO), { videoId: PASTED }),
       save(YOUTUBE, { videoId: null }),
       save(VIDEO, { title: "Why most plans fail" }),
       save(READING, { body: "Start with the people it hurts." }),
@@ -268,7 +271,14 @@ describe("lessonFromAdminForm", () => {
       save(READING_FILE, { mode: "video", videoId: PASTED }),
       save(READING_FILE, { mode: "code-tutorial", starterCode: " print(1) " }),
       save({ ...VIDEO, removeVideo: true }),
+      save(YOUTUBE, { videoId: PASTED }),
+      save(YOUTUBE, { title: "Plans that worked" }),
+      save(YOUTUBE, { videoId: YOUTUBE.youtubeId }),
+      save(READING, { videoId: PASTED }),
+      save(CODE, { videoId: PASTED }),
+      save(VIDEO, { mode: "reading", body: "Text.", videoId: PASTED }),
       ...NEW_FORMS.map((form) => lessonFromAdminForm(null, form, NEW_ID)),
+      lessonFromAdminForm(null, { ...NEW_VIDEO, videoId: PASTED }, NEW_ID),
     ];
     const verdicts = built.map((lesson) => {
       const result = validateCourse(courseOf(lesson));
@@ -293,6 +303,90 @@ describe("lessonFromAdminForm", () => {
   it("a removeVideo order left on the loaded lesson isn't sent again", () => {
     expect(save({ ...VIDEO, removeVideo: true })).not.toHaveProperty("removeVideo");
   });
+
+  // Plan task 3.7. Before it, the course save stored a pasted link but kept the uploaded video beside
+  // it, every read hid the link again, and the next save of the course wrote the placeholder over it.
+  it("pasting a YouTube link on a lesson that plays an uploaded video sends removeVideo", () => {
+    expect(save(VIDEO, { videoId: PASTED })).toStrictEqual({ ...withoutMedia(VIDEO), youtubeId: PASTED, removeVideo: true });
+    // The form's copy shows the placeholder and no media for a live video whose asset isn't ready
+    // (lesson-video-mask.ts), and for a lesson with no video yet whose first upload went live, or is still
+    // running, after Edit was clicked. The paste must replace that video too, as it does with media.
+    expect(save(withoutMedia(VIDEO), { videoId: PASTED })).toStrictEqual({ ...withoutMedia(VIDEO), youtubeId: PASTED, removeVideo: true });
+  });
+
+  it("the course save takes a pasted link as an order to remove the uploaded video", () => {
+    const pasted = validateCourse(courseOf(save(VIDEO, { videoId: PASTED })));
+    expect(pasted.ok && pasted.removeVideoIds).toEqual([VIDEO.id]);
+    // The order and media go no further than the save.
+    expect(pasted.ok && pasted.course.lessons.map((saved) => [saved.youtubeId, "removeVideo" in saved, "media" in saved]))
+      .toEqual([[PASTED, false, false]]);
+    // The field left alone, on a plain save or a title edit, orders nothing.
+    const kept = [save(VIDEO), save(VIDEO, { title: "Why most plans fail" })].map((lesson) => validateCourse(courseOf(lesson)));
+    expect(kept.map((result) => result.ok && result.removeVideoIds)).toEqual([[], []]);
+  });
+
+  // A course read never shows a pending upload, so the form can't know whether a YouTube lesson has one.
+  it("pasting a new link on a YouTube lesson sends removeVideo too, so an upload still running can't take over later", () => {
+    expect(save(YOUTUBE, { videoId: PASTED })).toStrictEqual({ ...YOUTUBE, youtubeId: PASTED, removeVideo: true });
+  });
+
+  it("switching a reading or a code tutorial to video with a pasted link sends removeVideo", () => {
+    const switched = [save(READING_FILE, { mode: "video", videoId: PASTED }), save(CODE, { mode: "video", videoId: PASTED })];
+    expect(switched.map((saved) => saved.removeVideo)).toEqual([true, true]);
+  });
+
+  // The field holds the lesson's own link on every save of a YouTube lesson, and nothing on every save
+  // of a lesson with an uploaded video, whose id is the placeholder. An order then would cancel a
+  // tutor's upload, or detach the lesson's video, on a title edit.
+  it("a save that keeps the lesson's own video sends no removeVideo", () => {
+    const saves = [
+      save(VIDEO),
+      save(VIDEO, { title: "Why most plans fail" }),
+      save(YOUTUBE),
+      save(YOUTUBE, { title: "Plans that worked" }),
+      save(YOUTUBE, { videoId: YOUTUBE.youtubeId }),
+      save(YOUTUBE, { videoId: null }),
+    ];
+    expect(saves.map((saved) => "removeVideo" in saved)).toEqual(saves.map(() => false));
+    expect([saves[0].youtubeId, saves[1].youtubeId]).toEqual([PLACEHOLDER_VIDEO, PLACEHOLDER_VIDEO]);
+  });
+
+  // The page's videoId follows the field in every tab. A video lesson saved as text loses its uploaded
+  // video by the format rule anyway (lessonsToClean in lesson-media.ts), and a reading or code lesson
+  // saved as text keeps a first video still uploading, which the order would cancel.
+  it("a link left in the field sends no removeVideo when the lesson is saved as a reading or a code tutorial", () => {
+    const saves = [
+      save(READING, { videoId: PASTED }),
+      save(CODE, { videoId: PASTED }),
+      save(VIDEO, { mode: "reading", body: "Text.", videoId: PASTED }),
+    ];
+    expect(saves.map((saved) => "removeVideo" in saved)).toEqual([false, false, false]);
+  });
+
+  // A new lesson's id is made at save, so nothing can be attached to it yet.
+  it("a new lesson sends no removeVideo, even with a link", () => {
+    expect(lessonFromAdminForm(null, { ...NEW_VIDEO, videoId: PASTED }, NEW_ID)).toStrictEqual({
+      id: NEW_ID, resources: [], keyTakeaways: [], title: "Kick-off", description: "New lesson.", youtubeId: PASTED, durationMin: 20,
+      format: "video",
+    });
+  });
+});
+
+describe("uploadedVideoNote", () => {
+  // VIDEO's media has captions. Every course read gives hasCaptions false today (lessonMediaOf in
+  // lesson-video-mask.ts), so the note can't depend on captions.
+  it("a lesson that plays an uploaded video says so under the link field", () => {
+    const note = "Plays an uploaded video. A YouTube link pasted here replaces it when you save.";
+    expect(uploadedVideoNote(VIDEO)).toBe(note);
+    expect(uploadedVideoNote({ ...VIDEO, media: { status: "ready", hasCaptions: false } })).toBe(note);
+  });
+
+  // withoutMedia(VIDEO) is a video lesson with the placeholder and no media, as a course read gives a
+  // lesson with no video yet, or one whose live video isn't ready (lesson-video-mask.ts).
+  it("a lesson without an uploaded video, and a new lesson, get no note", () => {
+    const lessons = [READING, READING_FILE, CODE, YOUTUBE, withoutMedia(VIDEO), null];
+    expect(lessons.map((lesson) => uploadedVideoNote(lesson))).toEqual(lessons.map(() => null));
+  });
 });
 
 const PAGE = join(__dirname, "..", "..", "src", "app", "app", "admin", "page.tsx");
@@ -310,6 +404,27 @@ const NEW_ID_ARGUMENT = '`${courseSlug}-${String(nextIndex).padStart(2, "0")}-${
 // must start as the loaded lesson's. Text that started empty for a video would delete the reading on
 // the next save, unseen, and every test above would still pass, since they build the form with formOf.
 const BODY_STATE = 'useState(lesson?.body ?? "")';
+// The note the video block shows about an uploaded video (plan task 3.7), made and shown as written
+// here, with runs of white space made one space. It sits straight in the video block's outer div,
+// under the link field it explains and above the found-video preview: inside {videoId && (...)} it
+// would show only once a link is pasted, and outside the video block the Reading and Code tutorial
+// tabs would show it too.
+const NOTE_HELPER = "uploadedVideoNote";
+const NOTE = "videoNote";
+const NOTE_STATE = `${NOTE_HELPER}(lesson)`;
+const NOTE_LINE = `{${NOTE} && <p className="mt-1 text-[11px] text-zinc-500">{${NOTE}}</p>}`;
+const VIDEO_MODE = 'mode === "video"';
+/** The link field's value and the found-video preview's condition, as the video block writes them. */
+const FIELD_VALUE = "value={url}";
+const PREVIEW_CONDITION = "videoId";
+// LessonForm fills its link field from the lesson it gets when it mounts, and its save reads a field
+// that differs from that lesson's YouTube id as a newly pasted link, which orders the lesson's uploaded
+// video removed (plan task 3.7). So the page keys the form by the lesson's video id as well as its id.
+// Under a key of the id alone, a second click on a lesson's Edit after a reload in which its uploaded
+// video went live, or reopening it while the closed form still animates out, hands the mounted form
+// that newer copy: the field keeps the old link, and a title edit removes the video.
+const FORM_LESSON = "{editingLesson}";
+const FORM_KEY = '{editingLesson ? `${editingLesson.id}:${editingLesson.youtubeId}` : "new"}';
 
 const parse = (text: string): ts.SourceFile => ts.createSourceFile(PAGE, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
@@ -334,12 +449,12 @@ function nodesOf(root: ts.Node): readonly ts.Node[] {
   return found;
 }
 
-/** Whether the page imports the helper, under its own name, from its module. */
-function importsHelper(source: ts.SourceFile): boolean {
+/** Whether the page imports the named helper, under its own name, from the helpers' module. */
+function importsHelper(source: ts.SourceFile, name: string): boolean {
   return source.statements.filter(ts.isImportDeclaration).some(({ moduleSpecifier, importClause }) => {
     const names = importClause?.namedBindings;
     return ts.isStringLiteral(moduleSpecifier) && moduleSpecifier.text === HELPER_MODULE && names !== undefined && ts.isNamedImports(names)
-      && names.elements.some((element) => element.propertyName === undefined && element.name.text === HELPER);
+      && names.elements.some((element) => element.propertyName === undefined && element.name.text === name);
   });
 }
 
@@ -358,7 +473,7 @@ function savedValueProblem(value: ts.Expression, source: ts.SourceFile): string 
 
 /** What breaks the rule that LessonForm saves only through lessonFromAdminForm; empty when it keeps it. */
 function saveProblems(source: ts.SourceFile): readonly string[] {
-  const imported = importsHelper(source) ? [] : [`doesn't import ${HELPER} from ${HELPER_MODULE}`];
+  const imported = importsHelper(source, HELPER) ? [] : [`doesn't import ${HELPER} from ${HELPER_MODULE}`];
   const form = lessonFormIn(source);
   if (form === undefined) return [...imported, "has no LessonForm"];
   const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -383,6 +498,84 @@ function bodyStateProblem(source: ts.SourceFile): string | null {
   if (made.length !== 1) return `has ${made.length} body states in LessonForm`;
   const state = written(made[0].initializer, source);
   return state === BODY_STATE ? null : `makes body with ${state}, not ${BODY_STATE}`;
+}
+
+/** Whether an expression is `left && right`, as a JSX expression that shows something only sometimes. */
+function isAnd(node: ts.Expression): node is ts.BinaryExpression {
+  return ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+}
+
+/** The expression inside any parentheses around it. */
+function unparenthesized(node: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(node) ? unparenthesized(node.expression) : node;
+}
+
+/** The outer element of each JSX expression {mode === "video" && (...)} under root. */
+function videoBlocksIn(root: ts.Node, source: ts.SourceFile): readonly ts.Node[] {
+  return nodesOf(root).filter(ts.isJsxExpression).flatMap(({ expression }) =>
+    expression !== undefined && isAnd(expression) && written(expression.left, source) === VIDEO_MODE ? [unparenthesized(expression.right)] : []);
+}
+
+/** The condition of the nearest JSX expression {condition && ...} around a node, as written. */
+function conditionAround(node: ts.Node, source: ts.SourceFile): string {
+  const around: ts.Node | undefined = node.parent;
+  if (around === undefined) return "no condition";
+  if (ts.isJsxExpression(around) && around.expression !== undefined && isAnd(around.expression)) return written(around.expression.left, source);
+  return conditionAround(around, source);
+}
+
+/** Where a note straight in a video block sits wrong, above its link field or below its found-video preview; null when between them. */
+function misordered(note: ts.Node, block: ts.Node, source: ts.SourceFile): string | null {
+  const inBlock = nodesOf(block);
+  const field = inBlock.find((node) => ts.isJsxAttribute(node) && written(node, source) === FIELD_VALUE);
+  const preview = inBlock.find((node) => ts.isJsxExpression(node) && node.expression !== undefined && isAnd(node.expression)
+    && written(node.expression.left, source) === PREVIEW_CONDITION);
+  if (field === undefined || note.getStart(source) < field.getEnd()) return "above the link field, not under it";
+  if (preview !== undefined && preview.getStart(source) < note.getStart(source)) return "below the found-video preview, not above it";
+  return null;
+}
+
+/** What breaks the rule that LessonForm's video block shows uploadedVideoNote's line; empty when it keeps it. */
+function noteProblems(source: ts.SourceFile): readonly string[] {
+  const imported = importsHelper(source, NOTE_HELPER) ? [] : [`doesn't import ${NOTE_HELPER} from ${HELPER_MODULE}`];
+  const form = lessonFormIn(source);
+  if (form === undefined) return [...imported, "has no LessonForm"];
+  const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const nodes = nodesOf(form);
+  const declared = nodes.filter(ts.isVariableDeclaration).filter(({ name }) => ts.isIdentifier(name) && name.text === NOTE);
+  const states = declared.map(({ initializer }) => written(initializer, source));
+  const made = states.length === 1 && states[0] === NOTE_STATE ? [] : [`makes ${NOTE} with ${states.join(" and ") || "nothing"}, not ${NOTE_STATE}`];
+  const shown = nodes.filter(ts.isJsxExpression).filter((expression) => written(expression, source) === NOTE_LINE);
+  const counted = shown.length === 1 ? [] : [`shows ${NOTE_LINE} ${shown.length} times in LessonForm, not once`];
+  const blocks = videoBlocksIn(form, source);
+  const placed = shown.filter((note) => !blocks.includes(note.parent)).map((note) =>
+    `shows ${NOTE} behind ${conditionAround(note, source)}, not straight in the video block's outer div, on line ${lineOf(note)}`);
+  const ordered = shown.filter((note) => blocks.includes(note.parent)).flatMap((note) => {
+    const where = misordered(note, note.parent, source);
+    return where === null ? [] : [`shows ${NOTE} ${where}, on line ${lineOf(note)}`];
+  });
+  // Any other use: the note written another way, or videoNote shown or passed somewhere else.
+  const accounted = new Set<ts.Node>([...declared.map(({ name }) => name), ...shown.flatMap((note) => nodesOf(note))]);
+  const strayLines = new Set(nodes.filter(ts.isIdentifier).filter((node) => node.text === NOTE && !accounted.has(node)).map(lineOf));
+  const strays = [...strayLines].map((line) => `uses ${NOTE} outside its note line, on line ${line}`);
+  return [...imported, ...made, ...counted, ...placed, ...ordered, ...strays];
+}
+
+/** What breaks the rule that the page keys each LessonForm by its lesson's id and video id; empty when it keeps it. */
+function formKeyProblems(source: ts.SourceFile): readonly string[] {
+  const lineOf = (node: ts.Node): number => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const forms = nodesOf(source).filter((node): node is ts.JsxOpeningLikeElement =>
+    (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) && node.tagName.getText(source) === "LessonForm");
+  if (forms.length === 0) return ["never renders LessonForm"];
+  return forms.flatMap((form) => {
+    const value = (name: string): string => written(form.attributes.properties
+      .find((property): property is ts.JsxAttribute => ts.isJsxAttribute(property) && property.name.getText(source) === name)?.initializer, source);
+    const [lesson, key] = [value("lesson"), value("key")];
+    return [
+      ...(lesson === FORM_LESSON ? [] : [`gives LessonForm ${lesson} as its lesson, not ${FORM_LESSON}, on line ${lineOf(form)}`]),
+      ...(key === FORM_KEY ? [] : [`keys LessonForm with ${key}, not ${FORM_KEY}, on line ${lineOf(form)}`]),
+    ];
+  });
 }
 
 describe("the admin lesson form's Save button", () => {
@@ -450,5 +643,112 @@ describe("the text check itself", () => {
   it("refuses a LessonForm with no text state, and a page with no LessonForm", () => {
     expect(bodyStateProblem(parse("function LessonForm() {\n  return null;\n}"))).toBe("has 0 body states in LessonForm");
     expect(bodyStateProblem(parse(""))).toBe("has no LessonForm");
+  });
+});
+
+describe("the admin lesson form's uploaded-video note", () => {
+  it("the admin lesson form shows the uploaded-video note in its video block", () => {
+    expect(noteProblems(parse(readFileSync(PAGE, "utf8")))).toEqual([]);
+  });
+});
+
+describe("the note check itself", () => {
+  const IMPORT = `import { ${NOTE_HELPER} } from "${HELPER_MODULE}";`;
+  /**
+   * A page whose LessonForm, cut down to its video and reading blocks, makes its note with the given
+   * expression, as many times as declarations says, and holds the given text in five places: first in
+   * the video block, above the link field (line 7), under the bad-link line (line 10), inside the
+   * found-video preview (line 14), after that preview (line 16) and in the reading block (line 22).
+   * Those lines hold with one declaration.
+   */
+  const notePage = ({
+    imports = IMPORT, state = NOTE_STATE, declarations = 1, above = "", video = NOTE_LINE, pasted = "", below = "", reading = "",
+  } = {}): ts.SourceFile =>
+    parse([
+      imports,
+      "function LessonForm({ lesson }) {",
+      ...Array.from({ length: declarations }, () => `  const ${NOTE} = ${state};`),
+      "  return (",
+      "    <Card>",
+      `      {${VIDEO_MODE} && (`,
+      `        <div>${above}`,
+      "          <Input value={url} onChange={(e) => setUrl(e.target.value)} />",
+      '          {urlInvalid && <p className="mt-1 text-[11px] text-red-600">Couldn&apos;t find a video ID in that URL.</p>}',
+      `          ${video}`,
+      "          {videoId && (",
+      "            <motion.div>",
+      '              <img src={youTubeThumb(videoId)} alt="" />',
+      `              ${pasted}`,
+      "            </motion.div>",
+      `          )}${below}`,
+      "        </div>",
+      "      )}",
+      '      {mode === "reading" && (',
+      "        <div>",
+      "          <Textarea value={body} onChange={(e) => setBody(e.target.value)} />",
+      `          ${reading}`,
+      "        </div>",
+      "      )}",
+      "    </Card>",
+      "  );",
+      "}",
+    ].join("\n"));
+  const misplaced = (condition: string, line: number): string =>
+    `shows ${NOTE} behind ${condition}, not straight in the video block's outer div, on line ${line}`;
+
+  it("accepts the note as the page shows it", () => {
+    expect(noteProblems(notePage())).toEqual([]);
+  });
+
+  it.each([
+    ["is shown in the reading block", notePage({ video: "", reading: NOTE_LINE }), [misplaced('mode === "reading"', 22)]],
+    ["is shown inside {videoId && (...)}, so only after a paste", notePage({ video: "", pasted: NOTE_LINE }), [misplaced("videoId", 14)]],
+    ["is shown above the link field", notePage({ video: "", above: NOTE_LINE }), [`shows ${NOTE} above the link field, not under it, on line 7`]],
+    ["is shown below the found-video preview", notePage({ video: "", below: NOTE_LINE }),
+      [`shows ${NOTE} below the found-video preview, not above it, on line 16`]],
+    [`is made from ${NOTE_HELPER}(null)`, notePage({ state: `${NOTE_HELPER}(null)` }), [`makes ${NOTE} with ${NOTE_HELPER}(null), not ${NOTE_STATE}`]],
+    // Made once: tsc would refuse a page with none, or two in one scope, but this check holds the rule itself.
+    ["is never made", notePage({ declarations: 0 }), [`makes ${NOTE} with nothing, not ${NOTE_STATE}`]],
+    ["is made twice", notePage({ declarations: 2 }), [`makes ${NOTE} with ${NOTE_STATE} and ${NOTE_STATE}, not ${NOTE_STATE}`]],
+    ["is declared but never shown", notePage({ video: "" }), [`shows ${NOTE_LINE} 0 times in LessonForm, not once`]],
+    ["is shown twice", notePage({ video: `${NOTE_LINE}\n          ${NOTE_LINE}` }), [`shows ${NOTE_LINE} 2 times in LessonForm, not once`]],
+    ["comes from a helper the page doesn't import", notePage({ imports: "" }), [`doesn't import ${NOTE_HELPER} from ${HELPER_MODULE}`]],
+    // The last two show the check's other rules failing: the line compared as written, videoNote used
+    // nowhere else, and LessonForm found at all.
+    ["is written with another class", notePage({ video: NOTE_LINE.replace("text-zinc-500", "text-red-600") }),
+      [`shows ${NOTE_LINE} 0 times in LessonForm, not once`, `uses ${NOTE} outside its note line, on line 10`]],
+    ["has no LessonForm to be shown in", parse(IMPORT), ["has no LessonForm"]],
+  ])("refuses a page whose note %s", (_label, page, problems) => {
+    expect(noteProblems(page)).toEqual(problems);
+  });
+});
+
+describe("the admin lesson form's key", () => {
+  it("the page keys the admin lesson form by its lesson's id and video id", () => {
+    expect(formKeyProblems(parse(readFileSync(PAGE, "utf8")))).toEqual([]);
+  });
+});
+
+describe("the form key check itself", () => {
+  /** A page that renders LessonForm, on line 2, with the given attributes. */
+  const keyPage = (attributes: string): ts.SourceFile =>
+    parse(["function ContentManager() {", `  return <LessonForm ${attributes} courseSlug={course.slug} />;`, "}"].join("\n"));
+
+  it("accepts the key as the page writes it", () => {
+    expect(formKeyProblems(keyPage(`key=${FORM_KEY} lesson=${FORM_LESSON}`))).toEqual([]);
+  });
+
+  it.each([
+    ["keyed by its lesson's id alone, as before", `key={editingLesson?.id ?? "new"} lesson=${FORM_LESSON}`,
+      [`keys LessonForm with {editingLesson?.id ?? "new"}, not ${FORM_KEY}, on line 2`]],
+    ["with no key", `lesson=${FORM_LESSON}`, [`keys LessonForm with nothing, not ${FORM_KEY}, on line 2`]],
+    ["given another lesson than its key names", `key=${FORM_KEY} lesson={course.lessons[0]}`,
+      [`gives LessonForm {course.lessons[0]} as its lesson, not ${FORM_LESSON}, on line 2`]],
+  ])("refuses a LessonForm %s", (_label, attributes, problems) => {
+    expect(formKeyProblems(keyPage(attributes))).toEqual(problems);
+  });
+
+  it("refuses a page that never renders LessonForm", () => {
+    expect(formKeyProblems(parse("function ContentManager() {\n  return null;\n}"))).toEqual(["never renders LessonForm"]);
   });
 });

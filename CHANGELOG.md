@@ -77,6 +77,12 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Admin lesson form and uploaded videos** (no screen gives a lesson an uploaded video yet): in
+  the admin Courses & Lessons tab, a lesson that plays an uploaded video now says so under its
+  YouTube field, which before stayed empty with no word of the video, and a YouTube link pasted
+  there replaces the uploaded video when the lesson is saved. Before, the link was stored but
+  hidden, learners kept the uploaded video, and the next save of the course dropped the link. No
+  database change.
 - **Older Safari**: the app was built only for Safari 16.4 and later, so on older Safari (Macs,
   iPhones and iPads not updated since March 2023) its pages showed but didn't respond. It is now
   built for Safari 15 and later. No database change.
