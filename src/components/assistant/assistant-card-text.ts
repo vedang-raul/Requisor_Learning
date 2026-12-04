@@ -2,6 +2,7 @@ import {
   ArrowRight, BookOpen, BookPlus, Briefcase, ClipboardCheck, Eye, EyeOff, GraduationCap, Pencil, Sparkles, UserCheck, UserX,
 } from "lucide-react";
 import type { AssistantAction } from "@/lib/assistant/assistant-actions";
+import { isPlaceholder } from "@/lib/utils";
 
 /**
  * What an assistant confirmation card says: its icon, title, lines and confirm button, and the sentence read
@@ -51,7 +52,8 @@ export function describeAction(action: AssistantAction): { icon: typeof Sparkles
       };
     case "create_lesson": {
       const l = action.lesson;
-      const content = l.format === "reading" ? "Text lesson" : l.youtubeId && l.youtubeId !== "REPLACE_ME" ? "YouTube video" : "No video or text yet";
+      // The label describes the lesson the save stores; a new lesson has no uploaded video, as the save drops media.
+      const content = l.format === "reading" ? "Text lesson" : !isPlaceholder(l.youtubeId) ? "YouTube video" : "No video or text yet";
       const assignment = l.requiresSubmission
         ? `Graded submission · ${l.assignmentMarks} points · due ${l.assignmentDueDate}`
         : l.assignment ? "Assignment text (AI practice available)" : "No assignment";

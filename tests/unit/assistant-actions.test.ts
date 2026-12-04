@@ -22,7 +22,7 @@ import { getCourses, validateCourse } from "@/lib/courses/course-catalog";
 import { ACTION_FRAME, encodeActionFrame, splitActionFrames, type AssistantAction } from "@/lib/assistant/assistant-actions";
 import { runAssistantTool, toolsForRole } from "@/lib/assistant/assistant-tools";
 import { POST as chatPOST } from "@/app/api/chat/route";
-import type { Course } from "@/lib/types";
+import type { Course, Lesson } from "@/lib/types";
 
 const mockedDb = db.query as jest.Mock;
 const mockedGetCourses = getCourses as jest.Mock;
@@ -142,6 +142,38 @@ describe("assistant tools", () => {
       expect(data.status).toBe("proposed");
       expect(action).toMatchObject({ kind: "set_lesson_published", lessonId: "demo-course-1", published: true });
       expect((await outcome("propose_set_lesson_published", { course_slug: "demo-course", lesson_id: "demo-course-2", published: true })).data.error).toMatch(/no video or text/);
+      // The description's other content counts as before: a YouTube video, and a text lesson's text or attached
+      // reading file. So does a code tutorial with its own text and starter code, whose video id a course read
+      // leaves empty (whether one with neither may be published is a later decision). A text lesson with neither
+      // can't, and nor can a video lesson whose only content is the reading below it: like the tutor's editor, the
+      // check asks a video lesson for its video.
+      const like = (id: string, fields: Partial<Lesson>): Lesson => ({ ...plain, id, ...fields });
+      const others = [
+        like("demo-course-3", { youtubeId: "dQw4w9WgXcQ" }),
+        like("demo-course-4", { format: "reading", youtubeId: "", body: "Read this." }),
+        like("demo-course-5", { format: "reading", youtubeId: "", bodyFileUrl: `/api/resources/${"a".repeat(32)}` }),
+        like("demo-course-6", { format: "code-tutorial", youtubeId: "", body: "Run this.", starterCode: "print(1)", language: "python" }),
+        like("demo-course-7", { format: "reading", youtubeId: "" }),
+        like("demo-course-8", { body: "Notes to read after watching." }),
+      ];
+      mockedGetCourses.mockResolvedValue([{ ...withUpload, lessons: [uploaded, plain, ...others] }]);
+      const answers = await Promise.all(others.map(async ({ id }) => {
+        const answer = (await outcome("propose_set_lesson_published", { course_slug: "demo-course", lesson_id: id, published: true })).data;
+        return [id, answer.status ?? answer.error];
+      }));
+      expect(answers).toEqual([
+        ["demo-course-3", "proposed"], ["demo-course-4", "proposed"], ["demo-course-5", "proposed"], ["demo-course-6", "proposed"],
+        ["demo-course-7", expect.stringMatching(/no video or text/)], ["demo-course-8", expect.stringMatching(/no video or text/)],
+      ]);
+    });
+
+    // The model plans from this description before it calls the tool, so it must name what the check counts, per
+    // format: a video lesson's reading below the video doesn't count (demo-course-8 above).
+    it("is named in the publish tool's description, as the publish check counts it", () => {
+      const tool = toolsForRole("tutor").find((t) => t.function.name === "propose_set_lesson_published");
+      expect(tool?.function.description).toBe(
+        "Propose publishing a lesson now, scheduling its launch for a later time (published=true plus publish_at), or moving it back to drafts. " +
+        "Publishing needs content: a video lesson needs its video (YouTube, or an uploaded video once it is ready), and a text lesson needs its text or an attached reading file.");
     });
 
     it("is removed when a YouTube link replaces it (the save is asked for every lesson), while a text body asks nothing", async () => {

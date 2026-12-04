@@ -166,6 +166,15 @@ describe("the assistant's lesson edit", () => {
     expect(summary).toEqual([VIDEO_REPLACED, UPLOAD_GONE]);
   });
 
+  it("an edit that removes the uploaded video doesn't carry its media, and one that keeps the video does", async () => {
+    // After a link or a text the save leaves no uploaded video, so the proposal must not claim one. A key
+    // that holds undefined still counts as carried: toHaveProperty finds it.
+    expect((await propose(uploaded, LINK)).lesson).not.toHaveProperty("media");
+    expect((await propose(uploaded, TEXT)).lesson).not.toHaveProperty("media");
+    // Any other edit leaves the video where it is, so its media stays true.
+    expect((await propose(uploaded, RETITLE)).lesson.media).toEqual(uploaded.media);
+  });
+
   it("text for a video lesson turns it into a text lesson, and the card says it removes the video", async () => {
     for (const before of [youtube, uploaded]) {
       const { lesson: after, summary } = await propose(before, TEXT);

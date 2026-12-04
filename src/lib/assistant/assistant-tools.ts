@@ -476,7 +476,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "propose_set_lesson_published",
-    description: "Propose publishing a lesson now, scheduling its launch for a later time (published=true plus publish_at), or moving it back to drafts. Publishing needs a YouTube video or text content.",
+    description: "Propose publishing a lesson now, scheduling its launch for a later time (published=true plus publish_at), or moving it back to drafts. Publishing needs content: a video lesson needs its video (YouTube, or an uploaded video once it is ready), and a text lesson needs its text or an attached reading file.",
     parameters: {
       type: "object",
       properties: {
@@ -738,6 +738,9 @@ const TOOLS: ToolDef[] = [
       // on a line of its own that starts with "Removes " (or "Shortens ", for a text cut shorter) so that it
       // is read out too (cardPrompt). A pending upload is the exception: a course read never shows one.
       const wasVideo = (current.format ?? "video") === "video";
+      // media is what a course read shows, never what the save stores (Lesson.media). After a link or a text the
+      // save leaves no uploaded video, so both branches drop it and the proposal claims none. Every other edit
+      // keeps it, because the video stays.
       if (url) {
         const videoId = extractYouTubeId(url);
         if (!videoId) return fail("That isn't a valid YouTube URL or video ID.");
@@ -746,13 +749,13 @@ const TOOLS: ToolDef[] = [
         next.format = "video"; next.youtubeId = videoId; delete next.bodyFileUrl;
         // The link replaces any uploaded video, live or still pending. A pending upload never shows in a
         // course read, so ask every time; the save ignores the order when there is nothing to remove.
-        next.removeVideo = true;
+        next.removeVideo = true; delete next.media;
         summary.push(wasVideo ? "Video replaced with the YouTube link" : "Becomes a video lesson with the YouTube link");
         if (current.media !== undefined) summary.push("Removes the uploaded video");
         if (!wasVideo && next.body) summary.push("Its text stays, as the reading below the video");
         if (current.bodyFileUrl) summary.push("Removes the attached reading file");
       } else if (body) {
-        next.format = "reading"; next.youtubeId = ""; next.body = body; delete next.bodyFileUrl;
+        next.format = "reading"; next.youtubeId = ""; next.body = body; delete next.bodyFileUrl; delete next.media;
         summary.push(current.format === "reading" ? "Lesson text replaced" : "Becomes a text lesson");
         if (current.format === "reading") summary.push(...shortened("the lesson text", current.body, body));
         // A live uploaded video shows only as media, with the placeholder for its YouTube id.

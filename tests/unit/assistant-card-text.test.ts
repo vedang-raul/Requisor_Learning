@@ -2,10 +2,14 @@
 // (cardLines and cardPrompt), for every kind of action and each way a kind can read. These pin the
 // wording as it is, so that the card's text can live in a module of its own, apart from the card's
 // React code and the store it loads (plan task SW2). update_lesson's own lines are pinned in
-// assistant-lesson-edit.test.ts.
+// assistant-lesson-edit.test.ts. Plan task 3.8 added rows a25 and a26 and the source check at the end:
+// a new lesson's label uses the shared placeholder rule and ignores media, which the save drops.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cardLines, cardPrompt } from "@/components/assistant/assistant-card-text";
 import type { AssistantAction } from "@/lib/assistant/assistant-actions";
 import type { Course, Lesson } from "@/lib/types";
+import { PLACEHOLDER_VIDEO } from "@/lib/utils";
 
 const lesson = (fields: Partial<Lesson> = {}): Lesson => ({
   id: "safety-ladders", title: "Ladders", description: "d", youtubeId: "dQw4w9WgXcQ", durationMin: 12,
@@ -108,6 +112,24 @@ const CASES: readonly Case[] = [
     prompt: ask("Add lesson to Site Safety: Ladders", "add & publish"),
     lines: ["Ladders", "No video or text yet · 12 min", "No assignment", "1 takeaway · 1 resource link", "Published — visible to students"],
   },
+  // The save drops media, and only an upload to a lesson that exists links a video, so a new lesson saved
+  // from this card has none: "Uploaded video" would be untrue here.
+  {
+    name: "a new lesson carrying an uploaded video's media still has no video",
+    action: {
+      kind: "create_lesson", id: "a25", courseSlug: "safety", courseTitle: "Site Safety",
+      lesson: lesson({ youtubeId: PLACEHOLDER_VIDEO, media: { status: "ready", hasCaptions: false } }),
+    },
+    prompt: ask("Add lesson to Site Safety: Ladders", "add & publish"),
+    lines: ["Ladders", "No video or text yet · 12 min", "No assignment", "1 takeaway · 1 resource link", "Published — visible to students"],
+  },
+  // The save stores an empty id on a video lesson as the placeholder.
+  {
+    name: "a video lesson with an empty video id has no video",
+    action: { kind: "create_lesson", id: "a26", courseSlug: "safety", courseTitle: "Site Safety", lesson: lesson({ youtubeId: "" }) },
+    prompt: ask("Add lesson to Site Safety: Ladders", "add & publish"),
+    lines: ["Ladders", "No video or text yet · 12 min", "No assignment", "1 takeaway · 1 resource link", "Published — visible to students"],
+  },
   {
     name: "a course with no lessons", action: { kind: "create_course", id: "a19", course: course([]) },
     prompt: ask("Create course: Site Safety", "create course"), lines: ["Site Safety", "Beginner", "No lessons yet", "Saved as a private draft until you publish it"],
@@ -169,4 +191,13 @@ describe("what each confirmation card says", () => {
       prompt: ask("Add lesson to Site Safety: Ladders", "add & schedule"), last: `Scheduled — goes live ${when} (your time)`,
     });
   });
+});
+
+// The label follows the shared rule (isPlaceholder in src/lib/utils.ts), not a copy of the placeholder's
+// value that could drift from it. Both are checks on the file's text: it must call isPlaceholder on a video id,
+// and the literal can't come back, in the code or in a comment.
+it("the card's text uses the shared placeholder rule, not its own copy of the value", () => {
+  const source = readFileSync(resolve(__dirname, "..", "..", "src", "components", "assistant", "assistant-card-text.ts"), "utf8");
+  expect(source).toMatch(/isPlaceholder\([\w.]*youtubeId\)/);
+  expect(source).not.toContain("REPLACE_ME");
 });
