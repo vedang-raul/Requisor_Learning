@@ -23,8 +23,9 @@ type VideoOverlayProps = {
   readonly onSignIn: () => void;
 };
 
-// The look is the mock's (player.html 303-306).
-const COVER = "absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 py-3 text-center text-white";
+// The look is the mock's (player.html 303-306). on-dark marks a dark surface for globals.css, whose
+// high-contrast rules would otherwise turn the grey second line dark, as for a white page (task 4.2.10a).
+const COVER = "absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 py-3 text-center text-white on-dark";
 // Loading lets clicks through to the browser's controls under it; an error takes them for its button.
 const LOADING_LOOK = `pointer-events-none ${COVER}`;
 const ERROR_LOOK = `${COVER} bg-zinc-950`;
@@ -67,7 +68,9 @@ function wordsOf(view: OverlayView): ReactNode {
 
 // Signed out (d) is the one error a new session can't mend; signing in again can. The handlers are
 // called with nothing, so no click event reaches them. Button has no variant for a dark
-// background, so its classes give it the mock's white look over its primary one.
+// background, so its classes give it the mock's white look over its primary one. That white face
+// sits inside the cover's on-dark marker, so it takes no zinc-300 or zinc-400: under high contrast,
+// globals.css would lighten them on white (task 4.2.10a).
 function buttonOf(view: OverlayView, { onTryAgain, onSignIn }: VideoOverlayProps): ReactElement | null {
   if (view.kind !== "error") return null;
   const signIn = view.error === "d";

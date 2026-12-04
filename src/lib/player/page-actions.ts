@@ -52,14 +52,20 @@ function quietly(act: () => unknown): void {
  * reports it; otherwise the video's own. Browsers that have both names report the same element
  * through each, so one exit is enough. It leaves picture-in-picture alone: closing that window never
  * brings the note into view, so it would only take the learner's window away. Does nothing outside
- * full screen, and never throws.
+ * full screen, and never throws. Returns whether it called an exit, since only a real exit can drop
+ * focus to the page (D16, task 4.2.13a). A refused exit still counts: quietly absorbs the refusal,
+ * and the standard exit's comes only later, as a rejection. It returns false when it called none:
+ * outside full screen, with no video while the document isn't in full screen, and in
+ * picture-in-picture.
  */
-export function leaveFullscreen(doc: Document, media: HTMLMediaElement | null): void {
+export function leaveFullscreen(doc: Document, media: HTMLMediaElement | null): boolean {
   const page = doc as WebkitDocument;
   const video = media as WebkitVideo | null;
   if (page.fullscreenElement) quietly(() => page.exitFullscreen());
   else if (page.webkitFullscreenElement) quietly(() => page.webkitExitFullscreen());
   else if (video?.webkitDisplayingFullscreen && !inPictureInPicture(video)) quietly(() => video.webkitExitFullscreen());
+  else return false;
+  return true;
 }
 
 /**

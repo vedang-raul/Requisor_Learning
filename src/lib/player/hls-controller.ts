@@ -1,9 +1,10 @@
 // Drives one hls.js instance on the lesson's video element (plan task 4.2.7, decisions D3, D6 and
 // D10): when it starts loading, where it carries on from, how it recovers, what it tells the
 // player's container and how it cleans up. Task 4.2.7a adds stopping it on a non-fatal refusal
-// once hls.js has no rendition left. hls.js's class comes in as an argument and is reached
-// only through attach-hls.ts's types, so this module never names hls.js
-// (tests/unit/player/player-boundary.test.ts).
+// once hls.js has no rendition left, and task 4.2.12a names in every report the playback its
+// instance was started with, and reports a pause that a carry or a recovery puts back. hls.js's
+// class comes in as an argument and is reached only through attach-hls.ts's types, so this module
+// never names hls.js (tests/unit/player/player-boundary.test.ts).
 import { attachHls, type HlsLibrary, type HlsListener, type HlsPlayback } from "./attach-hls";
 import { readHlsError, readNonFatalRefusal, type HlsRefusalStatus, type NonFatalRefusal } from "./playback-errors";
 
@@ -32,7 +33,12 @@ export type PlayerReport =
  */
 export type PlayerLink = {
   carry: Carry | null;
-  report: (report: PlayerReport) => void;
+  /**
+   * Hears each report with the playback its instance was started with, the very object, so the
+   * container can tell what a replaced instance sends until React runs its cleanup from what the
+   * current one sends (4.2.12's review, S1; task 4.2.12a).
+   */
+  report: (report: PlayerReport, from: Playback) => void;
   media: HTMLMediaElement | null;
   /**
    * Whether the session's renewal is due or it has expired, so a non-fatal 0 with no rendition left
@@ -121,6 +127,8 @@ type Progress = {
 type Context = {
   readonly Hls: HlsLibrary;
   readonly media: HTMLMediaElement;
+  /** The playback this instance was started with, which every report names: the caller's own object, never a copy. */
+  readonly playback: Playback;
   readonly link: PlayerLink;
   /** The carry this instance carries on from: null in start mode, or when there is none to carry. */
   readonly carried: Carry | null;
@@ -142,11 +150,14 @@ function guarded<A extends readonly unknown[]>(listener: (...args: A) => void): 
   };
 }
 
-/** Sends a report, unless the instance has stopped. A report that throws is the container's fault and stops nothing here. */
-function tell({ link, progress }: Context, report: PlayerReport): void {
+/**
+ * Sends a report that names this instance's playback, unless the instance has stopped. A report
+ * that throws is the container's fault and stops nothing here.
+ */
+function tell({ link, playback, progress }: Context, report: PlayerReport): void {
   if (progress.stopped) return;
   try {
-    link.report(report);
+    link.report(report, playback);
   } catch {
     // Dropped on purpose, as in guarded.
   }
@@ -203,11 +214,19 @@ const isAbort = (error: unknown): boolean => isFields(error) && error.name === "
 
 /**
  * Puts back the speed and the play state. A new source resets both, as the browser's load
- * algorithm does on every attach. A refused play() counts as a pause (D6).
+ * algorithm does on every attach. A refused play() counts as a pause (D6). An element left paused
+ * is reported as paused too, since the container may never have heard that pause (4.2.12a's
+ * review, S1): the reducer drops what a replaced instance sends before its cleanup runs, and
+ * hls.js's detach reloads the element, which drops a pause event still queued
+ * (buffer-controller.ts:605-609). An element the learner has played since the attach plays, and its
+ * play was reported.
  */
 function resume(ctx: Context, to: Carry): void {
   ctx.media.playbackRate = to.rate;
-  if (to.paused) return;
+  if (to.paused) {
+    if (ctx.media.paused) tell(ctx, { kind: "pause" });
+    return;
+  }
   ctx.media.play().catch((error: unknown) => {
     if (!isAbort(error)) tell(ctx, { kind: "pause" });
   });
@@ -327,7 +346,7 @@ export function startHlsController({ Hls, media, playback, link }: HlsController
     stopped: false, parsed: false, playAsked: false, loading: false, from: 0, seeked: false,
     endArmed: true, reported: false, recovered: false, halted: false,
   };
-  const ctx: Context = { Hls, media, link, carried: playback.resume === "carry" ? link.carry : null, progress };
+  const ctx: Context = { Hls, media, playback, link, carried: playback.resume === "carry" ? link.carry : null, progress };
   const listening: MediaListening[] = [];
   const attached = attachHls({
     Hls,

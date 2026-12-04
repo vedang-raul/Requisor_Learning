@@ -262,4 +262,52 @@ describe("media hosts in the content security policy", () => {
     const sources = (await pagePolicy("/app/learn/"))["media-src"].split(" ").slice(1);
     expect(sources).toEqual(expect.arrayContaining(["blob:", DELIVERY]));
   });
+
+  /**
+   * Every directive of the given name in the policy for the page at path, read as a browser reads
+   * the header: split at each semicolon, trimmed, and named without regard to case. A browser obeys
+   * the first directive of a name and ignores any later one, while pagePolicy keeps the last, so
+   * the pins below also hold the policy to a single directive of each name.
+   */
+  async function directivesNamed(name: string, path: string): Promise<readonly string[]> {
+    const response = await middleware(request(path));
+    const header = response.headers.get("content-security-policy") ?? "";
+    return header.split(";").map((directive) => directive.trim())
+      .filter((directive) => directive.split(/\s+/)[0].toLowerCase() === name);
+  }
+
+  // Where lesson video may load from, whole and in order (plan task F2N-b, board F2N item 3).
+  // hls.js fetches playlists, keys and segments with XHR, which connect-src governs, and hands the
+  // element only a blob: URL; media-src governs what the element loads itself, that blob: URL now
+  // and native HLS in Safari later (task 4.3). The tests above compare with today's policy or look
+  // for single sources, so a source added to either directive in src/middleware.ts passes them
+  // all. Here adding, removing or moving one fails.
+  it("pins the whole media-src with the pipeline off", async () => {
+    // Every media setting but the switch, as in the blob: test above, so the switch alone keeps the delivery host out.
+    useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined });
+    expect(await directivesNamed("media-src", "/app/learn/")).toEqual(["media-src 'self' blob: https://*.heygen.ai https://*.heygen.com"]);
+  });
+
+  it("pins the whole media-src with the pipeline on", async () => {
+    useEnv(MEDIA_ON);
+    expect(await directivesNamed("media-src", "/app/learn/")).toEqual([
+      `media-src 'self' blob: https://*.heygen.ai https://*.heygen.com ${DELIVERY}`,
+    ]);
+  });
+
+  // The rest of connect-src is Google sign-in and Turnstile. RECORDING_UPLOAD_URL adds its origin
+  // when set, so it is unset here, whatever the machine running the tests has.
+  const GOOGLE_AND_TURNSTILE = "https://accounts.google.com https://oauth2.googleapis.com https://challenges.cloudflare.com";
+
+  it("pins the whole connect-src with the pipeline off", async () => {
+    useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined, RECORDING_UPLOAD_URL: undefined });
+    expect(await directivesNamed("connect-src", "/app/learn/")).toEqual([`connect-src 'self' ${GOOGLE_AND_TURNSTILE}`]);
+  });
+
+  it("pins the whole connect-src with the pipeline on", async () => {
+    useEnv({ ...MEDIA_ON, RECORDING_UPLOAD_URL: undefined });
+    expect(await directivesNamed("connect-src", "/app/learn/")).toEqual([
+      `connect-src 'self' ${GOOGLE_AND_TURNSTILE} ${ORIGINALS} ${DELIVERY}`,
+    ]);
+  });
 });

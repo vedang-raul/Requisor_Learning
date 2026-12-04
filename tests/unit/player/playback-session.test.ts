@@ -1,6 +1,6 @@
-// Asking for a lesson's playback session (plan task 4.2.4). The module takes fetch as an argument,
-// so these tests hand it a stand-in that writes down each call and answers with Node's own
-// Response objects. The route's answer is built as route.ts:52-58 builds it, with the server's own
+// Asking for a lesson's playback session (plan tasks 4.2.4 and 4.2.13). The module takes fetch as
+// an argument, so these tests hand it a stand-in that writes down each call and answers with Node's
+// own Response objects. The route's answer is built as route.ts:52-58 builds it, with the server's own
 // link and token helpers, so a change to those helpers fails here too. route.ts itself isn't run:
 // its field names and its toISOString call are copied below, so a change there still passes here.
 // Only a check in the route's own test could catch that.
@@ -71,7 +71,7 @@ const anySignal = (): AbortSignal => new AbortController().signal;
 function expectSessionRequest([url, init]: readonly [unknown, RequestInit?], signal: AbortSignal): void {
   const { signal: sent, ...settings } = init ?? {};
   expect(url).toBe("/api/media/lessons/intro-course-lesson-1/playback/");
-  expect(settings).toStrictEqual({ method: "GET", cache: "no-store", credentials: "same-origin" });
+  expect(settings).toStrictEqual({ method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error" });
   // Compared in a boolean: two signals look alike to toEqual, and Jest's diff can't print Node's signals.
   expect(sent === signal).toBe(true);
 }
@@ -232,6 +232,23 @@ describe("requestPlaybackSession", () => {
     await requestPlaybackSession(LESSON, signal, fetchFn);
     expect(calls).toHaveLength(1);
     expectSessionRequest(calls[0], signal);
+  });
+
+  // Security review F2, note 1. A redirect would hand the request to another path, whose answer
+  // could pass the check and play something else. No normal flow redirects this route: sessionPath
+  // already has the trailing slash Next would redirect to, and the app's own redirects are for
+  // /login and for pages, never /api/. The stand-in acts as the browser's fetch does on a 307: it
+  // follows the redirect unless told redirect: "error", and then rejects with a TypeError.
+  it("refuses to follow a redirect", async () => {
+    const asked: RequestInit[] = [];
+    const browserFetch: FetchFn = (_url, init) => {
+      asked.push(init);
+      if (init.redirect === "error") return Promise.reject(new TypeError("Failed to fetch"));
+      // Where the redirect led: a session the check lets through, though not this lesson's.
+      return Promise.resolve(Response.json(ROUTE_ANSWER));
+    };
+    await expect(requestPlaybackSession(LESSON, anySignal(), browserFetch)).resolves.toEqual({ kind: "failed" });
+    expect(asked.map(({ redirect }) => redirect)).toEqual(["error"]);
   });
 
   it("reads the server's clock from the Date header, or null without one", async () => {

@@ -6,7 +6,10 @@
 
 /** A checked playback session: what the player takes from the route's answer. */
 export type PlaybackSession = {
-  /** The master playlist's path under a fresh token. */
+  /**
+   * The master playlist's path under a fresh token. A bearer credential: whoever holds it can play
+   * the video until expiresAt, so it is never logged, stored or shown (security review F2).
+   */
   readonly src: string;
   /** The poster route's path, or null when the render has no poster. */
   readonly poster: string | null;
@@ -105,14 +108,17 @@ export function readPlaybackSession(body: unknown): PlaybackSession | null {
 
 /**
  * Asks the route for the lesson's playback session, never from a cache, with the session cookie
- * and the caller's signal. Never throws: a 2xx holding a session gives ok with the server's clock,
- * any other status gives refused with that status, and everything else gives failed: an id
- * sessionPath refuses, which is never asked for, a network error, an abort, or a body that isn't
- * JSON or isn't a session. The caller tells an abort apart by its own signal.
+ * and the caller's signal. It never follows a redirect (security review F2): one would hand the
+ * request to another path, whose answer could pass the check and play something else, and no
+ * normal flow redirects this route. Never throws: a 2xx holding a session gives ok with the
+ * server's clock, any other status gives refused with that status, and everything else gives
+ * failed: an id sessionPath refuses, which is never asked for, a network error, a redirect, an
+ * abort, or a body that isn't JSON or isn't a session. The caller tells an abort apart by its own
+ * signal.
  */
 export async function requestPlaybackSession(lessonId: string, signal: AbortSignal, fetchFn: FetchFn = fetch): Promise<SessionResult> {
   try {
-    const response = await fetchFn(sessionPath(lessonId), { method: "GET", cache: "no-store", credentials: "same-origin", signal });
+    const response = await fetchFn(sessionPath(lessonId), { method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error", signal });
     if (!response.ok) return { kind: "refused", status: response.status };
     const session = readPlaybackSession(await response.json());
     return session === null ? FAILED : { kind: "ok", session, serverNow: serverNowOf(response.headers) };

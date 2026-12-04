@@ -2,7 +2,8 @@
 // D12 about what the uploaded video shows and when it asks for a new playback session, in one pure
 // reducer, plus viewOf, which turns the state into what the container renders. Nothing here keeps
 // time, fetches or touches the page: each action that needs the time carries its own clock reading,
-// and the container's effects (task 4.2.13) run the requests and timers the state asks for.
+// and the container's effects (task 4.2.13) run the requests and timers the state asks for. Since
+// task 4.2.12a, only reports from the hls.js instance that plays the current playback count.
 import type { Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -39,7 +40,10 @@ export type PlayerState = {
   readonly error: PlayerError | null;
   /** The last session the route gave, kept through errors, so the player stays mounted (D5). */
   readonly session: PlaybackSession | null;
-  /** What hls.js plays, or null to stop it (D6). */
+  /**
+   * What hls.js plays, or null to stop it (D6). Only a new session makes a new object: HlsPlayer
+   * rebuilds hls.js for each one, and each report names the one its instance plays (4.2.12a).
+   */
   readonly playback: Playback | null;
   /** When the session's renewal is due and when its links run out (D2). */
   readonly clock: RenewalClock | null;
@@ -70,14 +74,15 @@ export type PlayerState = {
 
 /**
  * What can happen to the player, each with the clocks' reading at that moment where the time
- * matters: session is a request's answer, player a report from the hls.js controller, and tick the
- * renewal timer or the tab coming back. slow comes 10 s into a loading phase, rereadTimeout 15 s
- * into a re-read, and mediaChanged with a fresh media object for the lesson; retry is Try again,
- * caught the error boundary's catch, and dismiss the note's Dismiss.
+ * matters: session is a request's answer, player a report from the hls.js controller with the
+ * playback its instance was started with, and tick the renewal timer or the tab coming back. slow
+ * comes 10 s into a loading phase, rereadTimeout 15 s into a re-read, and mediaChanged with a fresh
+ * media object for the lesson; retry is Try again, caught the error boundary's catch, and dismiss
+ * the note's Dismiss.
  */
 export type PlayerAction =
   | { readonly type: "session"; readonly id: number; readonly result: SessionResult; readonly at: ClockReading }
-  | { readonly type: "player"; readonly report: PlayerReport; readonly at: ClockReading }
+  | { readonly type: "player"; readonly report: PlayerReport; readonly from: Playback; readonly at: ClockReading }
   | { readonly type: "tick"; readonly at: ClockReading }
   | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" };
 
@@ -216,16 +221,20 @@ function onRefusal(state: PlayerState, at: number | null): PlayerState {
 }
 
 /**
- * A report from the hls.js controller. With nothing to play, hls.js has been stopped, so a report
- * that comes before its cleanup has run is stale. After a swap to a new playback, though, a report
- * says nothing of which instance sent it, so one the replaced instance sends before its cleanup
- * runs counts as the new one's: telling them apart needs reports tagged with their playback
- * (4.2.12's review, S1). A 403 goes through the refusal rule, and so does a 0, but only when the
- * renewal is due or the session has expired (D3); every other refusal or failure maps through
- * errorForStatus, as the session's answers do.
+ * A report from the hls.js controller, which names the playback its instance was started with.
+ * Only a report from the instance that plays the current playback counts. React runs a replaced
+ * instance's cleanup only once it has committed the new playback, so until then that instance
+ * still reports, and its refusal or failure must not count as the new one's (4.2.12's review, S1).
+ * Dropping its pause or end loses nothing: a new version stops playing anyway, and on the same
+ * version the carry it leaves says paused, which the instance that carries on reports (resume in
+ * hls-controller.ts). The check is on the very object, which the reducer keeps through every step
+ * but a new session's answer; with nothing to play, hls.js has been stopped, and null matches no
+ * report at all. A 403 goes through the refusal rule, and so does a 0, but only when the renewal is
+ * due or the session has expired (D3); every other refusal or failure maps through errorForStatus,
+ * as the session's answers do.
  */
-function onReport(state: PlayerState, { report, at }: PlayerReportAction): PlayerState {
-  if (state.playback === null) return state;
+function onReport(state: PlayerState, { report, from, at }: PlayerReportAction): PlayerState {
+  if (from !== state.playback) return state;
   switch (report.kind) {
     case "ready":
       return state.phase === "opening" ? moveTo(state, "idle") : state;

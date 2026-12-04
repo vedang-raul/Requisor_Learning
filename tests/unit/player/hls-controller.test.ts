@@ -11,6 +11,7 @@ import {
   hlsErrorAction,
   startHlsController,
   type Carry,
+  type Playback,
   type PlayerLink,
   type PlayerReport,
 } from "@/lib/player/hls-controller";
@@ -131,28 +132,24 @@ type Settings = {
   readonly carry?: Carry | null;
   readonly supported?: boolean;
   readonly play?: PlayResult;
-  readonly report?: (report: PlayerReport) => void;
+  readonly report?: (report: PlayerReport, from: Playback) => void;
   /** Changes the fake hls.js further, after it is made to reset the element. */
   readonly extend?: (Hls: HlsLibrary) => HlsLibrary;
   /** The link's answer to whether the renewal is due or the session has expired (4.2.7a); not due unless given. */
   readonly renewalDue?: () => boolean;
 };
 
-/** Starts a controller on a fresh fake hls.js and element, with a link that writes down every report. */
+/** Starts a controller on a fresh fake hls.js and element, with a link that writes down every report, and gives back the playback it started with. */
 function setup({ resume = "start", carry = null, supported = true, play = "resolve", report, extend, renewalDue }: Settings = {}) {
   const fake = fakeHls({ supported });
   const video = new FakeVideo(play);
   const reports: PlayerReport[] = [];
   const link: PlayerLink = { carry, media: null, report: report ?? ((sent) => { reports.push(sent); }), renewalDue: renewalDue ?? (() => false) };
   const Hls = resetting(fake.Hls, video);
-  const cleanup = startHlsController({
-    Hls: extend === undefined ? Hls : extend(Hls),
-    media: video.element,
-    playback: { src: PLAYLIST_SRC, resume },
-    link,
-  });
+  const playback: Playback = { src: PLAYLIST_SRC, resume };
+  const cleanup = startHlsController({ Hls: extend === undefined ? Hls : extend(Hls), media: video.element, playback, link });
   const fire = (name: HlsEvent, data: unknown): void => emitHls(fake, name, data);
-  return { fake, steps: fake.steps, video, link, reports, cleanup, fire };
+  return { fake, steps: fake.steps, video, link, reports, cleanup, fire, playback };
 }
 
 /** Runs a controller's cleanup, failing on an assertion when there is none. */
@@ -323,6 +320,21 @@ describe("startHlsController", () => {
     expect(reports).toEqual([{ kind: "ready" }]);
   });
 
+  // 4.2.12a's review, S1: the reducer counts only the current instance's reports, so a pause the
+  // replaced instance sent after the next playback was committed never counted. hls.js's detach also
+  // drops a pause event still queued: it reloads the element, and the load algorithm removes the
+  // element's pending events (buffer-controller.ts:605-609). Either way the carry says paused.
+  it("carry mode: a paused carry is reported as pause after ready, unless the element plays by then", () => {
+    const paused = setup({ resume: "carry", carry: PAUSED_CARRY });
+    paused.fire("MANIFEST_PARSED", PARSED);
+    // The learner pressed play while the manifest loaded: the element plays, and its play was reported.
+    const played = setup({ resume: "carry", carry: PAUSED_CARRY });
+    Object.assign(played.video, { paused: false });
+    played.video.fire("play");
+    played.fire("MANIFEST_PARSED", PARSED);
+    expect([paused.reports, played.reports]).toEqual([[{ kind: "ready" }, { kind: "pause" }], [{ kind: "play" }, { kind: "ready" }]]);
+  });
+
   // A renewal asked for before any instance loaded leaves nothing to carry (D6's Strict Mode rule).
   it("carry mode without a carry waits for a play from 0, as start mode does", () => {
     const { steps, video, fire } = setup({ resume: "carry", carry: null });
@@ -353,6 +365,52 @@ describe("startHlsController", () => {
     fire("FRAG_BUFFERED", buffered(0));
     expect(first).toEqual([{ kind: "ready" }]);
     expect(later).toEqual([{ kind: "buffered", start: 0 }]);
+  });
+
+  // 4.2.12's review, S1: React runs a replaced instance's cleanup only once it has committed the
+  // next playback, so the container still hears that instance until then. Each report names the
+  // playback its instance was started with, the very object, so the reducer can drop the replaced
+  // one's (task 4.2.12a). Every way the controller reports is here: hls.js's events, the element's,
+  // a refused play(), a paused carry, a fatal error, a halt, and hls.js unsupported.
+  it("every report names the playback it is about: the very object the controller started with", async () => {
+    type Controller = ReturnType<typeof setup>;
+    const runs: ReadonlyArray<readonly [Settings, (controller: Controller) => void]> = [
+      [{}, ({ video, fire }) => {
+        fire("MANIFEST_PARSED", PARSED);
+        video.fire("play");
+        video.fire("playing");
+        fire("FRAG_BUFFERED", buffered(0));
+        fire("MEDIA_ENDED", end(false));
+        video.fire("pause");
+        fire("ERROR", segmentError(403, 12));
+      }],
+      [{}, ({ fire }) => fire("ERROR", manifestError(500))],
+      [{ renewalDue: () => true }, ({ video, fire }) => {
+        fire("MANIFEST_PARSED", PARSED);
+        video.fire("play");
+        fire("ERROR", attempt(segmentError(0, 42), NO_RENDITION_LEFT));
+      }],
+      [{ resume: "carry", carry: PLAYING_CARRY, play: "reject" }, ({ fire }) => fire("MANIFEST_PARSED", PARSED)],
+      [{ resume: "carry", carry: PAUSED_CARRY }, ({ fire }) => fire("MANIFEST_PARSED", PARSED)],
+      [{ supported: false }, () => undefined],
+    ];
+    const started = runs.map(([settings, act]) => {
+      const named: Array<readonly [sent: PlayerReport, from: Playback]> = [];
+      const controller = setup({ ...settings, report: (sent, from) => { named.push([sent, from]); } });
+      act(controller);
+      return { named, playback: controller.playback };
+    });
+    await settle();
+    // Run by run, in order, so a way of reporting that went quiet shows even where another run sends its kind.
+    expect(started.map(({ named }) => named.map(([sent]) => sent.kind))).toEqual([
+      ["ready", "play", "playing", "buffered", "ended", "pause", "refused"],
+      ["failed"],
+      ["ready", "play", "failed"],
+      ["ready", "pause"],
+      ["ready", "pause"],
+      ["unsupported"],
+    ]);
+    started.forEach(({ named, playback }) => named.forEach(([, from]) => expect(from).toBe(playback)));
   });
 
   it.each<[string, unknown]>([
@@ -449,17 +507,18 @@ describe("startHlsController", () => {
     expect(ofKind(reports, "failed")).toBe(0);
   });
 
-  // The fake resets the element in recoverMediaError, as the browser does: paused, at speed 1.
+  // The fake resets the element in recoverMediaError, as the browser does: paused, at speed 1. A
+  // recovery left paused says so, as a carry does, since that reload drops a queued pause event too.
   it("restores speed and play state after recovery", () => {
     const after = ([[false, 2], [true, 0.75]] as const).map(([paused, rate]) => {
-      const { video, fire } = setup();
+      const { video, reports, fire } = setup();
       fire("MANIFEST_PARSED", PARSED);
       video.fire("play");
       Object.assign(video, { currentTime: 37.5, paused, playbackRate: rate });
       fire("ERROR", mediaError(36));
-      return { paused: video.paused, rate: video.playbackRate, plays: video.plays };
+      return { paused: video.paused, rate: video.playbackRate, plays: video.plays, pauses: ofKind(reports, "pause") };
     });
-    expect(after).toEqual([{ paused: false, rate: 2, plays: 1 }, { paused: true, rate: 0.75, plays: 0 }]);
+    expect(after).toEqual([{ paused: false, rate: 2, plays: 1, pauses: 0 }, { paused: true, rate: 0.75, plays: 0, pauses: 1 }]);
   });
 
   it("reports failed after a second fatal media error", () => {

@@ -39,10 +39,12 @@ const svgClasses = (html: string): readonly (readonly string[])[] => svgsIn(html
 const sorted = (names: readonly string[]): readonly string[] => [...names].sort();
 
 // The mock's cover (player.html 303-306), under loading and error alike: the whole box, its words
-// centred and white. Exact lists, so a dropped class fails a test: without text-white the words
-// take the page's dark body colour over black, and without the flex classes they sit top left.
+// centred and white, plus on-dark, the marker that keeps its greys light under the high-contrast
+// preference (task 4.2.10a). Exact lists, so a dropped class fails a test: without text-white the
+// words take the page's dark body colour over black, and without the flex classes they sit top left.
 const COVER: readonly string[] = [
   "absolute", "inset-0", "flex", "flex-col", "items-center", "justify-center", "gap-2", "px-6", "py-3", "text-center", "text-white",
+  "on-dark",
 ];
 // Over a poster the words sit in a darker pill, padded clear of its edges.
 const PILL: readonly string[] = ["rounded-[10px]", "bg-zinc-950/80", "px-3", "py-1.5"];
@@ -151,6 +153,15 @@ describe("VideoOverlay", () => {
       expect(classesIn(button)).toEqual(expect.arrayContaining(["h-8", "text-xs", "bg-white", "text-zinc-900", "hover:bg-zinc-100"]));
       expect(classesIn(button)).not.toContain("bg-primary");
     }
+  });
+
+  // Task 4.2.10a: under the high-contrast preference, globals.css darkens muted greys for a white
+  // page, which would turn the slow line and each error's detail dark grey on black. On the cover
+  // itself, the outer element, the marker encloses every word of each look that shows, and the rule
+  // keeps the greys inside it light (high-contrast-dark-surfaces.test.ts checks the rule).
+  it("the overlay's cover carries the dark-surface marker", () => {
+    const looks = [loading(true), loading(true, true), loading(false), loading(false, true), ...ERRORS.map(failed)];
+    expect(looks.filter((view) => !outerClasses(render(view)).includes("on-dark"))).toEqual([]);
   });
 
   it("the button sits outside the status element", () => {

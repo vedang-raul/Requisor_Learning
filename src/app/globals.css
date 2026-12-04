@@ -535,6 +535,15 @@ html.a11y-high-contrast .border-transparent { border-color: #71717a !important; 
 html.a11y-high-contrast ::placeholder { color: #52525b !important; opacity: 1; }
 html.a11y-high-contrast .glass-card { background: #fff !important; backdrop-filter: none !important; }
 
+/* Higher contrast on dark surfaces: the rules above darken muted greys for white pages, which
+   leaves them dark grey on black on the video's loading and error covers (video-overlay.tsx,
+   video-embed.tsx). The covers carry .on-dark, and inside it these greys stay light: zinc-300, at
+   least 7:1, the AAA ratio, on black, on zinc-950 and in the dimmed look's pill over a white
+   poster, where zinc-400's own grey falls short. One class more than the rules above, so they win
+   by specificity, not by their place in this file. */
+html.a11y-high-contrast .on-dark .text-zinc-300,
+html.a11y-high-contrast .on-dark .text-zinc-400 { color: #d4d4d8 !important; }
+
 /* Less motion, chosen in the app (the device setting is handled above). */
 html.a11y-reduce-motion *, html.a11y-reduce-motion *::before, html.a11y-reduce-motion *::after {
   animation-duration: 0.01ms !important;

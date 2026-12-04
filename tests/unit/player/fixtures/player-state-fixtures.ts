@@ -1,0 +1,93 @@
+// The readings, sessions, answers, reports and states that the lesson player's state machine tests
+// share (plan tasks 4.2.12 and 4.2.12a): player-state.test.ts and player-state-steps.test.ts. The
+// reducer takes the time from its actions' clock readings, so every reading here is frozen, and
+// each state is reached by running real actions through the reducer. Since 4.2.12a a report names
+// the playback its hls.js instance was started with: report() leaves that to run, which names the
+// playback of the state the report reaches, and reportFrom names one outright.
+import type { Playback, PlayerReport } from "@/lib/player/hls-controller";
+import type { PlaybackSession, SessionResult } from "@/lib/player/playback-session";
+import { initialPlayerState, playerReducer, type PlayerAction, type PlayerState } from "@/lib/player/player-state";
+import type { ClockReading } from "@/lib/player/renewal";
+import { PLAYLIST_SRC } from "./fake-hls";
+
+export const SECOND = 1000;
+export const MINUTE = 60 * SECOND;
+// The server's clock when the first answer left it, as its Date header gives it.
+export const SERVER_NOW = Date.parse("2026-12-03T17:00:00.000Z");
+
+// Frozen, so a reducer that wrote into a reading would throw.
+export const reading = (wall: number, mono: number): ClockReading => Object.freeze({ wall, mono });
+// When the first answer arrived, on a computer whose wall clock agrees with the server's.
+export const OPENED = reading(SERVER_NOW, 4_000);
+// A reading the given milliseconds after another, on both clocks.
+export const after = (ms: number, from: ClockReading = OPENED): ClockReading => reading(from.wall + ms, from.mono + ms);
+// A 600 s session renews 540 s after its answer and runs out at 600 s (renewal.ts).
+export const NOT_YET_DUE = after(540 * SECOND - 1);
+export const DUE = after(540 * SECOND);
+export const EXPIRED = after(600 * SECOND);
+
+export const VERSION = "0123456789abcdef";
+export const NEW_VERSION = "fedcba9876543210";
+export const THIRD_VERSION = "00112233445566ab";
+export const POSTER = "/api/media/lessons/lesson-1/poster/";
+// The master playlist under a later session's token.
+export const RENEWED_SRC = "/api/media/play/eyJ2IjoyfQ.c2lnbmF0dXJl/master.m3u8";
+
+export type SessionSettings = {
+  readonly src?: string;
+  readonly version?: string;
+  readonly poster?: string | null;
+  /** When the server issued it, on the server's clock. */
+  readonly issued?: number;
+  /** How long its token lasts, in seconds. */
+  readonly lasts?: number;
+};
+
+/** A session as readPlaybackSession lets it through, with expiresAt written as the route writes it. */
+export const session = ({ src = PLAYLIST_SRC, version = VERSION, poster = POSTER, issued = SERVER_NOW, lasts = 600 }: SessionSettings = {}): PlaybackSession =>
+  Object.freeze({ src, poster, version, expiresAt: new Date(issued + lasts * SECOND).toISOString() });
+
+export const ok = (answered: PlaybackSession, serverNow: number | null): SessionResult => ({ kind: "ok", session: answered, serverNow });
+/** The route's answer at the reading given, from a server whose clock agrees with the learner's. */
+export const okAt = (at: ClockReading, settings: SessionSettings = {}): SessionResult => ok(session({ issued: at.wall, ...settings }), at.wall);
+export const refused = (status: number): SessionResult => ({ kind: "refused", status });
+export const FAILED: SessionResult = { kind: "failed" };
+
+export const answer = (id: number, result: SessionResult, at: ClockReading = OPENED): PlayerAction => ({ type: "session", id, result, at });
+/** A report as the container passes it on (task 4.2.14), from the hls.js instance started with the playback given. */
+export const reportFrom = (from: Playback, sent: PlayerReport, at: ClockReading = OPENED): PlayerAction => ({ type: "player", report: sent, from, at });
+// With nothing to play, every hls.js instance has been stopped, so a report then can only come from
+// one whose cleanup hasn't run yet, started with a playback that no state holds any more.
+export const STOPPED_INSTANCE: Playback = Object.freeze({ src: PLAYLIST_SRC, resume: "start" });
+/** A report from the instance that plays the state's playback when the report reaches it: run names that playback. */
+export type CurrentReport = Omit<Extract<PlayerAction, { readonly type: "player" }>, "from">;
+export const report = (sent: PlayerReport, at: ClockReading = OPENED): CurrentReport => ({ type: "player", report: sent, at });
+export const tick = (at: ClockReading): PlayerAction => ({ type: "tick", at });
+export const refusal = (at: number | null, status: 401 | 403 | 429 = 403): PlayerReport => ({ kind: "refused", status, at });
+export const zero = (at: number | null): PlayerReport => ({ kind: "failed", status: 0, at });
+
+/** What run takes: an action, or a report that names the playback of the state it reaches. */
+export type ActionToRun = PlayerAction | CurrentReport;
+
+/** The action as it reaches the state: a current report names the state's playback, or STOPPED_INSTANCE with none. */
+export function reaching(state: PlayerState, action: ActionToRun): PlayerAction {
+  if (action.type !== "player" || "from" in action) return action;
+  return reportFrom(state.playback ?? STOPPED_INSTANCE, action.report, action.at);
+}
+
+export const run = (state: PlayerState, ...actions: readonly ActionToRun[]): PlayerState =>
+  actions.reduce((reached, action) => playerReducer(reached, reaching(reached, action)), state);
+
+// P1: the first session arrived, hls.js parsed its playlist, and the player waits for play.
+export const idle = (): PlayerState => run(initialPlayerState(), answer(1, okAt(OPENED)), report({ kind: "ready" }));
+export const watching = (): PlayerState => run(idle(), report({ kind: "play" }), report({ kind: "playing" }));
+// Playing, with a background renewal out as request 2: the timer found the renewal due.
+export const renewing = (): PlayerState => playerReducer(watching(), tick(DUE));
+// The session route refused the first request with 404, so the lesson is being read again.
+export const rereading = (): PlayerState => playerReducer(initialPlayerState(), answer(1, refused(404)));
+// hls.js was refused at the fragment starting at 12 s, a minute in: a new session is out as request 2.
+export const REFUSED_AT = after(MINUTE);
+export const refusedOnce = (): PlayerState => run(watching(), report(refusal(12), REFUSED_AT));
+// That session came back with the same version, so the player carries on, with no fragment buffered yet.
+export const CARRIED_AT = after(SECOND, REFUSED_AT);
+export const carriedOn = (): PlayerState => playerReducer(refusedOnce(), answer(2, okAt(CARRIED_AT, { src: RENEWED_SRC }), CARRIED_AT));

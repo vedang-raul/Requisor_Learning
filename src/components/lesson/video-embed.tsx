@@ -233,8 +233,9 @@ export function VideoEmbed({
     <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-soft">
       <div className="relative aspect-video w-full">
         <div ref={containerRef} className="h-full w-full" />
+        {/* on-dark keeps the grey line light under the high-contrast preference (globals.css). */}
         {playerStatus !== "ready" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950 px-6 text-center text-white">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-zinc-950 px-6 text-center text-white on-dark">
             {playerStatus === "loading" ? (
               <>
                 <Loader2 className="h-7 w-7 animate-spin text-primary" aria-hidden="true" />

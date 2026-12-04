@@ -159,6 +159,79 @@ describe("leaveFullscreen", () => {
     ]);
     await nextTurn();
   });
+
+  // exitFullscreenFor moves focus only after a real exit (D16, task 4.2.13a), so leaveFullscreen
+  // says whether it called one. A refused exit still counts: quietly absorbs the refusal, and the
+  // standard exit's comes only later, as a rejection. As above, the calls that throw come before the
+  // one that rejects.
+  it("says whether it called an exit", async () => {
+    const { called, exit } = exitLog();
+    type Page = readonly [doc: Document, video: HTMLMediaElement | null];
+    // The three exits, the video's own again as an iPhone reports it, then each refused by a throw,
+    // then the standard exit refused by a rejection.
+    const callsAnExit: readonly Page[] = [
+      [asDocument({ fullscreenElement: IN_FULL_SCREEN, exitFullscreen: exit("document.exitFullscreen", () => Promise.resolve()) }), null],
+      [asDocument({ webkitFullscreenElement: IN_FULL_SCREEN, webkitExitFullscreen: exit("document.webkitExitFullscreen") }), null],
+      [asDocument({}), asVideo({ webkitDisplayingFullscreen: true, webkitExitFullscreen: exit("video.webkitExitFullscreen") })],
+      // An iPhone in its own video full screen, with webkitPresentationMode too: it reads
+      // "fullscreen" there, not picture-in-picture, so the video still leaves it (D7).
+      [
+        asDocument({}),
+        asVideo({
+          webkitDisplayingFullscreen: true,
+          webkitPresentationMode: "fullscreen",
+          webkitExitFullscreen: exit("video.webkitExitFullscreen in its fullscreen mode"),
+        }),
+      ],
+      [asDocument({ fullscreenElement: IN_FULL_SCREEN, exitFullscreen: exit("document.exitFullscreen throws", refuse) }), null],
+      [asDocument({ webkitFullscreenElement: IN_FULL_SCREEN, webkitExitFullscreen: exit("document.webkitExitFullscreen throws", refuse) }), null],
+      [asDocument({}), asVideo({ webkitDisplayingFullscreen: true, webkitExitFullscreen: exit("video.webkitExitFullscreen throws", refuse) })],
+      [
+        asDocument({
+          fullscreenElement: IN_FULL_SCREEN,
+          exitFullscreen: exit("document.exitFullscreen rejects", () => Promise.reject(new TypeError("Document not active"))),
+        }),
+        null,
+      ],
+    ];
+    // A page outside full screen, whose exits would write themselves down if called.
+    const inPage = asDocument({
+      fullscreenElement: null,
+      exitFullscreen: exit("document.exitFullscreen in the page", () => Promise.resolve()),
+      webkitFullscreenElement: null,
+      webkitExitFullscreen: exit("document.webkitExitFullscreen in the page"),
+    });
+    const callsNone: readonly Page[] = [
+      [inPage, asVideo({ webkitDisplayingFullscreen: false, webkitExitFullscreen: exit("video.webkitExitFullscreen in the page") })],
+      // No video, before the player starts; a video without WebKit's names, as in Firefox; and a
+      // browser with no full screen names at all.
+      [inPage, null],
+      [inPage, asVideo({})],
+      [asDocument({}), null],
+      [
+        inPage,
+        asVideo({
+          webkitDisplayingFullscreen: true,
+          webkitPresentationMode: "picture-in-picture",
+          webkitExitFullscreen: exit("video.webkitExitFullscreen in picture-in-picture"),
+        }),
+      ],
+    ];
+    expect(callsAnExit.map(([doc, video]) => leaveFullscreen(doc, video))).toStrictEqual(callsAnExit.map(() => true));
+    expect(callsNone.map(([doc, video]) => leaveFullscreen(doc, video))).toStrictEqual(callsNone.map(() => false));
+    // True exactly when it called an exit: one for each page in full screen, and none for the others.
+    expect(called).toEqual([
+      "document.exitFullscreen",
+      "document.webkitExitFullscreen",
+      "video.webkitExitFullscreen",
+      "video.webkitExitFullscreen in its fullscreen mode",
+      "document.exitFullscreen throws",
+      "document.webkitExitFullscreen throws",
+      "video.webkitExitFullscreen throws",
+      "document.exitFullscreen rejects",
+    ]);
+    await nextTurn();
+  });
 });
 
 describe("focusQuietly", () => {

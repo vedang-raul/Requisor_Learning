@@ -68,6 +68,9 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Higher contrast on YouTube lessons**: when a YouTube video can't be embedded, the grey line
+  explaining why now stays readable with Higher contrast on, instead of turning dark grey on the
+  black cover. No database change.
 - **No more flash of other courses**: Learning Paths and the sidebar showed the seven built-in
   courses for a moment on every load, unpublished ones included, before the real list arrived.
   Pages now wait for the real list, with placeholders, and a course or lesson link no longer

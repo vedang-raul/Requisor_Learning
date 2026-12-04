@@ -1,0 +1,221 @@
+// The timers and requests behind the lesson player (plan task 4.2.13): the body of each of the
+// container's effects (task 4.2.14), as a helper that returns its cleanup, so the container stays a
+// list of one-line effects and what they do is tested here, in node. Each helper takes everything
+// it touches as an argument: the clocks' reading, the timer functions, fetch, the document and the
+// window. They decide nothing about the player: each turns time passing, an answer or a page event
+// into one of the reducer's actions (player-state.ts), which decides what it means, except
+// exitFullscreenFor, which carries out what the reducer decided for a new version. No React here,
+// and nothing logs (D14).
+import type { PlayerLink } from "./hls-controller";
+import { requestLessonReread } from "./lesson-reread";
+import { focusQuietly, leaveFullscreen } from "./page-actions";
+import { requestPlaybackSession, type FetchFn } from "./playback-session";
+import type { PlayerAction, PlayerPhase, SessionRequest } from "./player-state";
+import type { ClockReading, RenewalClock } from "./renewal";
+
+/** How a helper hands the reducer an action. useReducer's dispatch fits it. */
+export type PlayerDispatch = (action: PlayerAction) => void;
+
+/** Reads both of the browser's clocks; the container passes () => ({ wall: Date.now(), mono: performance.now() }). */
+export type ReadClock = () => ClockReading;
+
+/** What each helper returns, for React to run before the effect runs again and on unmount. */
+export type Cleanup = () => void;
+
+/**
+ * The timer functions a helper uses: the window's setTimeout and clearTimeout fit. Each is called
+ * bare, since the window's own throw when called on any other object.
+ */
+export type TimerFns<Id> = {
+  readonly setTimer: (callback: () => void, ms: number) => Id;
+  readonly clearTimer: (id: Id) => void;
+};
+
+export type SessionRequestInput = {
+  /** The request out, or null when none is. */
+  readonly request: SessionRequest | null;
+  readonly lessonId: string;
+  readonly fetchFn: FetchFn;
+  readonly now: ReadClock;
+  readonly dispatch: PlayerDispatch;
+};
+
+export type RenewalInput<Id> = TimerFns<Id> & {
+  /** When the session's renewal is due, or null before the first session. */
+  readonly clock: RenewalClock | null;
+  readonly now: ReadClock;
+  readonly dispatch: PlayerDispatch;
+};
+
+/** The parts of the document watchVisibility uses. The page's document fits it. */
+export type VisibilityDocument = Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+
+export type VisibilityInput = { readonly doc: VisibilityDocument; readonly now: ReadClock; readonly dispatch: PlayerDispatch };
+
+export type SlowLineInput<Id> = TimerFns<Id> & { readonly phase: PlayerPhase; readonly dispatch: PlayerDispatch };
+
+/** The refusal the container last handled, in a ref that outlives each run of the effect, as useRef gives. */
+export type HandledRefusal = { current: number | null };
+
+export type RereadInput<Id> = TimerFns<Id> & {
+  /** The id of the request the route refused with 404, or null outside a re-read (PlayerState.rereadOf). */
+  readonly rereadOf: number | null;
+  readonly handled: HandledRefusal;
+  readonly win: Pick<EventTarget, "dispatchEvent">;
+  readonly now: ReadClock;
+  /** Tells the page around the player that the lesson is being read again. */
+  readonly onRefused?: () => void;
+  readonly dispatch: PlayerDispatch;
+};
+
+export type MediaChangeInput = { readonly dispatch: PlayerDispatch };
+
+export type FullscreenExitInput = {
+  /** How many new versions have taken the page out of full screen (PlayerState.fullscreenExits). */
+  readonly count: number;
+  readonly doc: Document;
+  readonly link: Pick<PlayerLink, "media">;
+  /** The player's frame, which takes focus when there is no video to take it (D16). */
+  readonly frame: Pick<HTMLElement, "focus"> | null;
+};
+
+// setTimeout keeps its delay in a signed 32-bit integer and fires a longer one at once.
+const LONGEST_TIMER_MS = 2_147_483_647;
+// P2 adds its slow line 10 s into a loading phase (the plan's error and status table).
+const SLOW_LINE_MS = 10_000;
+// A re-read that brings nothing new in 15 s ends in P4 a (D12).
+const REREAD_TIMEOUT_MS = 15_000;
+// The phases P2 shows in. player-state.ts keeps the same set unexported, and
+// player-effects.test.ts checks the two agree, through viewOf and the reducer's slow.
+const LOADING_PHASES: ReadonlySet<PlayerPhase> = new Set<PlayerPhase>(["opening", "starting", "rereading"]);
+
+const NOTHING: Cleanup = () => undefined;
+
+/**
+ * The time from the reading until either clock reaches the mark, in whole milliseconds, never below
+ * 0 nor past setTimeout's limit: 0 once either clock has reached it, as for isDue. It rounds up,
+ * since setTimeout drops a fraction, and a timer that fired just short of the mark would have to
+ * be set again.
+ */
+function delayUntil(mark: ClockReading, at: ClockReading): number {
+  const ms = Math.ceil(Math.min(mark.mono - at.mono, mark.wall - at.wall));
+  return Math.min(Math.max(ms, 0), LONGEST_TIMER_MS);
+}
+
+/**
+ * Sends the request out, if there is one, and dispatches its answer, whatever it says, with the
+ * clocks read as it arrives, which is when the renewal counts from (D2). The cleanup aborts it.
+ * An aborted request comes back as failed, and must not reach the reducer: in Strict Mode the effect
+ * runs twice for one request, so the aborted first run's answer carries the live request's id. So
+ * once the signal has aborted, the answer is dropped, however good.
+ */
+export function runSessionRequest({ request, lessonId, fetchFn, now, dispatch }: SessionRequestInput): Cleanup {
+  if (request === null) return NOTHING;
+  const controller = new AbortController();
+  const { signal } = controller;
+  void requestPlaybackSession(lessonId, signal, fetchFn).then((result) => {
+    if (!signal.aborted) dispatch({ type: "session", id: request.id, result, at: now() });
+  });
+  return () => controller.abort();
+}
+
+/**
+ * Sets a timer for when the renewal falls due on either clock (D2), which then dispatches tick
+ * with the clocks read as it fires. Whether that renews is the reducer's call: only while the video
+ * plays. A paused video renews on play instead, and a tab that comes back ticks too
+ * (watchVisibility), since a background tab or a sleeping computer holds timers back. A timer can
+ * fire before the clocks read the mark: Firefox runs a timeout early when the system's timer fires
+ * early, and a browser that rounds its clocks can read them short on a timer that fired on time. A
+ * tick then would find nothing due and leave the clock as it was, so nothing would run this again:
+ * the timer sets itself again for the time left instead. A new clock runs this again, and the
+ * cleanup clears the newest timer.
+ */
+export function scheduleRenewal<Id>({ clock, now, setTimer, clearTimer, dispatch }: RenewalInput<Id>): Cleanup {
+  if (clock === null) return NOTHING;
+  let timer: Id;
+  const wait = (ms: number): void => {
+    timer = setTimer(() => {
+      const at = now();
+      const left = delayUntil(clock.due, at);
+      // The time left rather than isDue: a reading that isn't a number leaves none, so it ticks
+      // instead of setting timers without end.
+      if (left > 0) wait(left);
+      else dispatch({ type: "tick", at });
+    }, ms);
+  };
+  wait(delayUntil(clock.due, now()));
+  return () => clearTimer(timer);
+}
+
+/**
+ * Dispatches tick each time the tab comes back into view (D2), with the clocks read then: a
+ * background tab's timers fire late, and a sleeping computer's monotonic clock stops, so the renewal
+ * timer can't be counted on alone. The cleanup removes exactly this listener.
+ */
+export function watchVisibility({ doc, now, dispatch }: VisibilityInput): Cleanup {
+  const onVisibilityChange = (): void => {
+    if (doc.visibilityState === "visible") dispatch({ type: "tick", at: now() });
+  };
+  doc.addEventListener("visibilitychange", onVisibilityChange);
+  return () => doc.removeEventListener("visibilitychange", onVisibilityChange);
+}
+
+/**
+ * In a loading phase, sets one 10 s timer that dispatches slow, which adds P2's slow line. Every
+ * phase change clears the line in the reducer, so the container runs this for each new phase, and
+ * the cleanup clears the last phase's timer.
+ */
+export function scheduleSlowLine<Id>({ phase, setTimer, clearTimer, dispatch }: SlowLineInput<Id>): Cleanup {
+  if (!LOADING_PHASES.has(phase)) return NOTHING;
+  const timer = setTimer(() => dispatch({ type: "slow" }), SLOW_LINE_MS);
+  return () => clearTimer(timer);
+}
+
+/**
+ * While the lesson is read again after a refused session (D12): once per refusal, it asks the store
+ * to reload the catalog and tells the page, and in every run it sets the 15 s timer that ends the
+ * re-read in P4 a when nothing new comes. The store reloads on every event (fact 17), so the ref is
+ * set first: a second run for the same refusal, as Strict Mode makes in dev, never asks again, nor
+ * does any run after a throw from onRefused. A remount empties the ref, so requestLessonReread's
+ * own guard also holds back a reload within 30 s of the last; the page is told and the timer set
+ * either way. The cleanup clears the timer.
+ */
+export function startReread<Id>({ rereadOf, handled, win, now, onRefused, setTimer, clearTimer, dispatch }: RereadInput<Id>): Cleanup {
+  if (rereadOf === null) return NOTHING;
+  if (handled.current !== rereadOf) {
+    handled.current = rereadOf;
+    requestLessonReread(win, now().mono);
+    onRefused?.();
+  }
+  const timer = setTimer(() => dispatch({ type: "rereadTimeout" }), REREAD_TIMEOUT_MS);
+  return () => clearTimer(timer);
+}
+
+/**
+ * Dispatches mediaChanged. The container runs it for each new media object the lesson brings: a
+ * catalog reload brings one when the lesson still has its uploaded video, which ends a re-read in
+ * P4 a (D12). Outside a re-read the reducer ignores it, so the run at mount changes nothing.
+ */
+export function noteMediaChange({ dispatch }: MediaChangeInput): Cleanup {
+  dispatch({ type: "mediaChanged" });
+  return NOTHING;
+}
+
+/**
+ * Takes the page out of full screen for a new version (D7). The count goes up once for each, so
+ * nothing happens at 0, the count at mount. Leaving full screen can drop focus to the page, which
+ * leaves keyboard and screen-reader users nowhere, so once leaveFullscreen has called an exit, even
+ * one the browser refuses, focus from the page goes to the video, or to the frame when there is no
+ * video (D16). Only then (task 4.2.13a): a new version watched in the page drops no focus, so focus
+ * on the page there is the learner's own, as a click on the lesson text puts it there, and moving it
+ * would pull a screen reader away from the lesson to the video. Focus anywhere else was put there by
+ * the learner, and stays. Focus is read straight after the call, before the exit has finished, so a
+ * drop the exit itself makes goes unseen here; task 4.2.17 checks for one in a browser.
+ */
+export function exitFullscreenFor({ count, doc, link, frame }: FullscreenExitInput): Cleanup {
+  if (count > 0) {
+    const calledExit = leaveFullscreen(doc, link.media);
+    if (calledExit && (doc.activeElement === null || doc.activeElement === doc.body)) focusQuietly(link.media ?? frame);
+  }
+  return NOTHING;
+}
