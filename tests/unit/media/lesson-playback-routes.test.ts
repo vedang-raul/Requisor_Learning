@@ -14,6 +14,7 @@ import { getServerSession } from "next-auth/next";
 import { GET as getPoster, runtime as posterRuntime } from "@/app/api/media/lessons/[lessonId]/poster/route";
 import { GET as startSession, runtime as sessionRuntime } from "@/app/api/media/lessons/[lessonId]/playback/route";
 import { verifyPlaybackToken } from "@/lib/server/media/playback-token";
+import { readPlaybackSession } from "@/lib/player/playback-session";
 import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watchRow } from "./fixtures/authorization";
 import { ASSET_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
 import {
@@ -183,6 +184,9 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
       src: `/api/media/play/${token}/master.m3u8`, poster: `/api/media/lessons/${LESSON}/poster/`, captions: [],
       expiresAt: new Date(NOW + 600_000).toISOString(), version: expect.stringMatching(/^[0-9a-f]{16}$/),
     });
+    // The player's own reader takes this answer: a field renamed here and above together would pass
+    // this file while every session failed in the player.
+    expect(readPlaybackSession(session)).not.toBeNull();
   });
 
   it("shows no asset or render id outside the token", async () => {
