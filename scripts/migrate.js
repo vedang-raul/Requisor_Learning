@@ -801,9 +801,6 @@ p.query(`
      AND NOT EXISTS (SELECT 1 FROM site_settings WHERE key = 'universities_v1');
   INSERT INTO site_settings (key, value) VALUES ('universities_v1', 'true') ON CONFLICT (key) DO NOTHING;
 
-  -- Students join the university they pick straight away; only tutor requests wait for an admin.
-  UPDATE users SET university_status = 'active' WHERE university_status = 'pending';
-
   -- Activity analytics for super admins (src/lib/server/activity.ts).
   -- Every successful sign-in: how (password, Google…), from which browser and
   -- device, and the IP / location the host reports.

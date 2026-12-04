@@ -77,6 +77,9 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Join requests**: every database migration, which runs on each deploy, approved every
+  waiting request to join a university or company without an admin. Requests now wait for an
+  admin's approval again. People approved this way stay members. No database change.
 - **Comments and reviews**: anyone signed in could read the comments of any lesson and the
   reviews of any course, other universities' and drafts included, and post into them, given a
   lesson id or a course link. Each now answers only for lessons and courses the person may
