@@ -75,6 +75,11 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Admins' course list**: for a course an admin neither manages nor owns (for a university
+  admin, the platform's courses), the list now holds what learners get: no draft or scheduled
+  lessons, no tutors' AI guardrails and no briefs behind an NDA, and such a copy can never be
+  saved back over the course. Courses they manage or own still come whole, so editing them is
+  unchanged. No database change.
 - **Higher contrast on YouTube lessons**: when a YouTube video can't be embedded, the grey line
   explaining why now stays readable with Higher contrast on, instead of turning dark grey on the
   black cover. No database change.
