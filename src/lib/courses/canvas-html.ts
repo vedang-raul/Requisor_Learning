@@ -51,10 +51,22 @@ const meaningful = (cell: Element | undefined) => {
   return Boolean(t) && !PLACEHOLDERS.has(t);
 };
 
+/**
+ * Splits text into sentences at each run of whitespace after ".", "!" or "?", the mark staying with
+ * the sentence before it. A capture group and a rejoin stand in for a lookbehind, which Safari
+ * before 16.4 can't parse: one in a regex literal stops the whole chunk from loading, and the
+ * Canvas import runs this file in the browser, on the tutor and admin pages (plan task 4.2.8b).
+ */
+export function splitSentences(text: string): readonly string[] {
+  // split puts each captured mark right after the text it ends: [text, mark, text, mark, ..., text].
+  const parts = text.split(/([.!?])\s+/);
+  return parts.filter((_, i) => i % 2 === 0).map((sentence, i) => sentence + (parts[2 * i + 1] ?? ""));
+}
+
 function takeawayLines(cell: Element | undefined): string[] {
   if (!cell) return [];
   let items = Array.from(cell.querySelectorAll("li")).map((li) => clean(li.textContent ?? ""));
-  if (!items.length) items = clean(cell.textContent ?? "").split(/(?<=[.!?])\s+/).filter((s) => s.length > 20);
+  if (!items.length) items = splitSentences(clean(cell.textContent ?? "")).filter((s) => s.length > 20);
   return items.filter(Boolean).map((i) => i.slice(0, 500)).slice(0, 8);
 }
 

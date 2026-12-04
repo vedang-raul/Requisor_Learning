@@ -77,6 +77,9 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Older Safari**: the app was built only for Safari 16.4 and later, so on older Safari (Macs,
+  iPhones and iPads not updated since March 2023) its pages showed but didn't respond. It is now
+  built for Safari 15 and later. No database change.
 - **Join requests**: every database migration, which runs on each deploy, approved every
   waiting request to join a university or company without an admin. Requests now wait for an
   admin's approval again. People approved this way stay members. No database change.

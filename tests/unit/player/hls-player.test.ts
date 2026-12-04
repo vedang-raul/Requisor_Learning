@@ -35,13 +35,13 @@ const videoClasses = (markup: string): readonly string[] =>
 describe("HlsPlayer", () => {
   it("renders a video with the browser's own controls, played inline, named by the lesson's title", () => {
     expect(render()).toBe(
-      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>',
+      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible"></video>',
     );
   });
 
   it("renders the video with the poster and the lesson's title", () => {
     expect(render(POSTER)).toBe(
-      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>`,
+      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible"></video>`,
     );
   });
 
@@ -59,12 +59,19 @@ describe("HlsPlayer", () => {
     expect(videoClasses(render(POSTER))).toContain("[&:fullscreen]:visible");
   });
 
+  // Safari before 16.4 knows only the prefixed :-webkit-full-screen (plan task 4.2.8b). Each selector
+  // is a class of its own, so each becomes a rule of its own: a browser drops a whole rule whose
+  // selector list holds a pseudo-class it doesn't know.
+  it("the lesson video stays visible in Safari's prefixed full screen too", () => {
+    expect(videoClasses(render(POSTER))).toEqual(expect.arrayContaining(["[&:fullscreen]:visible", "[&:-webkit-full-screen]:visible"]));
+  });
+
   // The container passes a null request in every error and while it reads the lesson again, and
   // that is when the class above matters: the video must stay, since unmounting it would take the
   // learner out of full screen (D5).
   it("keeps the same video, poster and full-screen class when the request is null", () => {
     expect(render(POSTER, null)).toBe(
-      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>`,
+      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible"></video>`,
     );
   });
 

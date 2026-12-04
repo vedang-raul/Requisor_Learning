@@ -34,6 +34,12 @@ export function HlsPlayer({ playback, link, poster, title }: HlsPlayerProps) {
 
   // [&:fullscreen]:visible: during an error the box around the video is invisible (D5), and in full
   // screen the video would inherit that and go blank with its controls; this keeps it on show.
+  // Safari before 16.4 knows only :-webkit-full-screen, hence the second class: a rule of its own,
+  // since a browser drops a whole rule whose selectors include one it doesn't know. autoprefixer
+  // can't stand in for it: its prefixed copy of the first rule renames the class to this one. Nor
+  // does it rely on the correct copy that Turbopack's Lightning CSS adds for package.json's
+  // browserslist. autoprefixer drops a prefixed rule that sits right before its unprefixed form when
+  // no listed browser needs the prefix; Safari 15 in that browserslist keeps it even then.
   return (
     <video
       ref={videoRef}
@@ -41,7 +47,7 @@ export function HlsPlayer({ playback, link, poster, title }: HlsPlayerProps) {
       playsInline
       poster={poster}
       aria-label={title}
-      className="aspect-video w-full bg-black [&:fullscreen]:visible"
+      className="aspect-video w-full bg-black [&:fullscreen]:visible [&:-webkit-full-screen]:visible"
     />
   );
 }

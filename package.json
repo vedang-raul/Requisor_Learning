@@ -23,6 +23,13 @@
   "engines": {
     "node": ">=20.12"
   },
+  "browserslist": [
+    "chrome >= 111",
+    "edge >= 111",
+    "firefox >= 111",
+    "safari >= 15",
+    "ios_saf >= 15"
+  ],
   "dependencies": {
     "@aws-sdk/client-mediaconvert": "3.1163.0",
     "@aws-sdk/client-s3": "3.1163.0",

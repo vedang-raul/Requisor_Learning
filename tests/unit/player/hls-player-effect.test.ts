@@ -92,7 +92,7 @@ describe("HlsPlayer, with its effect run by hand", () => {
   it("leaves the markup as it is and asks for one effect, run again only for a new playback request", () => {
     const { markup, effects } = render();
     expect(markup).toBe(
-      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>',
+      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible"></video>',
     );
     expect(effects).toHaveLength(1);
     const first = onlyEffect().deps;
