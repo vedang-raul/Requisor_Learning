@@ -75,6 +75,10 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Comments and reviews**: anyone signed in could read the comments of any lesson and the
+  reviews of any course, other universities' and drafts included, and post into them, given a
+  lesson id or a course link. Each now answers only for lessons and courses the person may
+  open, and answers as if the others didn't exist. No database change.
 - **Assistant lesson edits**: giving the assistant a YouTube link for a lesson deleted the
   lesson's text (the reading below a video, or all of a text lesson's text), and the
   confirmation didn't say so. The text now stays, as the reading below the video. The

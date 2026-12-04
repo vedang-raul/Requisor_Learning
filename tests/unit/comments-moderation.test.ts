@@ -42,6 +42,11 @@ jest.mock("next-auth", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn() } }));
 jest.mock("@/lib/courses/data", () => ({ seedCourses: [] }));
+// The route answers only for a lesson the person may open (plan task SW1). Here every id finds a
+// live lesson of a platform course, which anyone signed in may open.
+jest.mock("@/lib/courses/course-catalog", () => ({
+  findLessonLocation: jest.fn(async (lessonId: string) => ({ lessonId, visibleToLearners: true, universityId: null, ownerUserId: null })),
+}));
 
 // ── Imports (after mocks) ─────────────────────────────────────────────────────
 

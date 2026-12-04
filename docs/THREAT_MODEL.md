@@ -25,7 +25,7 @@ Requisor Learning is an internal employee LMS for Citrus Innovations, built with
 ## Scan Anchors
 
 - **Production entry points**: `src/app/api/chat/route.ts`, `src/app/api/quiz/route.ts`, `src/app/api/assignment/route.ts`, `src/app/api/course-assessment/route.ts`, `src/app/api/team-insights/route.ts`, `src/app/api/admin/notify-video/route.ts`, `src/app/api/admin/analytics/route.ts`, `src/app/api/auth/[...nextauth]/route.ts`, `src/app/api/signup/route.ts`, `src/app/api/verify/route.ts`, `src/app/api/forgot/route.ts`, `src/app/api/reset/route.ts`, `src/app/api/comments/route.ts`, `src/app/api/reviews/route.ts`, `src/app/api/completions/route.ts`, `src/app/api/profile/route.ts`, `src/app/api/xp/route.ts`, `src/app/api/me/route.ts`, `src/app/api/notes/route.ts`, `src/app/api/bookmarks/route.ts`, `src/app/api/leaderboard/route.ts`.
-- **Highest-risk areas**: authenticated xAI generation and moderation in `/api/quiz`, `/api/assignment`, `/api/comments`, and `/api/course-assessment` lacks durable distributed rate limiting; `/api/assignment` accepts uncapped prompt fields; comment and course-assessment routes need lesson/course allowlist validation. The chat limiter is process-local and resets on restart.
+- **Highest-risk areas**: authenticated xAI generation and moderation in `/api/quiz`, `/api/assignment`, `/api/comments`, and `/api/course-assessment` lacks durable distributed rate limiting; `/api/assignment` accepts uncapped prompt fields; the course-assessment route needs course allowlist validation (comments and reviews now check that the person may open the lesson or course). The chat limiter is process-local and resets on restart.
 - **Public vs authenticated vs privileged surfaces**: auth/account routes (`/api/auth/*`, signup, verify, forgot, reset) are public; user APIs and AI generation routes require a session; `/api/tutor/**` and course/resource authoring require tutor or admin; `/api/team-insights`, `/api/admin/notify-video`, and `/api/admin/analytics` plus admin bug-report operations require admin; `/app/admin/**` is middleware-protected. Public signup and Google initiation currently trust requester-selected tutor account type, breaking the intended tutor boundary.
 - **Dev-only**: the `dev-admin` NextAuth provider exists only when `NODE_ENV !== production`; production assumptions exclude it.
 
@@ -42,6 +42,7 @@ No client-supplied prices or business-critical financial fields are present. Lea
 ### Information Disclosure
 
 - ~~`GET /api/comments` and `GET /api/reviews` return `user_email`~~ — **Remediated**: `user_email` removed from both GET (and POST) response projections; ownership in the UI uses `user_id`.
+- ~~`/api/comments` and `/api/reviews` answer for any lesson id or course slug~~ — **Remediated**: comments answer only for lessons the person may open (live lessons of courses they can see; every lesson of a course they manage, or own as a tutor or an admin: the screens and these two routes treat an employee who still owns a course as a learner) and reviews only for courses they may see; other universities' and unpublished lessons and courses answer exactly as missing ones, and a review is accepted only on a published course the person can see.
 - Email addresses may appear in application error logs (for example, notification failures). The `/api/admin/notify-video` response includes failure email addresses for the authenticated admin only.
 - `GET /api/leaderboard` exposes employee display names and XP scores to all authenticated users — by design for a leaderboard feature.
 - AI responses are returned only to the requesting authenticated user; client-supplied chat context is not persisted or used for privileged actions.
@@ -51,7 +52,7 @@ No client-supplied prices or business-critical financial fields are present. Lea
 - **Remediated**: AI routes enforce sessions. `/api/chat` has a 20-request-per-minute per-user limiter and upstream timeout. `/api/quiz` now applies an 8 KiB streaming body ceiling before parsing and also caps prompt fields.
 - **Remediated**: notes enforce known lesson IDs, a content cap, per-request and per-user limits, and a 5 MiB body ceiling. Bookmark writes enforce size/item limits, allowlists, deduplication, and set-based database operations. Password resets use a 10-minute atomic cooldown.
 - **Open gap**: `/api/quiz`, `/api/assignment`, `/api/comments`, and `/api/course-assessment` are auth-gated but have no durable distributed rate limit, allowing a logged-in user to drive repeated xAI API consumption. Assignment also accepts uncapped title, description, takeaways, and original-assignment fields, amplifying per-request token cost.
-- **Open gap**: comment moderation can fail open during an xAI outage, comment lesson IDs are not checked against the known lesson list, and course-assessment PATCH accepts arbitrary course slugs.
+- **Open gap**: comment moderation can fail open during an xAI outage, and course-assessment PATCH accepts arbitrary course slugs.
 - **Residual risk**: the chat limiter is in-memory and per process, so it does not coordinate across multiple instances or survive restarts.
 
 ### Elevation of Privilege

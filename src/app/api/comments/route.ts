@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { manageReach } from "@/lib/server/course-scope";
+import { canManageCourse, canSeeCourse, manageReach, type ScopeUser } from "@/lib/server/course-scope";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
 import { seedCourses } from "@/lib/courses/data";
+import { findLessonLocation, type LessonLocation } from "@/lib/courses/course-catalog";
 import { createRateLimiter, rateLimitResponse } from "@/lib/server/rate-limit";
 import { withAiConcurrency, SemaphoreFullError } from "@/lib/ai/ai-semaphore";
 import { readJsonBody, RequestBodyTooLargeError } from "@/lib/server/request-body";
@@ -112,12 +113,40 @@ async function moderateComment(
   }
 }
 
+/**
+ * Whether the person may open the lesson, by the lesson screens' rule (plan task SW1): live lessons
+ * of courses they can see, and every lesson of a course they own or manage. Both handlers answer
+ * for a lesson they may not open exactly as for one that doesn't exist.
+ */
+function canOpenLesson(user: ScopeUser & { readonly id: string }, location: LessonLocation | null): location is LessonLocation {
+  if (!location) return false;
+  return (location.visibleToLearners && canSeeCourse(user, location.universityId))
+    || ownsCourse(user, location.ownerUserId)
+    || canManageCourse(user, location.universityId);
+}
+
+/**
+ * Owning counts only for a tutor or an admin, as on every screen: People > Remove makes a tutor an
+ * employee but leaves them their courses' owner, and an employee gets what a learner gets. The
+ * session's id is a string: one that isn't a positive whole number owns nothing, not even a course
+ * with no owner.
+ */
+function ownsCourse(user: { readonly id: string; readonly role?: string | null }, ownerUserId: number | null): boolean {
+  if (user.role !== "tutor" && user.role !== "admin") return false;
+  const userId = Number(user.id);
+  return Number.isSafeInteger(userId) && userId > 0 && userId === ownerUserId;
+}
+
+const lessonNotFound = () => NextResponse.json({ error: "Lesson not found." }, { status: 404 });
+
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const lessonId = req.nextUrl.searchParams.get("lessonId");
   if (!lessonId) return NextResponse.json({ error: "Missing lessonId" }, { status: 400 });
+  const location = await findLessonLocation(lessonId);
+  if (!canOpenLesson(session.user, location)) return lessonNotFound();
 
   // Pagination: ?page=1&pageSize=20
   const page = Math.max(1, parseInt(req.nextUrl.searchParams.get("page") ?? "1", 10));
@@ -139,7 +168,7 @@ export async function GET(req: NextRequest) {
      WHERE lesson_id = $1
      ORDER BY created_at DESC
      LIMIT $2 OFFSET $3`,
-    [lessonId, pageSize, offset]
+    [location.lessonId, pageSize, offset]
   );
 
   const total = rows.length > 0 ? parseInt(rows[0].total, 10) : 0;
@@ -190,6 +219,10 @@ export async function POST(req: NextRequest) {
 
   const userName = session.user.name ?? session.user.email.split("@")[0];
 
+  // Only a lesson the person may open, checked before the AI call and the insert.
+  const location = await findLessonLocation(lessonId);
+  if (!canOpenLesson(session.user, location)) return lessonNotFound();
+
   // AI moderation — reject off-topic comments before they reach the DB
   const moderation = await moderateComment(lessonId, trimmedBody);
   if (!moderation.relevant) {
@@ -211,7 +244,7 @@ export async function POST(req: NextRequest) {
     `INSERT INTO lesson_comments (user_id, user_name, user_email, lesson_id, body)
      VALUES ($1, $2, $3, $4, $5)
      RETURNING id, user_name, body, created_at`,
-    [session.user.id, userName, session.user.email, lessonId, trimmedBody]
+    [session.user.id, userName, session.user.email, location.lessonId, trimmedBody]
   );
 
   return NextResponse.json({ comment: rows[0] }, { status: 201 });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
-import { manageReach } from "@/lib/server/course-scope";
+import { canManageCourse, canSeeCourse, manageReach, reachParams, seeReach, seeSql, type ScopeUser } from "@/lib/server/course-scope";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
 import { ensureCourseCatalog } from "@/lib/courses/course-catalog";
@@ -23,6 +23,37 @@ interface ReviewRow {
   created_at: string;
 }
 
+/** What the GET reads of a course to decide whether the person may see it. */
+interface CourseAccessRow {
+  readonly university_id: number | null;
+  readonly owner_user_id: number | null;
+  readonly published: boolean;
+}
+
+/**
+ * Whether the person may see the course, by the course screens' rule (plan task SW1): a published
+ * course they can see, or one they own or manage. The GET answers for a course they may not see
+ * exactly as for one that doesn't exist.
+ */
+function canOpenCourse(user: ScopeUser & { readonly id: string }, course: CourseAccessRow | undefined): boolean {
+  if (!course) return false;
+  return (course.published && canSeeCourse(user, course.university_id))
+    || ownsCourse(user, course.owner_user_id)
+    || canManageCourse(user, course.university_id);
+}
+
+/**
+ * Owning counts only for a tutor or an admin, as on every screen: People > Remove makes a tutor an
+ * employee but leaves them their courses' owner, and an employee gets what a learner gets. The
+ * session's id is a string: one that isn't a positive whole number owns nothing, not even a course
+ * with no owner.
+ */
+function ownsCourse(user: { readonly id: string; readonly role?: string | null }, ownerUserId: number | null): boolean {
+  if (user.role !== "tutor" && user.role !== "admin") return false;
+  const userId = Number(user.id);
+  return Number.isSafeInteger(userId) && userId > 0 && userId === ownerUserId;
+}
+
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -32,6 +63,14 @@ export async function GET(req: NextRequest) {
 
   const courseSlug = req.nextUrl.searchParams.get("courseSlug");
   if (!courseSlug) return NextResponse.json({ error: "Missing courseSlug" }, { status: 400 });
+
+  const { rows: courses } = await db.query<CourseAccessRow>(
+    "SELECT university_id, owner_user_id, published FROM courses WHERE slug = $1",
+    [courseSlug]
+  );
+  if (!canOpenCourse(session.user, courses[0])) {
+    return NextResponse.json({ error: "Course not found." }, { status: 404 });
+  }
 
   // Expose whether the current user has already reviewed this course
   const { rows } = await db.query<ReviewRow & { is_own: boolean }>(
@@ -108,9 +147,13 @@ export async function POST(req: NextRequest) {
   await ensureCourseCatalog();
   // Lock an extant course while inserting. This prevents a legacy schema
   // (before its FK upgrade) from accepting a review during a course delete.
+  // Only a published course the person can see takes a review, so a hidden
+  // course gets the same 404 as a missing one.
   const { rows } = await db.query<ReviewRow>(
     `WITH course AS (
-       SELECT slug FROM courses WHERE slug = $4 FOR KEY SHARE
+       SELECT c.slug FROM courses c
+        WHERE c.slug = $4 AND c.published AND ${seeSql("c", 7, 8)}
+        FOR KEY SHARE
      )
      INSERT INTO course_reviews (user_id, user_name, user_email, course_slug, rating, comment)
      SELECT $1, $2, $3, slug, $5, $6 FROM course
@@ -120,7 +163,7 @@ export async function POST(req: NextRequest) {
            user_name   = EXCLUDED.user_name,
            created_at  = NOW()
      RETURNING id, user_name, course_slug, rating, comment, created_at`,
-    [session.user.id, userName, session.user.email, courseSlug, clamped, trimmedComment]
+    [session.user.id, userName, session.user.email, courseSlug, clamped, trimmedComment, ...reachParams(seeReach(session.user))]
   );
 
   if (!rows[0]) return NextResponse.json({ error: "Course not found." }, { status: 404 });
