@@ -2,7 +2,8 @@
 // playlists. The player sends no session here, so the token is the grant, and each fetch checks
 // that the lesson's live video is still the asset and render the token names. master.m3u8 points
 // at the rendition playlists under the same token; each rendition playlist gets presigned segment
-// URLs and the token's key URL. Nothing here logs the token, a URL or a playlist's text.
+// URLs and the token's key URL. Each rendition is signed once per token and kept until the token
+// expires (signed-playlists.ts). Nothing here logs the token, a URL or a playlist's text.
 import { renderPrefix } from "@/lib/media/keys";
 import { presignExpiry, presignGet } from "@/lib/media/playback";
 import { listSegmentKeys, rewriteMasterPlaylist, rewriteMediaPlaylist } from "@/lib/media/playlists";
@@ -13,13 +14,19 @@ import { MASTER_PLAYLIST, isPlaylistName, keyPath, playlistPath, servesGrant } f
 import { verifyPlaybackToken, type PlaybackClaims } from "@/lib/server/media/playback-token";
 import { NO_STORE, devGuardRefusal, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal } from "@/lib/server/media/route-gates";
 import { signInChunks, type SignedLookup } from "@/lib/server/media/sign-in-chunks";
+import { signedPlaylists } from "@/lib/server/media/signed-playlists";
 import { createRateLimiter } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
 
 const ROUTE = "playlist";
-// A session fetches the master once and each rendition it switches to once (VOD playlists).
-const limiter = createRateLimiter(120, 60_000, "media:playlist");
+// Every lesson view fetches one master, which signs nothing. The session route allows 30 sessions
+// a minute, and 120 covers those with hls.js's master retries.
+const masterLimiter = createRateLimiter(120, 60_000, "media:playlist");
+// hls.js loads each rendition it plays once per token (VOD playlists): at most 3 for lecture-v1.
+// One tab's worst minute, with a refused link and a Try again, is about 13 fetches, and two tabs
+// playing need about 12. Each new token's rendition costs a whole signing, so no more than 20.
+const renditionLimiter = createRateLimiter(20, 60_000, "media:rendition");
 // One answer for every refused token, so none says which check failed.
 const REFUSED = "This video link is no longer valid.";
 const NOT_FOUND = "No such playlist.";
@@ -52,7 +59,7 @@ async function sendPlaylist(request: Request, params: Params): Promise<Response>
   if (settings instanceof Response) return settings;
   const claims = verifyPlaybackToken(settings.playbackTokenSecret, token);
   if (claims === null) return refusal(403, REFUSED);
-  const limited = await rateLimitRefusal(limiter, claims.userId);
+  const limited = await rateLimitRefusal(playlist === MASTER_PLAYLIST ? masterLimiter : renditionLimiter, claims.userId);
   if (limited !== null) return limited;
   const live = await getLiveMedia(claims.lessonId);
   if (!servesGrant(live, claims)) return refusal(403, REFUSED);
@@ -68,15 +75,29 @@ function sendMaster({ cfg, live, token }: Grant): Response {
   return playlistResponse(rewriteMasterPlaylist(live.masterPlaylist, prefix, (uri) => playlistPath(token, uri)));
 }
 
-async function sendRendition({ cfg, live, claims, token }: Grant, name: string): Promise<Response> {
+async function sendRendition(grant: Grant, name: string): Promise<Response> {
+  const { cfg, live, claims, token } = grant;
   if (!Object.hasOwn(live.mediaPlaylists, name)) return refusal(404, NOT_FOUND);
   // Also checked before any work, so a token that has run out costs no signing.
   if (urlLifetime(claims.exp, cfg.playbackUrlTtlSeconds) === null) return refusal(403, REFUSED);
+  const sign = (): Promise<string | null> => signRendition(grant, name);
+  // A token issued under a longer TTL, before a redeploy lowered it, gets links that last only this
+  // TTL and end before the token does, so a copy kept until the token's expiry would outlive its own
+  // links. Such a token is signed on each fetch.
+  const text = claims.exp - Date.now() <= cfg.playbackUrlTtlSeconds * 1000
+    ? await signedPlaylists.get(token, name, claims.exp, sign)
+    : await sign();
+  return text === null ? refusal(403, REFUSED) : playlistResponse(text);
+}
+
+// The rendition with presigned segment URLs and the token's key URL, or null when the token runs
+// out partway through signing.
+async function signRendition({ cfg, live, claims, token }: Grant, name: string): Promise<string | null> {
   const media = live.mediaPlaylists[name];
   const prefix = renderPrefix(cfg, live.assetId, live.renderId);
   const signed = await signSegments(cfg, claims.exp, listSegmentKeys(media, prefix));
-  if (signed === null) return refusal(403, REFUSED);
-  return playlistResponse(await rewriteMediaPlaylist(media, prefix, async (key) => signed(key), keyPath(token)));
+  if (signed === null) return null;
+  return rewriteMediaPlaylist(media, prefix, async (key) => signed(key), keyPath(token));
 }
 
 // Signed in chunks that yield between them, so a long lecture's playlist never holds the loop. That

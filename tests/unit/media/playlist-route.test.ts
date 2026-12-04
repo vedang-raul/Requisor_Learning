@@ -15,13 +15,14 @@ import * as playback from "@/lib/media/playback";
 import type { MediaConfig } from "@/lib/media/types";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { SIGN_CHUNK_SIZE } from "@/lib/server/media/sign-in-chunks";
+import { signedPlaylists } from "@/lib/server/media/signed-playlists";
 import { colleague } from "./fixtures/authorization";
 import { HLS_PREFIX, PLACEHOLDER, RENDITIONS, mediaPlaylist, readPlaylist, segment } from "./fixtures/hls-playlists";
 import {
   EDIT_RENDER_ID, LESSON, MEDIA_PLAYLISTS, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, getRequest, liveRow, tokenFor,
   useRouteEnvironment,
 } from "./fixtures/playback";
-import { callWith, poolAnswers, poolQuery, ran, resetPool } from "./fixtures/repository";
+import { callWith, poolAnswers, poolQuery, ran, resetPool, type FakeClient } from "./fixtures/repository";
 import { TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, type CapturingHandler } from "./fixtures/s3";
 import { TEST_PLAYBACK_TOKEN_SECRET, restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
@@ -51,6 +52,8 @@ beforeEach(() => {
   (getServerSession as jest.Mock).mockReset();
   capture = capturingHandler();
   mockClientOptions.current = { credentials: TEST_CREDENTIALS, requestHandler: capture.handler };
+  // Tests at one clock share a token, so a playlist kept by one would answer the next.
+  signedPlaylists.clear();
 });
 
 afterEach(() => {
@@ -131,6 +134,17 @@ function slowSigner(beforeMs: number, afterChunkMs = 0): jest.SpyInstance {
   });
 }
 
+const liveReads = (pool: FakeClient): number => pool.calls.filter((call) => call.sql.includes(SQL.live)).length;
+
+// Checks the condition after each turn of the event loop, by which time every promise that could
+// settle has, so each fetch has gone as far as it can.
+async function untilTrue(condition: () => boolean): Promise<void> {
+  for (let turn = 0; !condition(); turn += 1) {
+    if (turn === 50) throw new Error("the condition never held");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 describe("GET /api/media/play/<token>/<playlist>: the checks before the work", () => {
   it("runs on Node", () => {
     expect(runtime).toBe("nodejs");
@@ -201,6 +215,19 @@ describe("GET /api/media/play/<token>/<playlist>: the checks before the work", (
     expect(callWith(pool, SQL.limit).params).toEqual(["media:playlist", accountKey(colleague.userId), 120, 60_000]);
     expect(ran(pool, SQL.live)).toBe(false);
   });
+
+  // master_480p.m3u8 is no playlist of the render: the limit comes before the live read that would say so.
+  it.each(["master_720p.m3u8", "master_480p.m3u8"])(
+    "answers the app's 429 once the token's user is over the rendition limit (%s): 20 a minute in its own scope, before reading the live video",
+    async (name) => {
+      const pool = answerPool({ limited: true });
+      const response = await fetchPlaylist(tokenFor({ userId: colleague.userId }).token, name);
+      expect(response.status).toBe(429);
+      expect(response.headers.get("Retry-After")).toBe("42");
+      expect(callWith(pool, SQL.limit).params).toEqual(["media:rendition", accountKey(colleague.userId), 20, 60_000]);
+      expect(ran(pool, SQL.live)).toBe(false);
+    },
+  );
 
   it.each([
     ["is no longer live: detached, deleted or no longer ready", null],
@@ -332,6 +359,139 @@ describe("GET /api/media/play/<token>/<rendition>.m3u8", () => {
     await fetchPlaylist(tokenFor().token, "master_1080p.m3u8");
     expect(output.lines()).toEqual([]);
   });
+
+  // Each rendition is signed once per token and kept until the token expires (plan task S1), so
+  // repeats, retries and fetches at once cost no more signing. Every check still runs first.
+  it("signs a rendition once per token: the same token's next fetch gets the kept playlist", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const get = jest.spyOn(signedPlaylists, "get");
+    const { token, claims } = tokenFor();
+    const first = await fetchPlaylist(token, "master_720p.m3u8");
+    // A second later, so an expiry worked out afresh from the clock would differ from the token's.
+    at(NOW + 1_000);
+    const answers = [first, await fetchPlaylist(token, "master_720p.m3u8")];
+    for (const response of answers) {
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe(MPEGURL);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    }
+    expect(presign).toHaveBeenCalledTimes(12);
+    expect(get.mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [token, "master_720p.m3u8", claims.exp],
+      [token, "master_720p.m3u8", claims.exp],
+    ]);
+    const [firstText, secondText] = await Promise.all(answers.map((response) => response.text()));
+    expect(secondText).toBe(firstText);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("shares one signing between two fetches of the same rendition at once", async () => {
+    const pool = answerPool();
+    const { token } = tokenFor();
+    const sign: Presign = playback.presignGet;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const presign = jest.spyOn(playback, "presignGet").mockImplementation(async (...args: Parameters<Presign>) => {
+      calls += 1;
+      if (calls === 1) await gate;
+      return sign(...args);
+    });
+    const fetches = [fetchPlaylist(token, "master_720p.m3u8"), fetchPlaylist(token, "master_720p.m3u8")];
+    await untilTrue(() => liveReads(pool) === 2);
+    release();
+    const answers = await Promise.all(fetches);
+    expect(presign).toHaveBeenCalledTimes(12);
+    expect(answers.map((response) => response.status)).toEqual([200, 200]);
+    const [first, second] = await Promise.all(answers.map((response) => response.text()));
+    expect(second).toBe(first);
+  });
+
+  it("signs again for another token, and each answer names its own token's key", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const mine = tokenFor().token;
+    const other = tokenFor({}, NOW - 1_000).token;
+    const mineText = await (await fetchPlaylist(mine, "master_720p.m3u8")).text();
+    const otherText = await (await fetchPlaylist(other, "master_720p.m3u8")).text();
+    expect(presign).toHaveBeenCalledTimes(24);
+    expect(mineText).toContain(`#EXT-X-KEY:METHOD=AES-128,URI="/api/media/play/${mine}/key/"`);
+    expect(otherText).toContain(`#EXT-X-KEY:METHOD=AES-128,URI="/api/media/play/${other}/key/"`);
+  });
+
+  it("signs each rendition of one token on its own", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const { token } = tokenFor();
+    const segmentsOf = async (name: "master_720p.m3u8" | "master_360p.m3u8"): Promise<readonly string[]> => {
+      const text = await (await fetchPlaylist(token, name)).text();
+      return uriLines(text).map((line) => `${new URL(line).origin}${new URL(line).pathname}`);
+    };
+    const storedSegments = (name: "master_720p.m3u8" | "master_360p.m3u8"): readonly string[] =>
+      uriLines(readPlaylist(name)).map((stored) => `${DELIVERY}/${HLS_PREFIX}${stored}`);
+    const high = await segmentsOf("master_720p.m3u8");
+    const low = await segmentsOf("master_360p.m3u8");
+    expect(presign).toHaveBeenCalledTimes(24);
+    expect(high).toEqual(storedSegments("master_720p.m3u8"));
+    expect(low).toEqual(storedSegments("master_360p.m3u8"));
+  });
+
+  it("answers 403 from a kept playlist once the token's video is replaced", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const { token } = tokenFor();
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(200);
+    answerPool({ live: liveRow({ asset_id: REPLACEMENT_ASSET_ID }) });
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(403);
+    expect(presign).toHaveBeenCalledTimes(12);
+  });
+
+  it("answers 403 from a kept playlist once the token has under 2 s left", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const { token } = tokenFor({}, NOW - 590_000);
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(200);
+    at(NOW + 8_500);
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(403);
+    expect(presign).toHaveBeenCalledTimes(12);
+  });
+
+  it("answers the 429 for a kept playlist, before reading the live video", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const { token } = tokenFor();
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(200);
+    const pool = answerPool({ limited: true });
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(429);
+    expect(ran(pool, SQL.live)).toBe(false);
+    expect(presign).toHaveBeenCalledTimes(12);
+  });
+
+  it("keeps no playlist after a failed signing", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet").mockRejectedValueOnce(new Error("socket hang up"));
+    const { token } = tokenFor();
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(500);
+    expect(logged()).toEqual([{ event: "media_route_failed", route: "playlist", error: "Error" }]);
+    expect((await fetchPlaylist(token, "master_720p.m3u8")).status).toBe(200);
+    expect(presign).toHaveBeenCalledTimes(13);
+  });
+
+  // After a redeploy that lowers the TTL, a token the old process issued has more time left than
+  // this TTL, so its links end before it does: a copy kept until the token's expiry would outlive them.
+  it("keeps nothing for a token with more time left than the TTL, whose links last only the TTL", async () => {
+    answerPool();
+    const presign = jest.spyOn(playback, "presignGet");
+    const get = jest.spyOn(signedPlaylists, "get");
+    const { token } = tokenFor({}, NOW, 900);
+    const statuses = [(await fetchPlaylist(token, "master_360p.m3u8")).status, (await fetchPlaylist(token, "master_360p.m3u8")).status];
+    expect(statuses).toEqual([200, 200]);
+    expect(presign).toHaveBeenCalledTimes(24);
+    expect(get).not.toHaveBeenCalled();
+  });
 });
 
 // Signing a long playlist takes time (about 250 ms at the cap, more under load), and the signer
@@ -391,5 +551,22 @@ describe("GET /api/media/play/<token>/<rendition>.m3u8 while signing takes time"
     jest.spyOn(playback, "presignGet").mockRejectedValue(new TypeError("key must be under arn:aws:s3:::test-delivery"));
     expect((await fetchPlaylist(tokenFor().token, RENDITION)).status).toBe(500);
     expect(logged()).toEqual([{ event: "media_route_failed", route: "playlist", error: "TypeError" }]);
+  });
+
+  // Here because the signer stamps X-Amz-Date from new Date(), which at() leaves alone.
+  it("answers the kept playlist unchanged later in the token's life, every link still ending by the token's expiry", async () => {
+    answerPool();
+    // 59.05 s left at the first fetch: under the TTL, so the token bounds each link and the text is kept.
+    const { token, claims } = tokenFor({}, START + 59_050 - 600_000);
+    const presign = jest.spyOn(playback, "presignGet");
+    const first = await (await fetchPlaylist(token, RENDITION)).text();
+    jest.setSystemTime(START + 30_000);
+    const response = await fetchPlaylist(token, RENDITION);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(first);
+    expect(presign).toHaveBeenCalledTimes(12);
+    const ends = uriLines(first).map(urlEnd);
+    expect(ends).toHaveLength(12);
+    expect(ends.filter((end) => end <= claims.exp - 3_000 || end > claims.exp)).toEqual([]);
   });
 });

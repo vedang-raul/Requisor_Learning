@@ -27,8 +27,11 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   playlists and decryption key from three more routes. The playlists sit behind a short-lived
   signed link for that person, lesson and video, and their segment links never outlast it; the key
   goes only to the same signed-in person. Once a video is replaced or removed, its old links stop
-  working. Each route has its own limit per minute, sessions, playlists and keys are never cached,
-  every session goes into the media audit log, and log lines never hold a link, a token or a key.
+  working. Each route has its own limit per minute, and the playlist route a lower one for each
+  quality's playlist than for the master playlist. Browsers and proxies never store sessions,
+  playlists or keys; the server signs each quality's playlist once per signed link and reuses it
+  until that link expires. Every session goes into the media audit log, and log lines never hold
+  a link, a token or a key.
   With the pipeline off the routes answer 503, and outside production they work only on a server
   started with `npm run dev:local`. While the pipeline is on, the app's content security policy
   also allows the two media buckets, for uploads and playback; otherwise it is unchanged. No
