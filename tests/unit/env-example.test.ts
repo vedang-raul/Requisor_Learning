@@ -19,7 +19,8 @@ import { TEST_OLD_WRAP_SECRET, TEST_SETTINGS_ENV, TEST_WRAP_SECRET } from "./med
 // (read("MEDIA_ENV"), env["MEDIA_ENV"]), as any object's property (process.env.MEDIA_ENV) or in
 // a destructuring (const { MEDIA_ENV } = process.env). A name built from pieces, in a template or
 // a concatenation, is not seen, so new code must write each setting's name whole, as config.ts's
-// read() calls do. The tests check that every setting the code reads is listed once; that no
+// read() calls do. hls.js's own names of the same shape (MEDIA_ERROR, MEDIA_ENDED and others, taken
+// from its type file) are not settings, and no setting may share one. The tests check that every setting the code reads is listed once; that no
 // line lists, and no comment names, a setting the code doesn't read; that every setting line is
 // the commented "# NAME=value"; that what `npm run dev:local` sets is warned against and never
 // listed; that the block's required settings, defaults, bounds and rules match the code; and that
@@ -35,7 +36,7 @@ const CODE_FOLDERS: readonly string[] = ["src", "scripts"];
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
 // The media pipeline's own settings, and the AWS ones its settings loader reads (config.ts). Any
 // whole string of this shape in src/ or scripts/ counts as a read, so an event name or an error
-// code must not take it.
+// code must not take it, except hls.js's own (HLS_NAMES).
 const SETTING = /^(?:MEDIA|MEDIACONVERT|AWS)_[A-Z0-9_]+$/;
 const SETTING_IN_TEXT = /\b(?:MEDIA|MEDIACONVERT|AWS)_[A-Z0-9_]+\b/g;
 const MAY_NAME_A_SETTING = /(?:MEDIA|MEDIACONVERT|AWS)_/;
@@ -109,9 +110,14 @@ function settingsInFile(file: string): readonly string[] {
 /** The settings an environment sets, whatever else it sets. */
 const settingsSetBy = (env: Env): readonly string[] => Object.keys(env).filter((name) => SETTING.test(name));
 
+// The names of that shape hls.js itself declares, for its events and error types.
+const HLS_NAMES: readonly string[] = [
+  ...new Set(readFileSync(join(ROOT, "node_modules", "hls.js", "dist", "hls.d.ts"), "utf8").match(SETTING_IN_TEXT) ?? []),
+].sort();
+
 const READ_BY_CODE: readonly string[] = [
   ...new Set(CODE_FOLDERS.flatMap((folder) => codeFiles(join(ROOT, folder))).flatMap(settingsInFile)),
-].sort();
+].filter((name) => !HLS_NAMES.includes(name)).sort();
 // Set by `npm run dev:local` for its server alone; the media routes' dev guard trusts it.
 const SET_BY_DEV_LOCAL: readonly string[] = settingsSetBy(devLocalCommand({}).env);
 const LISTED: readonly string[] = READ_BY_CODE.filter((name) => !SET_BY_DEV_LOCAL.includes(name));
@@ -228,6 +234,17 @@ describe("the checks themselves", () => {
     ["a non-null assertion", "env!.MEDIA_A;"],
   ])("sees a setting named whole in %s", (_label, code) => {
     expect(scan(code)).toContain("MEDIA_A");
+  });
+
+  // hls.js names its own events and error types this way (Events.MEDIA_ENDED, ErrorTypes.MEDIA_ERROR),
+  // and the player has to read them from hls.js's statics, so its own type file says which they are.
+  it("does not count hls.js's own names, which the player reads from hls.js's statics", () => {
+    expect(HLS_NAMES).toEqual(expect.arrayContaining(["MEDIA_ENDED", "MEDIA_ERROR"]));
+    expect(READ_BY_CODE.filter((name) => HLS_NAMES.includes(name))).toEqual([]);
+  });
+
+  it("lists no setting that shares a name with hls.js, which the scan would miss", () => {
+    expect(namesOf(SETTING_LINES).filter((name) => HLS_NAMES.includes(name))).toEqual([]);
   });
 
   it.each([

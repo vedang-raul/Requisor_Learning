@@ -1,0 +1,102 @@
+// The uploaded video's loading and error overlay (plan task 4.2.10, decisions D5 and D11): the
+// mock's P2 "Loading video" line, with its slow line, and its P4 a to d, each with one button.
+// One outer element and one role="status" element stay on the page in every state, so screen
+// readers announce each change through the same live region; the button sits outside it, so it is
+// not read as part of the message. With nothing to say, the outer element is sr-only and covers
+// nothing. No "use client": only the client container renders it, and it takes function props.
+import type { ReactElement, ReactNode } from "react";
+import { CloudOff, Hourglass, Loader2, LogIn, RotateCcw, WifiOff, type LucideIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { PlayerError } from "@/lib/player/playback-errors";
+import { PLAYER_WORDS } from "@/lib/player/player-words";
+
+/** What the overlay shows: nothing, P2 (dimmed over a poster, with the slow line after 10 s), or P4 a to d. */
+export type OverlayView =
+  | { readonly kind: "none" }
+  | { readonly kind: "loading"; readonly dim: boolean; readonly slow: boolean }
+  | { readonly kind: "error"; readonly error: PlayerError };
+
+type VideoOverlayProps = {
+  readonly view: OverlayView;
+  /** Try again, under P4 a to c. */
+  readonly onTryAgain: () => void;
+  /** Sign in, under P4 d. */
+  readonly onSignIn: () => void;
+};
+
+// The look is the mock's (player.html 303-306).
+const COVER = "absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 py-3 text-center text-white";
+// Loading lets clicks through to the browser's controls under it; an error takes them for its button.
+const LOADING_LOOK = `pointer-events-none ${COVER}`;
+const ERROR_LOOK = `${COVER} bg-zinc-950`;
+// Over a poster the words sit in a darker pill, so they read over a bright frame.
+const PILL = "rounded-[10px] bg-zinc-950/80 px-3 py-1.5";
+const SECOND_LINE = "mt-0.5 text-xs text-zinc-400";
+const ERROR_ICONS: Readonly<Record<PlayerError, LucideIcon>> = { a: WifiOff, b: CloudOff, c: Hourglass, d: LogIn };
+
+function lookOf(view: OverlayView): string {
+  if (view.kind === "none") return "sr-only";
+  if (view.kind === "error") return ERROR_LOOK;
+  return view.dim ? `${LOADING_LOOK} bg-zinc-950/60` : LOADING_LOOK;
+}
+
+function iconOf(view: OverlayView): ReactElement | null {
+  if (view.kind === "loading") return <Loader2 className="h-7 w-7 animate-spin text-primary" aria-hidden="true" />;
+  if (view.kind === "none") return null;
+  const Icon = ERROR_ICONS[view.error];
+  return <Icon className="h-7 w-7 text-primary" aria-hidden="true" />;
+}
+
+function wordsOf(view: OverlayView): ReactNode {
+  if (view.kind === "none") return null;
+  if (view.kind === "loading") {
+    return (
+      <>
+        <p className="text-sm">{PLAYER_WORDS.loading}</p>
+        {view.slow && <p className={SECOND_LINE}>{PLAYER_WORDS.stillLoading}</p>}
+      </>
+    );
+  }
+  const { title, detail } = PLAYER_WORDS.errors[view.error];
+  return (
+    <>
+      <p className="text-sm font-medium">{title}</p>
+      <p className={SECOND_LINE}>{detail}</p>
+    </>
+  );
+}
+
+// Signed out (d) is the one error a new session can't mend; signing in again can. The handlers are
+// called with nothing, so no click event reaches them. Button has no variant for a dark
+// background, so its classes give it the mock's white look over its primary one.
+function buttonOf(view: OverlayView, { onTryAgain, onSignIn }: VideoOverlayProps): ReactElement | null {
+  if (view.kind !== "error") return null;
+  const signIn = view.error === "d";
+  const Icon = signIn ? LogIn : RotateCcw;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      className="bg-white text-zinc-900 hover:bg-zinc-100"
+      onClick={() => (signIn ? onSignIn() : onTryAgain())}
+    >
+      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+      {signIn ? PLAYER_WORDS.signIn : PLAYER_WORDS.tryAgain}
+    </Button>
+  );
+}
+
+export function VideoOverlay(props: VideoOverlayProps) {
+  const { view } = props;
+  // Three places in every state, an absent icon or button holding its own, so React keeps the
+  // status element as it is and only its words change.
+  return (
+    <div className={lookOf(view)}>
+      {iconOf(view)}
+      <div role="status" className={view.kind === "loading" && view.dim ? PILL : undefined}>
+        {wordsOf(view)}
+      </div>
+      {buttonOf(view, props)}
+    </div>
+  );
+}

@@ -226,6 +226,10 @@ describe("the media core in src/lib/media/", () => {
   // tests run the effect and the loader by hand (hls-player-effect.test.ts and
   // lazy-hls-player-loader.test.ts).
   const PLAYER_COMPONENTS_PER_FILE_FLOOR = "./src/components/lesson/*hls-player.tsx";
+  // The uploaded video's folder (plan task 4.2.10, decision D14): its components and its hook, file
+  // by file. Jest's glob expands the braces, so the one key reaches .ts and .tsx files alike.
+  const UPLOADED_VIDEO_FOLDER = join(ROOT, "src", "components", "lesson", "uploaded-video");
+  const UPLOADED_VIDEO_PER_FILE_FLOOR = "./src/components/lesson/uploaded-video/*.{ts,tsx}";
   const FLOOR = { branches: 80, functions: 80, lines: 80, statements: 80 };
 
   it("keeps an 80% coverage floor on each core file, each app-side media file, each player helper and each player component in full coverage runs (npm run test:coverage)", () => {
@@ -240,9 +244,20 @@ describe("the media core in src/lib/media/", () => {
       [SERVER_PER_FILE_FLOOR]: FLOOR,
       [PLAYER_PER_FILE_FLOOR]: FLOOR,
       [PLAYER_COMPONENTS_PER_FILE_FLOOR]: FLOOR,
+      [UPLOADED_VIDEO_PER_FILE_FLOOR]: FLOOR,
     });
     // Everything else is the everyday settings, so the two can't drift apart.
     expect(rest).toEqual(manifest.jest);
+  });
+
+  it("pins the uploaded-video floor", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- the config is CommonJS by design
+    const { coverageThreshold } = require(join(ROOT, "jest.coverage.config.js")) as JestSettings;
+    expect(coverageThreshold?.[UPLOADED_VIDEO_PER_FILE_FLOOR]).toEqual(FLOOR);
+    // The key's * stops at the folder, so each code file must sit in it directly, as .ts or .tsx.
+    const files = listCodeFiles(UPLOADED_VIDEO_FOLDER);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((file) => dirname(file) !== UPLOADED_VIDEO_FOLDER || !/\.tsx?$/.test(file)).map(shown)).toEqual([]);
   });
 
   it("holds only .ts code files, so the per-file floor's glob reaches every one", () => {
