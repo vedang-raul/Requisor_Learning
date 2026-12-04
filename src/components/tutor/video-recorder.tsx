@@ -112,18 +112,20 @@ function speechRecognizer(): (new () => SpeechRecognizer) | null {
  * The script as lyrics: words light up as the tutor says them, the next few
  * stay readable, and the rest is blurred out. With "Voice" on it listens and
  * follows the tutor's own pace (browser speech recognition); otherwise, or
- * where that isn't available, it moves at the chosen speed. Clicking a word
- * jumps to it.
+ * where that isn't available, it moves at the chosen speed. Voice follow
+ * starts on only when the page allows it. Clicking a word jumps to it.
  *
  * Shown either over the recorder's preview (compact) or in the pop-out window,
  * where it also carries the recording status and controls. Timed movement runs
  * on its own window's animation frames, because the app's tab is usually in
  * the background while a tutor presents from the pop-out.
  */
-function Teleprompter({
-  win, script, phase, seconds, onStart, onTogglePause, onStop, compact = false,
+export function Teleprompter({
+  win, script, phase, seconds, voiceFollowByDefault, onStart, onTogglePause, onStop, compact = false,
 }: {
   win: Window; script: string; phase: Phase; seconds: number; compact?: boolean;
+  /** Whether voice follow starts on. The page decides; the tutor can still switch it with Voice. */
+  voiceFollowByDefault: boolean;
   onStart: () => void; onTogglePause: () => void; onStop: () => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -135,7 +137,7 @@ function Teleprompter({
   const [mirrored, setMirrored] = useState(false);
   const [copied, setCopied] = useState(false);
   const [canListen] = useState(() => speechRecognizer() !== null);
-  const [voice, setVoice] = useState(canListen);
+  const [voice, setVoice] = useState(canListen && voiceFollowByDefault);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
 
   const { blocks, words } = useMemo(() => parseScript(script), [script]);
@@ -360,11 +362,13 @@ function Teleprompter({
 }
 
 export function VideoRecorder({
-  lessonTitle, sessionId,
+  lessonTitle, sessionId, voiceFollowByDefault,
 }: {
   lessonTitle: string;
   /** Ties this recorder tab to the wizard tab that opened it, so the recording can be handed back. */
   sessionId: string;
+  /** Whether the teleprompter starts with voice follow on, as the page decided on the server. */
+  voiceFollowByDefault: boolean;
 }) {
   const [mode, setMode] = useState<Mode>("camera");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -735,7 +739,7 @@ export function VideoRecorder({
             {hasScript && !prompter && (
               <div className="absolute left-1/2 top-0 h-[32%] min-h-[220px] w-1/2 min-w-[min(100%,560px)] -translate-x-1/2 overflow-hidden rounded-b-xl shadow-2xl ring-1 ring-white/15">
                 <Teleprompter
-                  compact win={window} script={script} phase={phase} seconds={seconds}
+                  compact win={window} script={script} phase={phase} seconds={seconds} voiceFollowByDefault={voiceFollowByDefault}
                   onStart={start} onTogglePause={togglePause} onStop={() => recorderRef.current?.stop()}
                 />
               </div>
@@ -773,7 +777,7 @@ export function VideoRecorder({
 
       {prompter && live && createPortal(
         <Teleprompter
-          win={prompter} script={script} phase={phase} seconds={seconds}
+          win={prompter} script={script} phase={phase} seconds={seconds} voiceFollowByDefault={voiceFollowByDefault}
           onStart={start} onTogglePause={togglePause} onStop={() => recorderRef.current?.stop()}
         />,
         prompter.document.body

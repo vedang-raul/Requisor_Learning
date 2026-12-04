@@ -231,6 +231,11 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Recorder teleprompter, voice follow** (only while `MEDIA_PIPELINE` is on): under the residency
+  setting's default, `us-only` (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow
+  off, because the browser's speech recognition may send what the tutor says to the browser maker's
+  servers. The tutor can still turn it on with Voice. `MEDIA_RESIDENCY=off` starts it on, as
+  before; with lecture video off nothing changes. No database change.
 - **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
   video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
   change.

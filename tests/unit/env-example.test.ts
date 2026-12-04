@@ -9,6 +9,7 @@ import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 import { expectedBucketOwner } from "@/lib/server/media/clients";
 import { mediaCspHosts } from "@/lib/server/media/csp-hosts";
 import { mediaRequestAllowed } from "@/lib/server/media/dev-guard";
+import { mediaResidency } from "@/lib/server/media/residency";
 import { getMediaSettings, resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { TEST_MEDIA_ENV } from "./media/fixtures/config";
 import { TEST_OLD_WRAP_SECRET, TEST_SETTINGS_ENV, TEST_WRAP_SECRET } from "./media/fixtures/settings";
@@ -380,6 +381,20 @@ describe(".env.example: what the block says, held to the code", () => {
     const example = (name: string): string => linesFor(name)[0]?.value ?? "";
     expect(defaulted.filter((name) => !isDeepStrictEqual(configWith(name, example(name)), configWith(name, undefined)))).toEqual([]);
     expect(defaulted.filter((name) => !statesDefault(example(name)).test(commentFor(name)))).toEqual([]);
+  });
+
+  it("gives MEDIA_RESIDENCY's values as residency.ts reads them, with its default in the example line", () => {
+    const example = linesFor("MEDIA_RESIDENCY")[0]?.value;
+    const withPipeline = (pipeline: string, value: string | undefined): MediaEnv => ({ MEDIA_PIPELINE: pipeline, MEDIA_RESIDENCY: value });
+    expect(example).toBeDefined();
+    // The default itself, in the code's word for unset: an empty value, or another that only reads
+    // the same, would hide it. Compared, not shown, so a failure never prints what the line holds.
+    expect(example === mediaResidency(withPipeline("on", undefined))).toBe(true);
+    expect(mediaResidency(withPipeline("on", example))).toBe(mediaResidency(withPipeline("on", undefined)));
+    expect(mediaResidency(withPipeline("on", undefined))).toBe("us-only");
+    expect([mediaResidency(withPipeline("on", "off")), mediaResidency(withPipeline("on", "global"))]).toEqual(["off", "us-only"]);
+    expect(mediaResidency(withPipeline("off", example))).toBeNull();
+    expect(unsaid(commentFor("MEDIA_RESIDENCY"), ["us-only (the default) or off", "Any other value counts as us-only"])).toEqual([]);
   });
 
   it("gives each number's bounds as the code checks them", () => {
