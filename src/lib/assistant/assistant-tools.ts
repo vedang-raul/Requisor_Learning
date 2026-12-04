@@ -18,7 +18,7 @@ import { getCourses, validateCourse, findLessonLocation } from "@/lib/courses/co
 import { findLessonForAi, lessonHasEnoughContent } from "@/lib/ai/personalized-learning";
 import { assignmentSummary } from "@/lib/ai/assignment-format";
 import { videoEditConfigured, videoEditDemoEnabled } from "@/lib/video/video-edit";
-import { extractYouTubeId, isLessonLive, isLessonScheduled, PLACEHOLDER_VIDEO } from "@/lib/utils";
+import { extractYouTubeId, isLessonLive, isLessonScheduled, isPlaceholder, PLACEHOLDER_VIDEO } from "@/lib/utils";
 import type { AssistantAction } from "@/lib/assistant/assistant-actions";
 import type { Course, Lesson } from "@/lib/types";
 import { getLessonTranscript } from "@/lib/courses/lesson-transcript";
@@ -61,6 +61,15 @@ const SCHEDULE_HINT = "Go-live time as ISO 8601 WITH a UTC offset, e.g. 2026-03-
 // ── argument helpers ─────────────────────────────────────────────────────────
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
 const multiline = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
+/**
+ * A card line for a text an edit replaces with a shorter one. The tools show the model only the start of a
+ * long text and the chat cuts their answers, so a model asked to add a sentence may send what it saw plus the
+ * sentence: the line lets the tutor see, and hear, that confirming loses the rest.
+ */
+const shortened = (what: string, before: string | undefined, after: string): string[] => {
+  const was = (before ?? "").trim().length;
+  return after.length < was ? [`Shortens ${what} from ${was.toLocaleString("en-US")} to ${after.length.toLocaleString("en-US")} characters`] : [];
+};
 const int = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : NaN);
 const json = (value: unknown) => JSON.stringify(value);
 const fail = (message: string): ToolOutcome => ({ content: json({ error: message }) });
@@ -162,7 +171,7 @@ const TOOLS: ToolDef[] = [
           // A branded assignment under an NDA: learners read its brief only in the lesson, once they've signed.
           ...(ctx.role === "employee" && lesson.assignmentBrand?.nda
             ? { assignment: null, assignment_note: `The brief is confidential (sponsored by ${lesson.assignmentBrand.name}): the learner reads it in the lesson after signing the confidentiality agreement there. Never guess its contents.` }
-            : lesson.assignment ? { assignment: lesson.assignment.slice(0, 2000) } : { assignment: null }),
+            : lesson.assignment ? { assignment: lesson.assignment.slice(0, 2000), ...(lesson.assignment.length > 2000 ? { assignment_truncated: true } : {}) } : { assignment: null }),
           ...(lesson.requiresSubmission ? { graded_submission: true, total_points: lesson.assignmentMarks ?? null, due_date: lesson.assignmentDueDate ?? null } : {}),
           resources: lesson.resources.map((r) => r.label).slice(0, 10),
           note: "This is ALL you know about this lesson. " + (!isVideo ? "" : transcript
@@ -699,9 +708,9 @@ const TOOLS: ToolDef[] = [
       properties: {
         course_slug: { type: "string" }, lesson_id: { type: "string" },
         title: { type: "string" }, description: { type: "string" }, duration_min: { type: "integer" }, section: { type: "string" },
-        youtube_url: { type: "string", description: "Makes it a video lesson with this video" },
-        text_body: { type: "string", description: "Makes it a text lesson with this content" },
-        assignment: { type: "string" },
+        youtube_url: { type: "string", description: "Makes it a video lesson with this video; its text stays as the reading below the video" },
+        text_body: { type: "string", description: "Makes it a text lesson with this content, which replaces all of its text; a video lesson loses its video" },
+        assignment: { type: "string", description: "The whole assignment text, which replaces the current one" },
         requires_submission: { type: "boolean" }, total_marks: { type: "integer" }, due_date: { type: "string", description: "YYYY-MM-DD" },
         key_takeaways: { type: "array", items: { type: "string" }, description: "Replaces the whole list" },
       },
@@ -725,23 +734,40 @@ const TOOLS: ToolDef[] = [
       }
       const url = str(args.youtube_url, 2048), body = multiline(args.text_body, 20000);
       if (url && body) return fail("Give either youtube_url or text_body, not both.");
+      // The card is all the user sees before confirming, so it names what the edit takes away, each removal
+      // on a line of its own that starts with "Removes " (or "Shortens ", for a text cut shorter) so that it
+      // is read out too (cardPrompt). A pending upload is the exception: a course read never shows one.
+      const wasVideo = (current.format ?? "video") === "video";
       if (url) {
         const videoId = extractYouTubeId(url);
         if (!videoId) return fail("That isn't a valid YouTube URL or video ID.");
-        next.format = "video"; next.youtubeId = videoId; delete next.body; delete next.bodyFileUrl;
+        // The text stays, as the reading below the video, which validateCourse allows and the learn page
+        // shows under the player. Only a reading may have an attached file.
+        next.format = "video"; next.youtubeId = videoId; delete next.bodyFileUrl;
         // The link replaces any uploaded video, live or still pending. A pending upload never shows in a
         // course read, so ask every time; the save ignores the order when there is nothing to remove.
         next.removeVideo = true;
-        summary.push("Video replaced with the YouTube link");
+        summary.push(wasVideo ? "Video replaced with the YouTube link" : "Becomes a video lesson with the YouTube link");
+        if (current.media !== undefined) summary.push("Removes the uploaded video");
+        if (!wasVideo && next.body) summary.push("Its text stays, as the reading below the video");
+        if (current.bodyFileUrl) summary.push("Removes the attached reading file");
       } else if (body) {
         next.format = "reading"; next.youtubeId = ""; next.body = body; delete next.bodyFileUrl;
-        summary.push("Lesson text replaced");
+        summary.push(current.format === "reading" ? "Lesson text replaced" : "Becomes a text lesson");
+        if (current.format === "reading") summary.push(...shortened("the lesson text", current.body, body));
+        // A live uploaded video shows only as media, with the placeholder for its YouTube id.
+        if (!isPlaceholder(current.youtubeId) || current.media !== undefined) summary.push("Removes the lesson's video");
+        // The new text takes the place of the text the lesson had; a reading's first line says so already.
+        if (current.format !== "reading" && current.body) summary.push(wasVideo ? "Removes the reading below the video" : "Removes the tutorial's text");
+        if (current.bodyFileUrl) summary.push("Removes the attached reading file");
       }
       const assignment = multiline(args.assignment, 5000);
-      if (assignment && assignment !== current.assignment) { next.assignment = assignment; summary.push("Assignment updated"); }
+      if (assignment && assignment !== current.assignment) {
+        next.assignment = assignment; summary.push("Assignment updated", ...shortened("the assignment", current.assignment, assignment));
+      }
       if (args.requires_submission === false && current.requiresSubmission) {
         delete next.requiresSubmission; delete next.assignmentMarks; delete next.assignmentDueDate;
-        summary.push("No longer needs a graded submission");
+        summary.push("Removes the graded submission requirement, with any points and due date");
       } else if (args.requires_submission === true || args.total_marks !== undefined || args.due_date !== undefined) {
         const marks = args.total_marks !== undefined ? int(args.total_marks) : current.assignmentMarks ?? NaN;
         const due = args.due_date !== undefined ? str(args.due_date, 10) : current.assignmentDueDate ?? "";

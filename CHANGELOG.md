@@ -75,6 +75,13 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Assistant lesson edits**: giving the assistant a YouTube link for a lesson deleted the
+  lesson's text (the reading below a video, or all of a text lesson's text), and the
+  confirmation didn't say so. The text now stays, as the reading below the video. The
+  confirmation now also says when an edit removes the lesson's video, the reading below a
+  video, an attached reading file or a graded submission requirement, or makes the lesson's
+  text or assignment shorter, and reads those lines out when the card is spoken. No database
+  change.
 - **Admin lesson edits**: saving a lesson from the admin Courses & Lessons tab took it out of
   its module, deleted the reading below a video for good, and published a draft or launched a
   scheduled lesson at once. The form now keeps everything it doesn't edit, and a text lesson
