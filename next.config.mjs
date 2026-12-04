@@ -13,6 +13,12 @@ const nextConfig = {
 
   turbopack: {},
 
+  // Next stops a build, and the dev server, to show an upgrade notice when it thinks an AI agent runs
+  // it. It counts Replit as one (REPL_ID), and there a retry never gets past the notice, so a publish
+  // could fail every time. Check Next's advisories by hand with npm audit instead: nothing runs it
+  // automatically (tests/unit/next-config-agent-upgrade.test.ts).
+  experimental: { agentUpgrade: false },
+
   async headers() {
     // ── HTTP security headers ────────────────────────────────────────────────
     // Applied to every response the server sends.  These are defence-in-depth
