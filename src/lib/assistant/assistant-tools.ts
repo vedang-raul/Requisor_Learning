@@ -3,8 +3,8 @@
  *
  * Two kinds:
  *  - read tools run here, scoped to the signed-in user exactly like the
- *    matching screens (tutors: own courses; admins: all; learners: only
- *    published content and their own work);
+ *    matching screens (tutors: own courses; admins: the courses they manage;
+ *    learners: only published content and their own work);
  *  - propose_* tools validate a change and return an AssistantAction. They
  *    never write: the chat panel shows the action as a confirmation card and
  *    only the user's click runs it, through the regular authorized API.
@@ -352,7 +352,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_submissions",
-    description: "List learner submissions in the tutor's courses (admins: all). Filter by type ('tutor' = the tutor's own assignment, 'ai' = AI practice) and status.",
+    description: "List learner submissions in the tutor's courses (admins: the courses they manage). Filter by type ('tutor' = the tutor's own assignment, 'ai' = AI practice) and status.",
     parameters: {
       type: "object",
       properties: {
@@ -372,11 +372,11 @@ const TOOLS: ToolDef[] = [
          JOIN courses c ON c.slug = s.course_slug
          LEFT JOIN course_lessons l ON l.id = s.lesson_id
          LEFT JOIN assignment_grades g ON g.submission_id = s.id
-         WHERE ($1::boolean OR c.owner_user_id = $2)
-           AND ($3::text IS NULL OR s.source = $3)
-           AND ($4 = 'all' OR ($4 = 'needs_checking' AND g.submission_id IS NULL) OR ($4 = 'checked' AND g.submission_id IS NOT NULL))
+         WHERE (c.owner_user_id = $1 OR ${manageSql("c", 2, 3)})
+           AND ($4::text IS NULL OR s.source = $4)
+           AND ($5 = 'all' OR ($5 = 'needs_checking' AND g.submission_id IS NULL) OR ($5 = 'checked' AND g.submission_id IS NOT NULL))
          ORDER BY s.submitted_at DESC LIMIT 30`,
-        [ctx.role === "admin", ctx.userId, type, ["needs_checking", "checked"].includes(status) ? status : "all"]
+        [ctx.userId, ...manage(ctx), type, ["needs_checking", "checked"].includes(status) ? status : "all"]
       );
       return { content: json({ submissions: rows }) };
     },
@@ -402,8 +402,8 @@ const TOOLS: ToolDef[] = [
          LEFT JOIN course_lessons l ON l.id = s.lesson_id
          LEFT JOIN assignment_grades g ON g.submission_id = s.id
          LEFT JOIN generated_assignments ga ON ga.user_id = s.user_id AND ga.lesson_id = s.lesson_id
-         WHERE s.id = $1 AND ($2::boolean OR c.owner_user_id = $3)`,
-        [id, ctx.role === "admin", ctx.userId]
+         WHERE s.id = $1 AND (c.owner_user_id = $2 OR ${manageSql("c", 3, 4)})`,
+        [id, ctx.userId, ...manage(ctx)]
       );
       const r = rows[0];
       if (!r) return fail("Submission not found.");
@@ -438,8 +438,8 @@ const TOOLS: ToolDef[] = [
                 (SELECT COUNT(*)::int FROM assignment_rubric_criteria rc WHERE rc.lesson_id = s.lesson_id) AS rubric
          FROM assignment_submissions s JOIN users u ON u.id = s.user_id JOIN courses c ON c.slug = s.course_slug
          LEFT JOIN course_lessons l ON l.id = s.lesson_id
-         WHERE s.id = $1 AND ($2::boolean OR c.owner_user_id = $3)`,
-        [id, ctx.role === "admin", ctx.userId]
+         WHERE s.id = $1 AND (c.owner_user_id = $2 OR ${manageSql("c", 3, 4)})`,
+        [id, ctx.userId, ...manage(ctx)]
       );
       const r = rows[0];
       if (!r) return fail("Submission not found.");

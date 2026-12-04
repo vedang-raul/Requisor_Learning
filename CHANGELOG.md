@@ -75,6 +75,11 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **The assistant and submissions**: asked about submissions (for example "What needs
+  grading?"), the assistant showed a university admin learners' names, marks and assignment
+  briefs from other universities' courses too. It now lists, opens and proposes grades only for
+  submissions in courses the person owns or manages, as the grading pages do. No database
+  change.
 - **Admins' course list**: for a course an admin neither manages nor owns (for a university
   admin, the platform's courses), the list now holds what learners get: no draft or scheduled
   lessons, no tutors' AI guardrails and no briefs behind an NDA, and such a copy can never be

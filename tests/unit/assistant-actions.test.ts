@@ -78,7 +78,7 @@ describe("assistant tools", () => {
     const { action, data } = await outcome("propose_grade", { submission_id: 4, points: 85, status: "Late" });
     expect(data.status).toBe("proposed");
     expect(action).toMatchObject({ kind: "grade_submission", submissionId: 4, points: 85, status: "Late", studentName: "Demo Student" });
-    expect(mockedDb.mock.calls[0][1]).toEqual([4, false, 7]);
+    expect(mockedDb.mock.calls[0][1]).toEqual([4, 7, false, null]);
   });
 
   it("sends rubric-graded submissions to the grader instead of proposing a flat mark", async () => {
