@@ -11,8 +11,9 @@ import {
 } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { Course, Lesson } from "@/lib/types";
-import { cn, extractYouTubeId, formatMinutes, youTubeThumb, isPlaceholder, PLACEHOLDER_VIDEO } from "@/lib/utils";
+import { cn, extractYouTubeId, formatMinutes, youTubeThumb, isPlaceholder } from "@/lib/utils";
 import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/canvas-import";
+import { lessonFromAdminForm } from "@/lib/courses/admin-lesson-edit";
 import { Card, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
@@ -854,28 +855,12 @@ function LessonForm({ courseSlug, lesson, nextIndex, onSave, onClose }: { course
           <Button
             disabled={!title.trim() || urlInvalid || !contentOk}
             onClick={() =>
-              onSave({
-                id: lesson?.id ?? `${courseSlug}-${String(nextIndex).padStart(2, "0")}-${Date.now().toString(36)}`,
-                title: title.trim(),
-                description: description.trim() || "New lesson.",
-                youtubeId: mode === "video" ? videoId ?? lesson?.youtubeId ?? PLACEHOLDER_VIDEO : "",
-                durationMin: Math.max(1, parseInt(duration) || 20),
-                resources: lesson?.resources ?? [],
-                keyTakeaways: lesson?.keyTakeaways ?? [],
-                // Everything about the assignment is kept as it is: this form doesn't edit it.
-                assignment: lesson?.assignment,
-                requiresSubmission: lesson?.requiresSubmission,
-                assignmentMarks: lesson?.assignmentMarks,
-                assignmentDueDate: lesson?.assignmentDueDate,
-                assignmentAi: lesson?.assignmentAi,
-                assignmentBrand: lesson?.assignmentBrand,
-                format: mode,
-                body: mode !== "video" && body.trim() ? body.trim() : undefined,
-                bodyFileUrl: mode === "reading" && !body.trim() ? lesson?.bodyFileUrl : undefined,
-                thumbnailUrl: lesson?.thumbnailUrl,
-                starterCode: mode === "code-tutorial" && starterCode.trim() ? starterCode.trim() : undefined,
-                language: mode === "code-tutorial" ? codeLanguage : undefined,
-              })
+              // Built on the loaded lesson: the course save replaces every lesson, so a field left out here would be lost.
+              onSave(lessonFromAdminForm(
+                lesson,
+                { title, description, mode, videoId, duration, body, starterCode, codeLanguage },
+                `${courseSlug}-${String(nextIndex).padStart(2, "0")}-${Date.now().toString(36)}`,
+              ))
             }
           >
             <Check className="h-4 w-4" />{lesson ? "Save changes" : "Add lesson"}

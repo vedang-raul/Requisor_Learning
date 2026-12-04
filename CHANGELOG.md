@@ -75,6 +75,10 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Admin lesson edits**: saving a lesson from the admin Courses & Lessons tab took it out of
+  its module, deleted the reading below a video for good, and published a draft or launched a
+  scheduled lesson at once. The form now keeps everything it doesn't edit, and a text lesson
+  switched to video keeps its text as the reading below the video. No database change.
 - **The assistant and submissions**: asked about submissions (for example "What needs
   grading?"), the assistant showed a university admin learners' names, marks and assignment
   briefs from other universities' courses too. It now lists, opens and proposes grades only for
