@@ -1,10 +1,10 @@
-// The lecture video player's loader, called by hand (plan task 4.1). On a server, next/dynamic with
-// ssr: false never calls it, as lazy-hls-player.test.ts checks in a file of its own, where nothing
-// else loads the player. Here a stand-in next/dynamic writes down what lazy-hls-player.tsx hands
-// it, and the tests call the loader as the browser's next/dynamic does when a page first shows the
-// player. The browser fetching the player's chunk, and the App Router's own next/dynamic build
-// (next/dist/api/app-dynamic), first run in a browser, in task 4.2's work against a ready video
-// and task 4.5's device checks.
+// The lecture video player's loader, called by hand (plan tasks 4.1 and 4.2.8). On a server,
+// next/dynamic with ssr: false never calls it, as lazy-hls-player.test.ts checks in a file of its
+// own, where nothing else loads the player. Here a stand-in next/dynamic writes down what
+// lazy-hls-player.tsx hands it, and the tests call the loader as the browser's next/dynamic does
+// when a page first shows the player. The browser fetching the player's chunk, and the App Router's
+// own next/dynamic build (next/dist/api/app-dynamic), first run in a browser, in task 4.2's work
+// against a ready video and task 4.5's device checks.
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import dynamic from "next/dynamic";
@@ -44,10 +44,12 @@ describe("LazyHlsPlayer, made by a stand-in next/dynamic", () => {
     await expect(loader()()).resolves.toBe(HlsPlayer);
   });
 
-  it("shows a placeholder while the player loads, announced to screen readers", () => {
+  // The container's own status line says the video is loading (D11), so the placeholder the
+  // browser shows while the player's chunk loads says nothing, and nothing is announced twice.
+  it("the loading placeholder is a black box hidden from screen readers", () => {
     const loading = handed.calls[0]?.[1]?.loading;
-    expect(renderToStaticMarkup(loading?.({ isLoading: true, pastDelay: true, error: null }))).toBe(
-      '<div role="status" class="aspect-video w-full bg-black"><span class="sr-only">Loading video…</span></div>',
-    );
+    const markup = renderToStaticMarkup(loading?.({ isLoading: true, pastDelay: true, error: null }));
+    expect(markup).toBe('<div aria-hidden="true" class="aspect-video w-full bg-black"></div>');
+    expect(markup).not.toContain('role="status"');
   });
 });

@@ -3,8 +3,14 @@
 // typed from hls.js's own declarations, so npx tsc --noEmit -p . fails if a field or a value used
 // here isn't one hls.js has. Jest only transpiles, so tsc is that check. Fields the reader never
 // looks at, such as networkDetails, stats and the loader's context, are left out.
-import type { ErrorData } from "hls.js";
-import { errorForStatus, readHlsError, type FatalHlsError } from "@/lib/player/playback-errors";
+import type { ErrorData, IErrorAction } from "hls.js";
+import {
+  errorForStatus,
+  readHlsError,
+  readNonFatalRefusal,
+  type FatalHlsError,
+  type NonFatalRefusal,
+} from "@/lib/player/playback-errors";
 import { fakeHls } from "./fixtures/fake-hls";
 
 /** The parts of hls.js's error data these tests build, under hls.js's own field names and values. */
@@ -329,5 +335,162 @@ describe("errorForStatus", () => {
   it("maps 401 to d, 429 to c, 503 to b and every other status to a", () => {
     const statuses = [401, 429, 503, 0, 200, 400, 403, 404, 500, 502, 504, null];
     expect(statuses.map(errorForStatus)).toEqual(["d", "c", "b", "a", "a", "a", "a", "a", "a", "a", "a", "a"]);
+  });
+});
+
+// Task 4.2.7a (D3, revised 2026-12-03, board D3R). Once hls.js has no rendition left, it retries a
+// refused request for 3 to 30 s before the error turns fatal, so the player acts on the non-fatal
+// error instead. hls.js's error controller writes its decision into errorAction before the other
+// listeners run (error-controller.ts:138-151), and onErrorOut, the last of hls.js's own listeners
+// (hls.ts:351-357), settles it. So the player's listener sees resolved true on every non-fatal
+// attempt. The numbers are hls.js's NetworkErrorAction and ErrorActionFlags (hls.d.ts:4998-5005,
+// 2516-2523): const enums, which isolatedModules can't read as values. Typed as IErrorAction, tsc
+// still checks each is a member. retryConfig and retryCount, which the reader never looks at, are
+// left out.
+
+/** Error data as the player's listener gets it, errorAction included, and the reason hls.js gives for waiting. */
+type Attempt = Emitted & Pick<ErrorData, "errorAction" | "reason">;
+
+/** Still switching: SendAlternateToPenaltyBox (2) to the rendition in nextAutoLevel, with no flags (error-controller.ts:459-467). */
+const SWITCHING: IErrorAction = { action: 2, flags: 0, nextAutoLevel: 1, resolved: true };
+/**
+ * No rendition left: SendAlternateToPenaltyBox (2) with MoveAllAlternatesMatchingHost (1) and no
+ * nextAutoLevel (error-controller.ts:469-474), resolved by the retry hls.js schedules
+ * (base-stream-controller.ts:2206-2212; base-playlist-controller.ts:417-455).
+ */
+const NO_RENDITION_LEFT: IErrorAction = { action: 2, flags: 1, resolved: true };
+/** A retry in place, as for a 5xx or a timeout: RetryRequest (5), no flags and no nextAutoLevel (error-controller.ts:285-297, 328-340). */
+const RETRYING: IErrorAction = { action: 5, flags: 0, resolved: true };
+
+const attempt = (data: Emitted, errorAction: IErrorAction): Attempt => ({ ...data, fatal: false, errorAction });
+const readLeft = (data: unknown): NonFatalRefusal | null => readNonFatalRefusal(data, ErrorTypes);
+
+describe("readNonFatalRefusal", () => {
+  // Only the key route answers 401; a playlist answers 403 (work/phase4/D3R/hls-retry-check.md).
+  it("reads a non-fatal 401, 403 or 429 as refused once hls.js has no rendition left", () => {
+    const errors = [keyError(401, 18), segmentError(403, 24), keyError(403, 0), playlistError(403), playlistError(429), segmentError(429, 30)];
+    expect(errors.map((data) => readLeft(attempt(data, NO_RENDITION_LEFT)))).toEqual([
+      { kind: "refused", status: 401, at: 18 },
+      { kind: "refused", status: 403, at: 24 },
+      { kind: "refused", status: 403, at: 0 },
+      { kind: "refused", status: 403, at: null },
+      { kind: "refused", status: 429, at: null },
+      { kind: "refused", status: 429, at: 30 },
+    ]);
+  });
+
+  // The switch heals a segment missing from one rendition, so the player waits for it. Rendition 0
+  // counts as one left, though 0 is falsy.
+  it("ignores a non-fatal refusal while hls.js still has a rendition to switch to", () => {
+    const toFirst: IErrorAction = { ...SWITCHING, nextAutoLevel: 0 };
+    const errors = [keyError(401, 18), segmentError(403, 24), playlistError(429), segmentError(0, 42)];
+    const attempts = [SWITCHING, toFirst].flatMap((action) => errors.map((data) => attempt(data, action)));
+    expect(attempts.map(readLeft)).toEqual(attempts.map(() => null));
+  });
+
+  // stopLoad aborts the loads in flight, and each still sends a non-fatal ERROR, with details
+  // "aborted", no status and no errorAction (fragment-loader.ts:131-145, key-loader.ts:324-338,
+  // base-stream-controller.ts:1249-1266). A timeout retried in place has no status either.
+  it("ignores a non-fatal error with no status, as after an aborted load", () => {
+    const segmentAborted: Emitted = {
+      type: "networkError", details: "aborted", fatal: false, frag: { start: 24, duration: 6 }, error: new Error("Aborted"),
+    };
+    const keyAborted: Emitted = {
+      type: "networkError", details: "aborted", fatal: false, frag: { start: 18, duration: 6 }, error: new Error("key loading aborted"),
+    };
+    const errors: readonly Attempt[] = [
+      segmentAborted,
+      keyAborted,
+      attempt(keyAborted, NO_RENDITION_LEFT),
+      attempt(segmentTimeout, RETRYING),
+      attempt(keyTimeout, NO_RENDITION_LEFT),
+    ];
+    expect(errors.map(readLeft)).toEqual(errors.map(() => null));
+  });
+
+  // D3: after the renewal time a 0 may be an expired S3 link answered without CORS headers, handled
+  // like a 403; before it, a 0 is more likely a blip that hls.js's retries ride out. Only the
+  // player's container knows the time, so the reader passes a 0 on as failed.
+  it("reads a non-fatal 0 with no rendition left as failed 0, for the caller to weigh", () => {
+    const errors = [segmentError(0, 42), keyError(0, 36), playlistError(0)];
+    expect(errors.map((data) => readLeft(attempt(data, NO_RENDITION_LEFT)))).toEqual([
+      { kind: "failed", status: 0, at: 42 },
+      { kind: "failed", status: 0, at: 36 },
+      { kind: "failed", status: 0, at: null },
+    ]);
+  });
+
+  // While the browser is offline, hls.js retries a 0 in place (error-helper.ts:86-97) and waits for
+  // the connection, with reason "offline" (base-stream-controller.ts:2206-2218 for segments and
+  // keys, base-playlist-controller.ts:436-442 for playlists). Its action then has no nextAutoLevel
+  // either, but renditions may be left, and stopLoad would cancel the wait (D3: offline, only the
+  // browser's spinner). The reason, not the flags, tells: hls.js forces flags 1 on an audio or
+  // subtitle playlist's error even while it waits (error-controller.ts:199-221).
+  it("ignores a 0 while hls.js waits for the connection", () => {
+    const errors = [segmentError(0, 42), keyError(0, 36), playlistError(0)];
+    const attempts = [RETRYING, NO_RENDITION_LEFT].flatMap((action) =>
+      errors.map((data): Attempt => ({ ...attempt(data, action), reason: "offline" })));
+    expect(attempts.map(readLeft)).toEqual(attempts.map(() => null));
+  });
+
+  // hls.js retries a 5xx in place (error-helper.ts:86-92): 6 times for a segment, 8 for a key.
+  it("leaves a non-fatal 5xx alone: hls.js keeps retrying", () => {
+    const errors = [segmentError(503, 48), keyError(500, 36), playlistError(502)];
+    const attempts = [RETRYING, NO_RENDITION_LEFT].flatMap((action) => errors.map((data) => attempt(data, action)));
+    expect(attempts.map(readLeft)).toEqual(attempts.map(() => null));
+  });
+
+  // Only 401, 403, 429 and 0 count (D3). Any other status, such as a 404 that S3 may send for a
+  // missing segment, and any type but network wait for hls.js's fatal error, as before 4.2.7a.
+  it("ignores a non-fatal error of any other status or type, even with no rendition left", () => {
+    const errors = [segmentError(404, 24), playlistError(410), segmentError(400, 60), appendError, muxError];
+    const attempts = errors.map((data) => attempt(data, NO_RENDITION_LEFT));
+    expect(attempts.map(readLeft)).toEqual(attempts.map(() => null));
+  });
+
+  // As readHlsError does, the reader takes hls.js's ErrorTypes as an argument instead of writing
+  // the strings itself, so it follows the names of the hls.js it is handed.
+  it("tells a network error by the name it is given", () => {
+    const names = { NETWORK_ERROR: "network", MEDIA_ERROR: "media" };
+    const refused = attempt(keyError(401, 18), NO_RENDITION_LEFT);
+    const errors = [{ ...refused, type: "network" }, refused];
+    expect(errors.map((data) => readNonFatalRefusal(data, names))).toEqual([{ kind: "refused", status: 401, at: 18 }, null]);
+  });
+
+  // A fatal error is readHlsError's, so no error is read twice. onErrorOut marks only an unresolved
+  // action fatal (error-controller.ts:477-490), so a fatal error's action has no resolved.
+  it("leaves a fatal error to readHlsError", () => {
+    const unresolved: IErrorAction = { action: 2, flags: 1 };
+    const errors = [keyError(401, 18), segmentError(0, 42)].map((data): Attempt => ({ ...data, errorAction: unresolved }));
+    expect(errors.map(readLeft)).toEqual([null, null]);
+    expect(errors.map(read)).toEqual([{ kind: "refused", status: 401, at: 18 }, { kind: "failed", status: 0, at: 42 }]);
+  });
+
+  // errorAction is typed by hls.js but not promised, so anything unexpected is no refusal: hls.js
+  // goes on as it would have before 4.2.7a, and its fatal error is still read.
+  it("returns null for junk input", () => {
+    const refused = attempt(segmentError(403, 24), NO_RENDITION_LEFT);
+    const junk: readonly unknown[] = [
+      null,
+      undefined,
+      403,
+      "hlsError",
+      [],
+      [refused],
+      {},
+      { ...refused, fatal: undefined },
+      { ...refused, fatal: "false" },
+      { ...refused, fatal: 0 },
+      { ...refused, type: 403 },
+      { ...refused, errorAction: undefined },
+      { ...refused, errorAction: null },
+      { ...refused, errorAction: "none left" },
+      { ...refused, errorAction: 1 },
+      { ...refused, errorAction: { nextAutoLevel: null } },
+      { ...refused, errorAction: { nextAutoLevel: "1" } },
+      { ...refused, response: null },
+      { ...refused, response: { url: SEGMENT_URL, code: "403" } },
+    ];
+    expect(junk.map(readLeft)).toEqual(junk.map(() => null));
   });
 });

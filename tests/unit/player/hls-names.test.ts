@@ -33,3 +33,35 @@ describe("the fake's hls.js names", () => {
     expect(fakeHls().Hls.ErrorTypes).toEqual(ERROR_TYPES);
   });
 });
+
+/**
+ * The members of one of the object types hls.d.ts declares, as written there. hls.js 1.7.4
+ * declares IErrorAction as a type alias, which declaredEnum's pattern can't match, so this takes
+ * an interface or a type alias.
+ */
+function declaredObject(name: string): string {
+  const members = new RegExp(`export declare (?:interface ${name}|type ${name} =) \\{([^}]*)\\}`).exec(DECLARATIONS)?.[1];
+  if (members === undefined) throw new Error(`hls.d.ts declares no object type ${name}`);
+  return members;
+}
+
+// Task 4.2.7a: the player tells "no rendition left" from "still switching" by errorAction's
+// nextAutoLevel alone (D3, revised 2026-12-03), since ErrorActionFlags is a const enum that
+// isolatedModules can't read. If hls.js renames the member or lets it be null, this fails.
+describe("hls.js's error action", () => {
+  it("IErrorAction still has nextAutoLevel?: number", () => {
+    const members = declaredObject("IErrorAction").split("\n").map((line) => line.trim());
+    expect(members).toContain("nextAutoLevel?: number;");
+  });
+});
+
+// The player lets hls.js wait for the connection when it marks an error with reason "offline"
+// (playback-errors.ts, readNonFatalRefusal). The value is set in hls.js's code, not declared in
+// hls.d.ts, so this reads the build `import Hls from "hls.js"` loads, dist/hls.mjs. If hls.js
+// renames the reason, the player would stop hls.js's wait, and this fails.
+describe("hls.js's wait for the connection", () => {
+  it("hls.js still marks a segment's and a playlist's wait for the connection with reason 'offline'", () => {
+    const build = readFileSync(resolve(__dirname, "..", "..", "..", "node_modules", "hls.js", "dist", "hls.mjs"), "utf8");
+    expect(build.match(/\b(?:data|errorEvent)\.reason = 'offline';/g)).toEqual(["data.reason = 'offline';", "errorEvent.reason = 'offline';"]);
+  });
+});

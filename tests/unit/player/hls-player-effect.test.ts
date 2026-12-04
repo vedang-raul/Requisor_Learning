@@ -1,19 +1,23 @@
-// The lecture video player's one effect, run by hand (plan task 4.1). Jest runs in node, with no
-// DOM, and a server render runs no effect, so a stand-in useEffect writes down each effect and its
-// dependency list, and the tests call the effect themselves, as React does once the video is on
-// the page. The rest of React stays real, so react-dom/server still renders. What startHlsPlayer
-// then does is start-hls-player.test.ts's, and hls-player.test.ts renders the component with
-// React's own useEffect. React running the effect and its cleanup, and real playback, first happen
-// in a browser, in task 4.2's work against a ready video and task 4.5's device checks.
+// The lecture video player's one effect, run by hand (plan tasks 4.1 and 4.2.8). Jest runs in
+// node, with no DOM, and a server render runs no effect, so a stand-in useEffect writes down each
+// effect and its dependency list, and the tests call the effect themselves, as React does once the
+// video is on the page. The rest of React stays real, so react-dom/server still renders. What
+// startHlsPlayer then does is start-hls-player.test.ts's, and hls-player.test.ts renders the
+// component with React's own useEffect. React running the effect and its cleanup, and real
+// playback, first happen in a browser, in task 4.2's work against a ready video and task 4.5's
+// device checks.
 import * as React from "react";
-import { createElement, type DependencyList, type EffectCallback } from "react";
+import { createElement, type ComponentProps, type DependencyList, type EffectCallback } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Hls from "hls.js";
 import { HlsPlayer } from "@/components/lesson/hls-player";
+import type { Playback, PlayerLink } from "@/lib/player/hls-controller";
 import { startHlsPlayer } from "@/lib/player/start-hls-player";
-import { PLAYLIST_SRC } from "./fixtures/fake-hls";
+import { FAKE_VIDEO, PLAYLIST_SRC } from "./fixtures/fake-hls";
 
 type AskedEffect = { readonly effect: EffectCallback; readonly deps?: DependencyList };
+/** The element a component returns, with the ref React keeps beside its props. */
+type VideoElement = React.ReactElement & { readonly ref: unknown };
 
 // Each effect the component asks React for, in order.
 const mockEffects: AskedEffect[] = [];
@@ -36,19 +40,48 @@ jest.mock("hls.js", () => ({ __esModule: true, default: Object.assign(jest.fn(),
 
 const started = jest.mocked(startHlsPlayer);
 
+type Props = ComponentProps<typeof HlsPlayer>;
+const PLAYBACK: Playback = { src: PLAYLIST_SRC, resume: "start" };
+const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
+const PROPS: Props = { playback: PLAYBACK, link: LINK, title: "Week 1: Welcome" };
+
 /** Renders the player as a server would, with its markup and the effects it asked for on the way. */
-function render(): { readonly markup: string; readonly effects: readonly AskedEffect[] } {
+function render(props: Props = PROPS): { readonly markup: string; readonly effects: readonly AskedEffect[] } {
   const before = mockEffects.length;
-  const markup = renderToStaticMarkup(createElement(HlsPlayer, { src: PLAYLIST_SRC, title: "Week 1: Welcome" }));
+  const markup = renderToStaticMarkup(createElement(HlsPlayer, props));
   return { markup, effects: mockEffects.slice(before) };
 }
 
 /** The one effect a render asks for. */
-function onlyEffect(): AskedEffect {
-  const { effects } = render();
+function onlyEffect(props: Props = PROPS): AskedEffect {
+  const { effects } = render(props);
   expect(effects).toHaveLength(1);
   const [effect] = effects;
   return effect;
+}
+
+/**
+ * Calls the player as a function inside a server render, so its hooks still run, and keeps the
+ * element it returns, with the ref and the key the markup leaves out.
+ */
+function probe(props: Props = PROPS): { readonly video: VideoElement; readonly effect: EffectCallback } {
+  let video: VideoElement | undefined;
+  const Probe = (): React.ReactElement => {
+    video = HlsPlayer(props) as VideoElement;
+    return video;
+  };
+  const before = mockEffects.length;
+  renderToStaticMarkup(createElement(Probe));
+  const effects = mockEffects.slice(before);
+  expect(effects).toHaveLength(1);
+  if (video === undefined) throw new Error("the probe never rendered the player");
+  return { video, effect: effects[0].effect };
+}
+
+/** Whether React would run the effect again on the next render: it compares each dependency with Object.is. */
+function rerunsFor(before: DependencyList | undefined, after: DependencyList | undefined): boolean {
+  if (before === undefined || after === undefined || before.length !== after.length) return true;
+  return before.some((dependency, index) => !Object.is(dependency, after[index]));
 }
 
 beforeEach(() => {
@@ -56,21 +89,61 @@ beforeEach(() => {
 });
 
 describe("HlsPlayer, with its effect run by hand", () => {
-  it("leaves the markup as it is and asks for one effect, run again only for a new src", () => {
+  it("leaves the markup as it is and asks for one effect, run again only for a new playback request", () => {
     const { markup, effects } = render();
-    expect(markup).toBe('<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black"></video>');
-    expect(effects.map(({ deps }) => deps)).toEqual([[PLAYLIST_SRC]]);
+    expect(markup).toBe(
+      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>',
+    );
+    expect(effects).toHaveLength(1);
+    const first = onlyEffect().deps;
+    // A new link, poster or title leaves hls.js playing.
+    const sameRequest = { ...PROPS, link: { ...LINK }, poster: "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef", title: "Week 2" };
+    expect(rerunsFor(first, onlyEffect(sameRequest).deps)).toBe(false);
+    // A new request object starts a new hls.js instance on the same element, even for the same src (D5).
+    expect(rerunsFor(first, onlyEffect({ ...PROPS, playback: { ...PLAYBACK } }).deps)).toBe(true);
   });
 
-  it("starts the player only when the effect runs, with hls.js, the video's element and the src", () => {
-    const { effect } = onlyEffect();
+  // toStrictEqual, since toEqual matches a missing item to an undefined one: it would take deps of
+  // [playback, poster], or a fifth argument, while PROPS has no poster.
+  it("runs startHlsPlayer(Hls, video, playback, link) with deps [playback]", () => {
+    const { effect, deps } = onlyEffect();
+    expect(deps).toStrictEqual([PLAYBACK]);
+    expect(deps?.[0]).toBe(PLAYBACK);
     expect(started).not.toHaveBeenCalled();
     effect();
     // A server render attaches no ref, so the video's element is still null here.
-    expect(started.mock.calls).toEqual([[Hls, null, PLAYLIST_SRC]]);
+    expect(started.mock.calls).toStrictEqual([[Hls, null, PLAYBACK, LINK]]);
+    const [[, , playback, link]] = started.mock.calls;
+    expect(playback).toBe(PLAYBACK);
+    expect(link).toBe(LINK);
   });
 
-  it("hands React startHlsPlayer's cleanup, which React runs on unmount and before a new src", () => {
+  // The markup leaves out ref and key, and a server render attaches no element, so this test holds
+  // the element the player returns and attaches a stand-in to its ref, as React does in a browser.
+  it("hands startHlsPlayer the element React attaches to the video, which no key remounts", () => {
+    const { video, effect } = probe();
+    expect(video.type).toBe("video");
+    // A key that followed the request would remount the video for each new one, which takes the
+    // learner out of full screen (D5).
+    expect(video.key).toBeNull();
+    const ref = video.ref as { current: unknown };
+    expect(ref).toStrictEqual({ current: null });
+    ref.current = FAKE_VIDEO;
+    effect();
+    expect(started.mock.calls).toStrictEqual([[Hls, FAKE_VIDEO, PLAYBACK, LINK]]);
+  });
+
+  // The container passes a null request in every error and while it reads the lesson again. The
+  // video stays (hls-player.test.ts), so its effect must stay too: React needs the same hooks on
+  // every render, and startHlsPlayer starts nothing for a null request (start-hls-player.test.ts).
+  it("asks for the same one effect with a null request, and hands startHlsPlayer the null", () => {
+    const { effect, deps } = onlyEffect({ ...PROPS, playback: null });
+    expect(deps).toStrictEqual([null]);
+    effect();
+    expect(started.mock.calls).toStrictEqual([[Hls, null, null, LINK]]);
+  });
+
+  it("hands React startHlsPlayer's cleanup, which React runs on unmount and before a new playback request", () => {
     expect(onlyEffect().effect()).toBe(mockCleanup);
   });
 });

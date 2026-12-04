@@ -1,0 +1,341 @@
+// The lesson player's state machine (plan task 4.2.12): every rule of decisions D2 to D7, D9 and
+// D12 about what the uploaded video shows and when it asks for a new playback session, in one pure
+// reducer, plus viewOf, which turns the state into what the container renders. Nothing here keeps
+// time, fetches or touches the page: each action that needs the time carries its own clock reading,
+// and the container's effects (task 4.2.13) run the requests and timers the state asks for.
+import type { Playback, PlayerReport } from "./hls-controller";
+import { posterUrl } from "./page-actions";
+import { errorForStatus, type PlayerError } from "./playback-errors";
+import type { PlaybackSession, SessionResult } from "./playback-session";
+import { PLAYER_WORDS } from "./player-words";
+import { isDue, isExpired, rearmClock, renewalClock, type ClockReading, type RenewalClock } from "./renewal";
+
+/** What the overlay shows: nothing, P2 (dimmed over a poster, with the slow line after 10 s), or P4 a to d. */
+export type OverlayView =
+  | { readonly kind: "none" }
+  | { readonly kind: "loading"; readonly dim: boolean; readonly slow: boolean }
+  | { readonly kind: "error"; readonly error: PlayerError };
+
+/**
+ * Where the player stands: loading its first session or a new version (opening), waiting for play
+ * (idle), between play and the first frame (starting), playing or paused after it (watching),
+ * reading the lesson again after a refused session (rereading, D12), or showing P4 (error).
+ */
+export type PlayerPhase = "opening" | "idle" | "starting" | "watching" | "rereading" | "error";
+
+/**
+ * Why a session request went out: the first one (open), play after expiry (play), a renewal while
+ * playing or on play inside the window (renew), a refused link (refused), or Try again (retry). Only
+ * a renewal is a background request, whose failure can leave the video playing (D3).
+ */
+export type RequestReason = "open" | "play" | "renew" | "refused" | "retry";
+
+/** A session request, by the id its answer must carry. */
+export type SessionRequest = { readonly id: number; readonly reason: RequestReason };
+
+export type PlayerState = {
+  readonly phase: PlayerPhase;
+  /** P4 a to d, set exactly while the phase is error. */
+  readonly error: PlayerError | null;
+  /** The last session the route gave, kept through errors, so the player stays mounted (D5). */
+  readonly session: PlaybackSession | null;
+  /** What hls.js plays, or null to stop it (D6). */
+  readonly playback: Playback | null;
+  /** When the session's renewal is due and when its links run out (D2). */
+  readonly clock: RenewalClock | null;
+  /** The request out. Its effect's cleanup aborts the fetch once this changes. */
+  readonly request: SessionRequest | null;
+  readonly nextId: number;
+  /** Whether the video plays: from playing until a pause, the end, a new version, an error or a re-read. */
+  readonly playing: boolean;
+  /** D4's budget is spent: a refusal asked for a new session, and no fragment has buffered since. */
+  readonly refusedSinceProgress: boolean;
+  /** The start, in seconds, of the last refused fragment, until a fragment from there on buffers or a new version comes (D4). */
+  readonly lastRefusedAt: number | null;
+  /** Whether hls.js stopped loading on a refusal that came while a request was out (D3). */
+  readonly halted: boolean;
+  /** The id of the request the route refused with 404, while the lesson is read again (D12). */
+  readonly rereadOf: number | null;
+  /** Whether the error boundary caught a throw from the player, after which Try again reloads (D9). */
+  readonly caught: boolean;
+  /** Whether a loading phase has lasted 10 s, which adds the slow line. */
+  readonly slow: boolean;
+  /** Whether "This video was updated" shows under the video (D7). */
+  readonly updatedNote: boolean;
+  /** How many new versions have taken the page out of full screen (D7); the container acts on each. */
+  readonly fullscreenExits: number;
+  /** The error boundary's key: Try again remounts the boundary and the video (D5). */
+  readonly mountKey: number;
+};
+
+/**
+ * What can happen to the player, each with the clocks' reading at that moment where the time
+ * matters: session is a request's answer, player a report from the hls.js controller, and tick the
+ * renewal timer or the tab coming back. slow comes 10 s into a loading phase, rereadTimeout 15 s
+ * into a re-read, and mediaChanged with a fresh media object for the lesson; retry is Try again,
+ * caught the error boundary's catch, and dismiss the note's Dismiss.
+ */
+export type PlayerAction =
+  | { readonly type: "session"; readonly id: number; readonly result: SessionResult; readonly at: ClockReading }
+  | { readonly type: "player"; readonly report: PlayerReport; readonly at: ClockReading }
+  | { readonly type: "tick"; readonly at: ClockReading }
+  | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" };
+
+/** What the container renders for a state. */
+export type PlayerView = {
+  readonly overlay: OverlayView;
+  /** The video box is invisible while an error shows (D5). */
+  readonly videoHidden: boolean;
+  /** The player mounts once a session exists, and stays mounted after errors (D5). */
+  readonly showPlayer: boolean;
+  readonly poster: string | undefined;
+  /** The words of the note under the video, or null while it is hidden (D7). */
+  readonly note: string | null;
+  /** Try again reloads the page after an error the boundary caught (D9). */
+  readonly retryReloads: boolean;
+};
+
+type SessionAnswer = Extract<PlayerAction, { readonly type: "session" }>;
+type PlayerReportAction = Extract<PlayerAction, { readonly type: "player" }>;
+type Changes = Partial<PlayerState>;
+
+// A refusal within 1 s of the last refused fragment's start is at the same place (D4).
+const SAME_PLACE_S = 1;
+const LOADING: ReadonlySet<PlayerPhase> = new Set<PlayerPhase>(["opening", "starting", "rereading"]);
+const NO_OVERLAY: OverlayView = Object.freeze({ kind: "none" });
+// Every move into error or rereading stops hls.js, so the video no longer plays, and drops the
+// request, whose effect's cleanup then aborts the fetch.
+const STOPPED: Changes = Object.freeze({ playback: null, request: null, playing: false });
+
+/** The state with the changes made, or the very same state when they change nothing, so React skips the render. */
+function update(state: PlayerState, changes: Changes): PlayerState {
+  const keys = Object.keys(changes) as (keyof PlayerState)[];
+  return keys.every((key) => Object.is(changes[key], state[key])) ? state : { ...state, ...changes };
+}
+
+/** A move to the phase, with the changes: every phase change clears the slow line, and leaving rereading forgets the refusal. */
+function moveTo(state: PlayerState, phase: PlayerPhase, changes: Changes = {}): PlayerState {
+  return update(state, phase === state.phase ? changes : { phase, slow: false, rereadOf: null, ...changes });
+}
+
+function toError(state: PlayerState, error: PlayerError, changes: Changes = {}): PlayerState {
+  return moveTo(state, "error", { ...STOPPED, error, ...changes });
+}
+
+function toRereading(state: PlayerState, refused: number): PlayerState {
+  return moveTo(state, "rereading", { ...STOPPED, rereadOf: refused });
+}
+
+/** The changes that send a new request, under the next id. */
+const ask = (state: PlayerState, reason: RequestReason): Changes => ({ request: { id: state.nextId, reason }, nextId: state.nextId + 1 });
+
+const samePlace = (last: number | null, at: number | null): boolean => last !== null && at !== null && Math.abs(at - last) <= SAME_PLACE_S;
+
+/**
+ * Whether the session's renewal is due or its links have run out, at the reading given; false
+ * before the first session. The reducer counts a 0 from hls.js as a refusal by this rule (D3), and
+ * the container answers link.renewalDue from it, so the controller and the reducer weigh a 0 alike.
+ */
+export function renewalDueOrExpired({ session, clock }: Pick<PlayerState, "session" | "clock">, at: ClockReading): boolean {
+  return session !== null && clock !== null && (isDue(clock, at) || isExpired(clock, at));
+}
+
+/**
+ * A session the route gave. The first starts from the beginning and waits for play. The same
+ * version carries on from where the element stood, in whatever phase, so full screen stays. A new
+ * version starts from 0 and waits for play, shows the note and leaves full screen (D6, D7). It
+ * forgets the refused place, which was on the old video's timeline, but a spent budget stays spent
+ * until the new video buffers a fragment (D4).
+ */
+function onSession(state: PlayerState, session: PlaybackSession, clock: RenewalClock): PlayerState {
+  const answered: Changes = { session, clock, request: null, halted: false };
+  if (state.session === null) return update(state, { ...answered, playback: { src: session.src, resume: "start" } });
+  if (state.session.version === session.version) return update(state, { ...answered, playback: { src: session.src, resume: "carry" } });
+  return moveTo(state, "opening", {
+    ...answered,
+    playback: { src: session.src, resume: "start" },
+    playing: false,
+    lastRefusedAt: null,
+    updatedNote: true,
+    fullscreenExits: state.fullscreenExits + 1,
+  });
+}
+
+/**
+ * A session request's answer (D2, D3, D12). Only the answer to the request out counts, and it
+ * clears that request. 401 shows d and 404 re-reads the lesson, always. A renewal that fails while
+ * hls.js still plays tries again in 30 s, since the current links still work; once hls.js has
+ * halted, its answer maps like any other, so a stopped video shows P4 instead of spinning.
+ */
+function onSessionAnswer(state: PlayerState, { id, result, at }: SessionAnswer): PlayerState {
+  const { request } = state;
+  if (request === null || request.id !== id) return state;
+  if (result.kind === "ok") return onSession(state, result.session, renewalClock(result.session.expiresAt, result.serverNow, at));
+  const status = result.kind === "refused" ? result.status : null;
+  if (status === 404) return toRereading(state, id);
+  if (request.reason === "renew" && !state.halted && status !== 401 && state.clock !== null) {
+    return update(state, { request: null, clock: rearmClock(state.clock, at) });
+  }
+  return toError(state, errorForStatus(status));
+}
+
+/**
+ * Play (D2). From opening or idle it shows starting. With no request out and the renewal due, it
+ * asks for a session: after expiry with reason play, showing P2 a, and inside the window with
+ * reason renew, in the background. Expired but not yet due asks nothing: a session can arrive with
+ * no time left as the learner's clocks count it, and its carry's own play would then ask again at
+ * once, in a loop (security review F2). The renewal's 30 s floor spaces the requests out instead.
+ */
+function onPlay(state: PlayerState, at: ClockReading): PlayerState {
+  const phase = state.phase === "opening" || state.phase === "idle" ? "starting" : state.phase;
+  const { clock } = state;
+  if (state.request !== null || clock === null || !isDue(clock, at)) return moveTo(state, phase);
+  return isExpired(clock, at) ? moveTo(state, "starting", ask(state, "play")) : moveTo(state, phase, ask(state, "renew"));
+}
+
+/**
+ * A main-playlist fragment buffered, which proves the links work, so the budget comes back (D4).
+ * It forgets the refused place only once a fragment from there on, less 1 s, has buffered.
+ */
+function onBuffered(state: PlayerState, start: number): PlayerState {
+  const { lastRefusedAt } = state;
+  const passed = lastRefusedAt !== null && start >= lastRefusedAt - SAME_PLACE_S;
+  return update(state, { refusedSinceProgress: false, lastRefusedAt: passed ? null : lastRefusedAt });
+}
+
+/**
+ * A refused link, or a 0 counted as one (D3, D4); either way that hls.js instance has stopped
+ * loading. While a request is out, its answer brings new links, so the refusal only marks hls.js
+ * halted. Otherwise it asks for one new session, unless a refusal already asked since the last
+ * buffered fragment, or this one is at the same place: then P4 a, instead of a loop.
+ */
+function onRefusal(state: PlayerState, at: number | null): PlayerState {
+  if (state.request !== null) return update(state, { halted: true });
+  if (state.refusedSinceProgress || samePlace(state.lastRefusedAt, at)) return toError(state, "a");
+  return update(state, { ...ask(state, "refused"), refusedSinceProgress: true, lastRefusedAt: at });
+}
+
+/**
+ * A report from the hls.js controller. With nothing to play, hls.js has been stopped, so a report
+ * that comes before its cleanup has run is stale. After a swap to a new playback, though, a report
+ * says nothing of which instance sent it, so one the replaced instance sends before its cleanup
+ * runs counts as the new one's: telling them apart needs reports tagged with their playback
+ * (4.2.12's review, S1). A 403 goes through the refusal rule, and so does a 0, but only when the
+ * renewal is due or the session has expired (D3); every other refusal or failure maps through
+ * errorForStatus, as the session's answers do.
+ */
+function onReport(state: PlayerState, { report, at }: PlayerReportAction): PlayerState {
+  if (state.playback === null) return state;
+  switch (report.kind) {
+    case "ready":
+      return state.phase === "opening" ? moveTo(state, "idle") : state;
+    case "play":
+      return onPlay(state, at);
+    case "playing":
+      return moveTo(state, "watching", { playing: true });
+    case "pause":
+      return moveTo(state, state.phase === "starting" ? "idle" : state.phase, { playing: false });
+    case "ended":
+      return update(state, { playing: false });
+    case "buffered":
+      return onBuffered(state, report.start);
+    case "refused":
+      return report.status === 403 ? onRefusal(state, report.at) : toError(state, errorForStatus(report.status));
+    case "failed":
+      return report.status === 0 && renewalDueOrExpired(state, at) ? onRefusal(state, report.at) : toError(state, errorForStatus(report.status));
+    case "unsupported":
+      return toError(state, "a");
+  }
+}
+
+/** The renewal timer, or the tab coming back (D2): while playing, a due renewal goes out in the background. */
+function onTick(state: PlayerState, at: ClockReading): PlayerState {
+  const { clock } = state;
+  return state.playing && state.request === null && clock !== null && isDue(clock, at) ? update(state, ask(state, "renew")) : state;
+}
+
+/**
+ * Try again (D4, D5, D9): a new session with reason retry, a remount, and the budget back. After an
+ * error the boundary caught, the button reloads the page instead, so nothing changes here. It shows
+ * only under an error, so a retry from anywhere else is a stale click and changes nothing either.
+ */
+function onRetry(state: PlayerState): PlayerState {
+  if (state.phase !== "error" || state.caught) return state;
+  return moveTo(state, "opening", {
+    ...ask(state, "retry"),
+    error: null,
+    mountKey: state.mountKey + 1,
+    refusedSinceProgress: false,
+    lastRefusedAt: null,
+    halted: false,
+  });
+}
+
+/** The state the player starts in: opening, with the first session request out. */
+export function initialPlayerState(): PlayerState {
+  return {
+    phase: "opening",
+    error: null,
+    session: null,
+    playback: null,
+    clock: null,
+    request: { id: 1, reason: "open" },
+    nextId: 2,
+    playing: false,
+    refusedSinceProgress: false,
+    lastRefusedAt: null,
+    halted: false,
+    rereadOf: null,
+    caught: false,
+    slow: false,
+    updatedNote: false,
+    fullscreenExits: 0,
+    mountKey: 0,
+  };
+}
+
+/** The player's next state, for useReducer. A step that changes nothing gives back the very same state. */
+export function playerReducer(state: PlayerState, action: PlayerAction): PlayerState {
+  switch (action.type) {
+    case "session":
+      return onSessionAnswer(state, action);
+    case "player":
+      return onReport(state, action);
+    case "tick":
+      return onTick(state, action.at);
+    case "slow":
+      return LOADING.has(state.phase) ? update(state, { slow: true }) : state;
+    case "rereadTimeout":
+    case "mediaChanged":
+      return state.phase === "rereading" ? toError(state, "a") : state;
+    case "retry":
+      return onRetry(state);
+    case "caught":
+      return toError(state, "a", { caught: true });
+    case "dismiss":
+      return update(state, { updatedNote: false });
+  }
+}
+
+// P2 dims a known poster so its words read over a bright frame; P4 is solid (video-overlay.tsx).
+function overlayOf(state: PlayerState, dim: boolean): OverlayView {
+  if (state.error !== null) return { kind: "error", error: state.error };
+  return LOADING.has(state.phase) ? { kind: "loading", dim, slow: state.slow } : NO_OVERLAY;
+}
+
+/**
+ * What the container renders for the state: the overlay, whether the video box is hidden, whether
+ * the player is mounted, its poster, the note and what Try again does. The video box hides exactly
+ * when an error shows, since error is set exactly in the error phase.
+ */
+export function viewOf(state: PlayerState): PlayerView {
+  const poster = state.session === null ? undefined : posterUrl(state.session);
+  return {
+    overlay: overlayOf(state, poster !== undefined),
+    videoHidden: state.error !== null,
+    showPlayer: state.session !== null,
+    poster,
+    note: state.updatedNote ? PLAYER_WORDS.videoUpdated : null,
+    retryReloads: state.caught,
+  };
+}

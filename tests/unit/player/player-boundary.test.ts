@@ -1,8 +1,8 @@
-// hls.js reaches learners only on demand (plan task 4.1). One file under src/ names it: the player
-// component. One file names that component: its loader, which names it only inside a top-level
-// next/dynamic call with ssr: false, which Next.js allows only in a Client Component. So hls.js
-// is in no server bundle and in no page's first bundle, and the server side never loads it. Any
-// form of naming counts, type-only ones too, through module-references.ts's syntax-tree scan.
+// hls.js reaches learners only on demand (plan tasks 4.1 and 4.2.8). One file under src/ names it:
+// the player component. One file names that component: its loader, which names it only inside a
+// top-level next/dynamic call with ssr: false, which Next.js allows only in a Client Component. So
+// hls.js is in no server bundle and in no page's first bundle, and the server side never loads it.
+// Any form of naming counts, type-only ones too, through module-references.ts's syntax-tree scan.
 // The player starts hls.js from one effect of a fixed form, so its behaviour is tested in node
 // through start-hls-player.test.ts.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -119,9 +119,19 @@ function loaderProblems(source: ts.SourceFile): readonly string[] {
 }
 
 // The player starts hls.js from one effect, in exactly this form, so start-hls-player.test.ts
-// covers what the effect does: React runs the cleanup it returns on unmount and before a new src.
+// covers what the effect does: React runs the cleanup it returns on unmount and before a new
+// playback request (task 4.2.8). Only the request is in the list: the link is one object for the
+// player's whole life, and a new poster or title must not restart hls.js (D5, D6).
 const START = "@/lib/player/start-hls-player";
-const EFFECT = "useEffect(() => startHlsPlayer(Hls, videoRef.current, src), [src])";
+const EFFECT = "useEffect(() => startHlsPlayer(Hls, videoRef.current, playback, link), [playback])";
+const RETURN = "its effect does not return startHlsPlayer(Hls, <ref>.current, playback, link)";
+const DEPENDENCIES = "its effect's dependency list is not exactly [playback]";
+const NOT_BARE = "its effect is not called as useEffect(...)";
+const STRAY_START = "names startHlsPlayer outside the call its effect returns";
+// React's effect hooks. A layout or insertion effect counts as an effect too: a server render runs
+// neither, and hls-player-effect.test.ts's stand-in records only useEffect, so only this check
+// would see one.
+const EFFECT_HOOK = /^use(?:Layout|Insertion)?Effect$/;
 
 /** Whether a file imports startHlsPlayer as a value, under that name, from its module. */
 const importsStart = (source: ts.SourceFile): boolean => valueImportsOf(source, START).some((statement) => {
@@ -138,37 +148,79 @@ function returnedBy(fn: ts.Expression | undefined): ts.Expression | undefined {
   return rest.length === 0 && only !== undefined && ts.isReturnStatement(only) ? only.expression : undefined;
 }
 
-/** Whether the expression is startHlsPlayer(<hls.js's import>, <ref>.current, src). */
+const isNamed = (node: ts.Expression | undefined, name: string | undefined): boolean =>
+  node !== undefined && name !== undefined && ts.isIdentifier(node) && node.text === name;
+
+/** Whether the expression is startHlsPlayer(<hls.js's import>, <ref>.current, playback, link), with nothing more. */
 function startsThePlayer(expression: ts.Expression | undefined, hls: string | undefined): boolean {
-  if (expression === undefined || !ts.isCallExpression(expression) || !ts.isIdentifier(expression.expression)
-    || expression.expression.text !== "startHlsPlayer") return false;
-  const [library, media, src, ...rest] = expression.arguments;
-  return rest.length === 0 && hls !== undefined && library !== undefined && ts.isIdentifier(library) && library.text === hls
+  if (expression === undefined || !ts.isCallExpression(expression) || !isNamed(expression.expression, "startHlsPlayer")) return false;
+  const [library, media, playback, link, ...rest] = expression.arguments;
+  return rest.length === 0 && isNamed(library, hls)
     && media !== undefined && ts.isPropertyAccessExpression(media) && ts.isIdentifier(media.expression) && media.name.text === "current"
-    && src !== undefined && ts.isIdentifier(src) && src.text === "src";
+    && isNamed(playback, "playback") && isNamed(link, "link");
 }
 
-function isSrcOnly(dependencies: ts.Expression | undefined): boolean {
+function isPlaybackOnly(dependencies: ts.Expression | undefined): boolean {
   if (dependencies === undefined || !ts.isArrayLiteralExpression(dependencies)) return false;
   const [only, ...rest] = dependencies.elements;
-  return rest.length === 0 && only !== undefined && ts.isIdentifier(only) && only.text === "src";
+  return rest.length === 0 && isNamed(only, "playback");
 }
 
-/** What breaks the effect rule in the player component; empty when it keeps it. */
+/** The name a call is made under: useEffect for useEffect(...), React.useEffect(...) and React["useEffect"](...). */
+function calledName(callee: ts.Expression): string | undefined {
+  if (ts.isIdentifier(callee)) return callee.text;
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  return ts.isElementAccessExpression(callee) && ts.isStringLiteralLike(callee.argumentExpression)
+    ? callee.argumentExpression.text : undefined;
+}
+
+/** Each effect hook a file imports under another name, as "imports useLayoutEffect as useAfterPaint". */
+const renamedEffectHooks = (source: ts.SourceFile): readonly string[] =>
+  source.statements.filter(ts.isImportDeclaration).flatMap((statement) => {
+    const bindings = statement.importClause?.namedBindings;
+    return bindings !== undefined && ts.isNamedImports(bindings) ? [...bindings.elements] : [];
+  }).flatMap(({ propertyName, name }) => propertyName !== undefined && EFFECT_HOOK.test(propertyName.text)
+    && name.text !== propertyName.text ? [`imports ${propertyName.text} as ${name.text}`] : []);
+
+/** How often a file names startHlsPlayer outside its imports. */
+function startUses(source: ts.SourceFile): number {
+  let uses = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && node.text === "startHlsPlayer" && !ts.isImportSpecifier(node.parent)) uses += 1;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return uses;
+}
+
+/**
+ * What breaks the effect rule in the player component; empty when it keeps it. Every call made
+ * under the name of one of React's effect hooks counts, through React's namespace too, so a second
+ * effect can't hide as React.useEffect(...) (task 4.2.8) or as a layout or insertion effect, and an
+ * effect hook imported under another name is refused, since calls to it would escape the count
+ * (4.2.8's review). The one effect must be the bare useEffect(...) call, and it is the only place
+ * the file may name startHlsPlayer, so no handler, such as onPlay, starts a second hls.js on the
+ * element.
+ */
 function effectProblems(source: ts.SourceFile): readonly string[] {
   const effects: ts.CallExpression[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "useEffect") effects.push(node);
+    if (ts.isCallExpression(node) && EFFECT_HOOK.test(calledName(node.expression) ?? "")) effects.push(node);
     ts.forEachChild(node, visit);
   };
   visit(source);
   const [effect] = effects;
   const shape = effects.length === 1 && effect !== undefined ? [
-    ...(startsThePlayer(returnedBy(effect.arguments[0]), defaultImportName(source, "hls.js")) ? []
-      : ["its effect does not return startHlsPlayer(Hls, <ref>.current, src)"]),
-    ...(isSrcOnly(effect.arguments[1]) ? [] : ["its effect's dependency list is not exactly [src]"]),
-  ] : [`has ${effects.length} useEffect calls, not one`];
-  return [...(importsStart(source) ? [] : [`does not import startHlsPlayer from ${START}`]), ...shape];
+    ...(isNamed(effect.expression, "useEffect") ? [] : [NOT_BARE]),
+    ...(startsThePlayer(returnedBy(effect.arguments[0]), defaultImportName(source, "hls.js")) ? [] : [RETURN]),
+    ...(isPlaybackOnly(effect.arguments[1]) ? [] : [DEPENDENCIES]),
+  ] : [`has ${effects.length} effect calls, not one`];
+  return [
+    ...(importsStart(source) ? [] : [`does not import startHlsPlayer from ${START}`]),
+    ...renamedEffectHooks(source),
+    ...shape,
+    ...(startUses(source) > 1 ? [STRAY_START] : []),
+  ];
 }
 
 describe("the check itself", () => {
@@ -241,37 +293,66 @@ describe("the check itself", () => {
       .toEqual(["does not import next/dynamic", "never names the player"]);
   });
 
-  const player = (effect: string, imports = `import { startHlsPlayer } from "${START}";\n`): ts.SourceFile => parse(PLAYER, [
+  const player = (
+    effect: string,
+    imports = `import { startHlsPlayer } from "${START}";\n`,
+    react = 'import { useEffect, useRef } from "react";',
+  ): ts.SourceFile => parse(PLAYER, [
     '"use client";',
-    'import { useEffect, useRef } from "react";',
+    react,
     'import Hls from "hls.js";',
-    `${imports}export function HlsPlayer({ src, title }: { readonly src: string; readonly title: string }) {`,
+    'import type { Playback, PlayerLink } from "@/lib/player/hls-controller";',
+    "type Props = { readonly playback: Playback | null; readonly link: PlayerLink; readonly poster?: string; readonly title: string };",
+    `${imports}export function HlsPlayer({ playback, link, poster, title }: Props) {`,
     "  const videoRef = useRef<HTMLVideoElement>(null);",
     `  ${effect}`,
-    "  return <video ref={videoRef} aria-label={title} />;",
+    "  return <video ref={videoRef} controls playsInline poster={poster} aria-label={title} />;",
     "}",
   ].join("\n"));
-  const RETURN = "its effect does not return startHlsPlayer(Hls, <ref>.current, src)";
-  const DEPENDENCIES = "its effect's dependency list is not exactly [src]";
+  /** The pinned call with other arguments, for refused shapes. */
+  const starting = (args: string, dependencies = "[playback]"): string => `useEffect(() => startHlsPlayer(${args}), ${dependencies});`;
 
   it.each([
     ["a concise arrow", `${EFFECT};`],
-    ["a block that only returns it", "useEffect(() => { return startHlsPlayer(Hls, videoRef.current, src); }, [src]);"],
-  ])("accepts an effect that returns startHlsPlayer's cleanup through %s", (_label, effect) => {
+    ["a block that only returns it", "useEffect(() => { return startHlsPlayer(Hls, videoRef.current, playback, link); }, [playback]);"],
+  ])("accepts an effect that returns startHlsPlayer's cleanup through %s, with its four arguments", (_label, effect) => {
     expect(effectProblems(player(effect))).toEqual([]);
   });
 
   it.each([
-    ["calls it without returning its cleanup", "useEffect(() => { startHlsPlayer(Hls, videoRef.current, src); }, [src]);", [RETURN]],
-    ["returns attachHls's result instead", "useEffect(() => attachHls({ Hls, media: videoRef.current, src }), [src]);", [RETURN]],
-    ["swaps the element and the src", "useEffect(() => startHlsPlayer(Hls, src, videoRef.current), [src]);", [RETURN]],
-    ["runs once only, with []", "useEffect(() => startHlsPlayer(Hls, videoRef.current, src), []);", [DEPENDENCIES]],
-    ["runs after every render, with no list", "useEffect(() => startHlsPlayer(Hls, videoRef.current, src));", [DEPENDENCIES]],
-    ["re-runs for a new title too", "useEffect(() => startHlsPlayer(Hls, videoRef.current, src), [src, title]);", [DEPENDENCIES]],
-    ["adds a second effect", `${EFFECT};\n  useEffect(() => undefined, []);`, ["has 2 useEffect calls, not one"]],
-    ["has no effect", "", ["has 0 useEffect calls, not one"]],
+    ["calls it without returning its cleanup", "useEffect(() => { startHlsPlayer(Hls, videoRef.current, playback, link); }, [playback]);", [RETURN]],
+    ["returns attachHls's result instead", "useEffect(() => attachHls({ Hls, media: videoRef.current, src: playback.src }), [playback]);", [RETURN]],
+    ["swaps the element and the playback request", starting("Hls, playback, videoRef.current, link"), [RETURN]],
+    ["swaps the playback request and the link", starting("Hls, videoRef.current, link, playback"), [RETURN]],
+    ["passes three arguments, leaving out the link", starting("Hls, videoRef.current, playback"), [RETURN]],
+    ["passes a fifth argument", starting("Hls, videoRef.current, playback, link, poster"), [RETURN]],
+    ["keeps task 4.1's form", "useEffect(() => startHlsPlayer(Hls, videoRef.current, src), [src]);", [RETURN, DEPENDENCIES]],
+    ["runs once only, with []", starting("Hls, videoRef.current, playback, link", "[]"), [DEPENDENCIES]],
+    ["runs after every render, with no list", "useEffect(() => startHlsPlayer(Hls, videoRef.current, playback, link));", [DEPENDENCIES]],
+    ["re-runs for a new link too", starting("Hls, videoRef.current, playback, link", "[playback, link]"), [DEPENDENCIES]],
+    ["re-runs for a new poster too", starting("Hls, videoRef.current, playback, link", "[playback, poster]"), [DEPENDENCIES]],
+    ["re-runs for a new title too", starting("Hls, videoRef.current, playback, link", "[playback, title]"), [DEPENDENCIES]],
+    ["re-runs only for a new src, missing a new request for the same one", starting("Hls, videoRef.current, playback, link", "[playback.src]"), [DEPENDENCIES]],
+    ["adds a second effect", `${EFFECT};\n  useEffect(() => undefined, []);`, ["has 2 effect calls, not one"]],
+    ["adds a second effect through React.useEffect", `${EFFECT};\n  React.useEffect(() => undefined, []);`, ["has 2 effect calls, not one"]],
+    ['adds a second effect through React["useEffect"]', `${EFFECT};\n  React["useEffect"](() => undefined, []);`, ["has 2 effect calls, not one"]],
+    ["adds a second effect through useLayoutEffect", `${EFFECT};\n  useLayoutEffect(() => { videoRef.current?.load(); }, [poster]);`, ["has 2 effect calls, not one"]],
+    ["adds a second effect through useInsertionEffect", `${EFFECT};\n  useInsertionEffect(() => undefined, []);`, ["has 2 effect calls, not one"]],
+    ["is called as React.useEffect", `React.${EFFECT};`, [NOT_BARE]],
+    ["is a layout effect", "useLayoutEffect(() => startHlsPlayer(Hls, videoRef.current, playback, link), [playback]);", [NOT_BARE]],
+    ["has a second startHlsPlayer call beside it", `${EFFECT};\n  const replay = () => startHlsPlayer(Hls, videoRef.current, playback, link);`, [STRAY_START]],
+    ["has no effect", "", ["has 0 effect calls, not one"]],
   ])("refuses a player whose effect %s", (_label, effect, problems) => {
     expect(effectProblems(player(effect))).toEqual(problems);
+  });
+
+  // A call to an effect hook under another name would escape the count.
+  it.each([
+    ["useLayoutEffect", 'import { useEffect, useLayoutEffect as useAfterPaint, useRef } from "react";'],
+    ["useEffect", 'import { useEffect, useEffect as useAfterPaint, useRef } from "react";'],
+  ])("refuses a player that imports %s under another name, for a second effect", (hook, react) => {
+    const effect = `${EFFECT};\n  useAfterPaint(() => { videoRef.current?.load(); }, [poster]);`;
+    expect(effectProblems(player(effect, undefined, react))).toEqual([`imports ${hook} as useAfterPaint`]);
   });
 
   it.each([

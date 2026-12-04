@@ -8,13 +8,12 @@ import type { ReactElement, ReactNode } from "react";
 import { CloudOff, Hourglass, Loader2, LogIn, RotateCcw, WifiOff, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PlayerError } from "@/lib/player/playback-errors";
+import type { OverlayView } from "@/lib/player/player-state";
 import { PLAYER_WORDS } from "@/lib/player/player-words";
 
-/** What the overlay shows: nothing, P2 (dimmed over a poster, with the slow line after 10 s), or P4 a to d. */
-export type OverlayView =
-  | { readonly kind: "none" }
-  | { readonly kind: "loading"; readonly dim: boolean; readonly slow: boolean }
-  | { readonly kind: "error"; readonly error: PlayerError };
+// The view's type lives beside the player's state (task 4.2.12), since src/lib/player never imports
+// a component; it is exported here too, as the overlay's prop type.
+export type { OverlayView };
 
 type VideoOverlayProps = {
   readonly view: OverlayView;

@@ -16,7 +16,8 @@ export interface HlsPlayback {
   attachMedia(media: HTMLMediaElement): void;
   destroy(): void;
   on(event: string, listener: HlsListener): void;
-  startLoad(position?: number): void;
+  /** Required, though hls.js defaults it to -1 (hls.js picks): the player always knows where it loads from. */
+  startLoad(position: number): void;
   stopLoad(): void;
   recoverMediaError(): void;
 }

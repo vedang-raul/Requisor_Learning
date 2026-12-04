@@ -1,17 +1,22 @@
-// Attaching hls.js to the lesson's video element (plan task 4.1). The module gets hls.js's class,
-// the element and the playlist URL from its caller, so these tests hand it a stand-in class that
-// writes down every call, and an object in place of the element: Jest runs in node, with no DOM.
+// Attaching hls.js to the lesson's video element (plan tasks 4.1 and 4.2.8). The module gets
+// hls.js's class, the element and the playlist URL from its caller, so these tests hand it a
+// stand-in class that writes down every call, and an object in place of the element: Jest runs in
+// node, with no DOM.
 import type Hls from "hls.js";
 import { attachHls, type HlsLibrary } from "@/lib/player/attach-hls";
 import { hlsOptions } from "@/lib/player/hls-options";
 import { FAKE_VIDEO as video, PLAYLIST_SRC as SRC, destroys, fakeHls } from "./fixtures/fake-hls";
 
 describe("attachHls", () => {
+  // The settings are written out rather than read from hlsOptions(), so a change to them shows here
+  // too. With autoStartLoad off, attaching loads the master playlist and nothing more (task 4.2.8).
   it("creates hls.js with the player's settings, loads the playlist, then attaches the element", () => {
     const { Hls, steps } = fakeHls();
     const attached = attachHls({ Hls, media: video, src: SRC });
     expect(attached.status).toBe("attached");
-    expect(steps).toEqual([["isSupported"], ["new", { enableWorker: false }], ["loadSource", SRC], ["attachMedia", video]]);
+    expect(steps).toEqual([
+      ["isSupported"], ["new", { enableWorker: false, autoStartLoad: false }], ["loadSource", SRC], ["attachMedia", video],
+    ]);
   });
 
   it("destroys the player when the cleanup runs, once however often it is called", () => {

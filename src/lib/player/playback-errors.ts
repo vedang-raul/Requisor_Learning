@@ -1,7 +1,8 @@
 // Reads hls.js's error events for the lesson player, and picks the error it shows for a refused
 // request, from hls.js or from the playback session (plan task 4.2.6, decision D3). Only fatal
-// errors count: until an error is fatal, hls.js is still retrying or switching rendition. hls.js's
-// ErrorTypes come in as an argument, so this module never names hls.js
+// errors count: until an error is fatal, hls.js is still retrying or switching rendition. Since
+// task 4.2.7a, a non-fatal refusal also counts once hls.js has no rendition left (readNonFatalRefusal).
+// hls.js's ErrorTypes come in as an argument, so this module never names hls.js
 // (tests/unit/player/player-boundary.test.ts).
 import type { HlsLibrary } from "./attach-hls";
 
@@ -58,6 +59,51 @@ export function readHlsError(data: unknown, errorTypes: HlsLibrary["ErrorTypes"]
   if (data.type !== errorTypes.NETWORK_ERROR) return { kind: "failed", status: null, at };
   const status = statusOf(data);
   return isRefusal(status) ? { kind: "refused", status, at } : { kind: "failed", status, at };
+}
+
+/**
+ * A non-fatal hls.js error the player acts on (task 4.2.7a): refused for 401, 403 and 429, or
+ * failed for a 0, which counts only if the renewal is due or the session has expired, and only the
+ * caller knows that. `at` is as in FatalHlsError.
+ */
+export type NonFatalRefusal =
+  | { readonly kind: "refused"; readonly status: HlsRefusalStatus; readonly at: number | null }
+  | { readonly kind: "failed"; readonly status: 0; readonly at: number | null };
+
+/**
+ * Whether hls.js has no rendition left to switch to: the errorAction its error controller left is
+ * there, with no nextAutoLevel. ErrorActionFlags says so too, but it is a const enum, which
+ * isolatedModules can't read as a value; hls-names.test.ts pins nextAutoLevel instead.
+ */
+function noRenditionLeft(data: Fields): boolean {
+  const action = data.errorAction;
+  return isFields(action) && action.nextAutoLevel === undefined;
+}
+
+/**
+ * Whether hls.js is waiting for the connection: offline, it retries a 0 in place, with no
+ * nextAutoLevel though renditions may be left, and marks the error so before the player hears
+ * (base-stream-controller.ts:2206-2218, base-playlist-controller.ts:436-442). It carries on by
+ * itself when the connection returns, which stopLoad would cancel (D3). hls-names.test.ts pins
+ * the value.
+ */
+const waitsForConnection = (data: Fields): boolean => data.reason === "offline";
+
+/**
+ * Reads a non-fatal hls.js ERROR event the player acts on before hls.js turns it fatal (D3, revised
+ * 2026-12-03, board D3R): a network error with no rendition left and status 401, 403, 429 or 0.
+ * hls.js would retry those for 3 to 30 s first. Anything else is null: while a rendition is left,
+ * hls.js's switch can heal a segment missing from one rendition; while it waits for the
+ * connection, it carries on by itself; a 5xx or another status gets hls.js's own retries; a load
+ * that stopLoad aborted has no status; and a fatal error is readHlsError's.
+ */
+export function readNonFatalRefusal(data: unknown, errorTypes: HlsLibrary["ErrorTypes"]): NonFatalRefusal | null {
+  if (!isFields(data) || data.fatal !== false || data.type !== errorTypes.NETWORK_ERROR) return null;
+  if (!noRenditionLeft(data) || waitsForConnection(data)) return null;
+  const status = statusOf(data);
+  const at = fragmentStart(data);
+  if (isRefusal(status)) return { kind: "refused", status, at };
+  return status === 0 ? { kind: "failed", status: 0, at } : null;
 }
 
 /** The error screen for a status (D3): d for 401, c for 429, b for 503, and a for any other status or none. */

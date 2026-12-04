@@ -1,5 +1,5 @@
-// The lecture video player's markup (plan task 4.1), from the real component. Jest runs in node,
-// with no DOM, so this renders it to HTML as a server would, where effects never run:
+// The lecture video player's markup (plan tasks 4.1 and 4.2.8), from the real component. Jest runs
+// in node, with no DOM, so this renders it to HTML as a server would, where effects never run:
 // hls-player-effect.test.ts runs the effect by hand, start-hls-player.test.ts tests what it starts,
 // and player-boundary.test.ts holds it to its form. React running the effect, and real playback,
 // first happen in a browser, in task 4.2's work against a ready video and task 4.5's device checks.
@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Hls from "hls.js";
 import { HlsPlayer } from "@/components/lesson/hls-player";
+import type { Playback, PlayerLink } from "@/lib/player/hls-controller";
 import { PLAYLIST_SRC } from "./fixtures/fake-hls";
 
 // A stand-in, so loading the component never loads hls.js, with calls that show.
@@ -17,15 +18,58 @@ jest.mock("hls.js", () => ({ __esModule: true, default: Object.assign(jest.fn(),
 (globalThis as { React?: typeof React }).React = React;
 
 const mockedHls = Hls as unknown as jest.Mock & { readonly isSupported: jest.Mock };
-const render = (): string => renderToStaticMarkup(createElement(HlsPlayer, { src: PLAYLIST_SRC, title: "Week 1: Welcome" }));
+
+const PLAYBACK: Playback = { src: PLAYLIST_SRC, resume: "start" };
+// A server render runs no effect, so nothing here reaches the link.
+const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
+// A poster as posterUrl (page-actions.ts) builds it: the poster route's path and the session's version.
+const POSTER = "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef";
+
+const render = (poster?: string, playback: Playback | null = PLAYBACK): string =>
+  renderToStaticMarkup(createElement(HlsPlayer, { playback, link: LINK, poster, title: "Week 1: Welcome" }));
+
+/** The video's classes, with the &amp; React writes for each & read back. */
+const videoClasses = (markup: string): readonly string[] =>
+  (/ class="([^"]*)"/.exec(markup)?.[1] ?? "").replace(/&amp;/g, "&").split(" ");
 
 describe("HlsPlayer", () => {
   it("renders a video with the browser's own controls, played inline, named by the lesson's title", () => {
-    expect(render()).toBe('<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black"></video>');
+    expect(render()).toBe(
+      '<video controls="" playsinline="" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>',
+    );
+  });
+
+  it("renders the video with the poster and the lesson's title", () => {
+    expect(render(POSTER)).toBe(
+      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>`,
+    );
+  });
+
+  // posterUrl gives undefined for a lesson without a poster; the video then shows its black
+  // background until it plays.
+  it("renders no poster attribute without one", () => {
+    expect(render()).not.toMatch(/\sposter=/);
+    expect(render(undefined)).not.toMatch(/\sposter=/);
+  });
+
+  // During an error the box around the video is invisible (D5), and visibility passes down even in
+  // full screen, where only the video shows. Without this variant, an error would blank the video
+  // and its controls there; with it, the learner can still leave full screen.
+  it("keeps the video visible in full screen", () => {
+    expect(videoClasses(render(POSTER))).toContain("[&:fullscreen]:visible");
+  });
+
+  // The container passes a null request in every error and while it reads the lesson again, and
+  // that is when the class above matters: the video must stay, since unmounting it would take the
+  // learner out of full screen (D5).
+  it("keeps the same video, poster and full-screen class when the request is null", () => {
+    expect(render(POSTER, null)).toBe(
+      `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible"></video>`,
+    );
   });
 
   it("leaves hls.js alone until a browser runs the effect", () => {
-    render();
+    render(POSTER);
     expect(mockedHls).not.toHaveBeenCalled();
     expect(mockedHls.isSupported).not.toHaveBeenCalled();
   });
