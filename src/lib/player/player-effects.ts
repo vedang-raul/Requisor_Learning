@@ -5,12 +5,13 @@
 // window. They decide nothing about the player: each turns time passing, an answer or a page event
 // into one of the reducer's actions (player-state.ts), which decides what it means, except
 // exitFullscreenFor, which carries out what the reducer decided for a new version. No React here,
-// and nothing logs (D14).
+// and nothing logs (D14). Since task 4.2.13b, the session request for a renewal or a refusal has a
+// time limit, on a timer requestPlaybackSession sets with the global setTimeout.
 import type { PlayerLink } from "./hls-controller";
 import { requestLessonReread } from "./lesson-reread";
 import { focusQuietly, leaveFullscreen } from "./page-actions";
 import { requestPlaybackSession, type FetchFn } from "./playback-session";
-import type { PlayerAction, PlayerPhase, SessionRequest } from "./player-state";
+import type { PlayerAction, PlayerPhase, RequestReason, SessionRequest } from "./player-state";
 import type { ClockReading, RenewalClock } from "./renewal";
 
 /** How a helper hands the reducer an action. useReducer's dispatch fits it. */
@@ -88,6 +89,17 @@ const REREAD_TIMEOUT_MS = 15_000;
 // The phases P2 shows in. player-state.ts keeps the same set unexported, and
 // player-effects.test.ts checks the two agree, through viewOf and the reducer's slow.
 const LOADING_PHASES: ReadonlySet<PlayerPhase> = new Set<PlayerPhase>(["opening", "starting", "rereading"]);
+// A renewal's request, and the one a refusal sends (Y18, task 4.2.13b). While one is out nothing
+// else asks, and a refusal only marks hls.js halted, so one a held connection never answered would
+// leave the video spinning with no Try again. After 20 s it ends as failed, which the reducer maps
+// as any failure: a renewal tries again 30 s on while hls.js still plays, and otherwise P4 a shows.
+// Mostly they go out with no P2 on screen, while the video plays or waits for play, but one can go
+// out while P2 shows: a refusal's in opening or starting, or a renewal sent on a play before the
+// first frame. One never answered then ends P2 in P4 a after 20 s, a refusal's always and a
+// renewal's once a refusal has halted hls.js: the one exception to decision 24's rule of no hard
+// limit on loading. Open, play and retry keep that rule: after 10 s, P2 says it is still loading.
+const BACKGROUND_REQUEST_LIMIT_MS = 20_000;
+const BACKGROUND_REASONS: ReadonlySet<RequestReason> = new Set<RequestReason>(["renew", "refused"]);
 
 const NOTHING: Cleanup = () => undefined;
 
@@ -107,13 +119,16 @@ function delayUntil(mark: ClockReading, at: ClockReading): number {
  * clocks read as it arrives, which is when the renewal counts from (D2). The cleanup aborts it.
  * An aborted request comes back as failed, and must not reach the reducer: in Strict Mode the effect
  * runs twice for one request, so the aborted first run's answer carries the live request's id. So
- * once the signal has aborted, the answer is dropped, however good.
+ * once the signal has aborted, the answer is dropped, however good. A renewal's or a refusal's
+ * request also ends as failed after BACKGROUND_REQUEST_LIMIT_MS; that leaves this signal as it was,
+ * so the failure goes on to the reducer.
  */
 export function runSessionRequest({ request, lessonId, fetchFn, now, dispatch }: SessionRequestInput): Cleanup {
   if (request === null) return NOTHING;
   const controller = new AbortController();
   const { signal } = controller;
-  void requestPlaybackSession(lessonId, signal, fetchFn).then((result) => {
+  const limitMs = BACKGROUND_REASONS.has(request.reason) ? BACKGROUND_REQUEST_LIMIT_MS : undefined;
+  void requestPlaybackSession(lessonId, signal, fetchFn, limitMs).then((result) => {
     if (!signal.aborted) dispatch({ type: "session", id: request.id, result, at: now() });
   });
   return () => controller.abort();

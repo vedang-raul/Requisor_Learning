@@ -2,7 +2,8 @@
 // GET /api/media/lessons/<lessonId>/playback/, is this app's own, but its answer goes into hls.js
 // and the video's poster, so only the exact shapes the route sends get through. Nothing here
 // throws: every way a request can end comes back as a result the player maps to a state (D3).
-// fetch comes in as an argument, so the tests need no network.
+// fetch comes in as an argument, so the tests need no network. Since task 4.2.13b, the caller can
+// give a request a time limit.
 
 /** A checked playback session: what the player takes from the route's answer. */
 export type PlaybackSession = {
@@ -106,6 +107,30 @@ export function readPlaybackSession(body: unknown): PlaybackSession | null {
   return { src, poster, expiresAt, version };
 }
 
+/** A request's own signal under a time limit, and what undoes the limit once the request settles. */
+type Limit = { readonly signal: AbortSignal; readonly release: () => void };
+
+/**
+ * A signal of the request's own that aborts when the caller's does, at once if it already has, or
+ * when limitMs has passed. Built by hand because Safari 15 is in scope (Y17): AbortSignal.any came
+ * in Safari 17.4 and AbortSignal.timeout in Safari 16. release clears the timer and takes the
+ * listener off the caller's signal, which can outlive the request.
+ */
+function limitTo(limitMs: number, signal: AbortSignal): Limit {
+  const controller = new AbortController();
+  const stop = (): void => controller.abort();
+  signal.addEventListener("abort", stop);
+  if (signal.aborted) stop();
+  const timer = setTimeout(stop, limitMs);
+  return {
+    signal: controller.signal,
+    release: () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    },
+  };
+}
+
 /**
  * Asks the route for the lesson's playback session, never from a cache, with the session cookie
  * and the caller's signal. It never follows a redirect (security review F2): one would hand the
@@ -114,15 +139,27 @@ export function readPlaybackSession(body: unknown): PlaybackSession | null {
  * server's clock, any other status gives refused with that status, and everything else gives
  * failed: an id sessionPath refuses, which is never asked for, a network error, a redirect, an
  * abort, or a body that isn't JSON or isn't a session. The caller tells an abort apart by its own
- * signal.
+ * signal. With limitMs (task 4.2.13b), a request not settled that many milliseconds on, its body
+ * included, is aborted and gives failed too. Only its own signal aborts then, not the caller's,
+ * so the caller counts it as a failure, not as its own abort.
  */
-export async function requestPlaybackSession(lessonId: string, signal: AbortSignal, fetchFn: FetchFn = fetch): Promise<SessionResult> {
+export async function requestPlaybackSession(
+  lessonId: string,
+  signal: AbortSignal,
+  fetchFn: FetchFn = fetch,
+  limitMs?: number,
+): Promise<SessionResult> {
+  const limit = limitMs === undefined ? null : limitTo(limitMs, signal);
   try {
-    const response = await fetchFn(sessionPath(lessonId), { method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error", signal });
+    const response = await fetchFn(sessionPath(lessonId), {
+      method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error", signal: limit?.signal ?? signal,
+    });
     if (!response.ok) return { kind: "refused", status: response.status };
     const session = readPlaybackSession(await response.json());
     return session === null ? FAILED : { kind: "ok", session, serverNow: serverNowOf(response.headers) };
   } catch {
     return FAILED;
+  } finally {
+    limit?.release();
   }
 }

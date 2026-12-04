@@ -3,10 +3,11 @@
 // own Response objects. The route's answer is built as route.ts:52-58 builds it, with the server's own
 // link and token helpers, so a change to those helpers fails here too. route.ts itself isn't run:
 // its field names and its toISOString call are copied below, so a change there still passes here.
-// Only a check in the route's own test could catch that.
+// Only a check in the route's own test could catch that. Task 4.2.13b added a time limit, which is
+// a setTimeout, so its tests run on Jest's fake timers.
 import { createSecretKey } from "node:crypto";
 import {
-  readPlaybackSession, requestPlaybackSession, sessionPath, type FetchFn, type PlaybackSession,
+  readPlaybackSession, requestPlaybackSession, sessionPath, type FetchFn, type PlaybackSession, type SessionResult,
 } from "@/lib/player/playback-session";
 import { MASTER_PLAYLIST, mediaVersion, playlistPath, posterPath } from "@/lib/server/media/playback-links";
 import { issuePlaybackToken } from "@/lib/server/media/playback-token";
@@ -358,5 +359,186 @@ describe("requestPlaybackSession", () => {
     const results = await Promise.all(fetches.map((fetchFn) => requestPlaybackSession(LESSON, anySignal(), fetchFn)));
     expect(results.map(({ kind }) => kind)).toEqual(["ok", "refused", "failed", "failed"]);
     expect(spies.flatMap((spy) => spy.mock.calls)).toEqual([]);
+  });
+});
+
+/**
+ * A stand-in for fetch that never answers. Like the browser's fetch, it rejects with the signal's
+ * reason once the signal aborts, at once if it already has. It writes down each call.
+ */
+function unanswered(): { readonly fetchFn: FetchFn; readonly calls: readonly FetchCall[] } {
+  const calls: FetchCall[] = [];
+  const fetchFn: FetchFn = (url, init) => {
+    calls.push([url, init]);
+    return new Promise<Response>((_resolve, reject) => {
+      if (init.signal?.aborted) reject(init.signal.reason);
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    });
+  };
+  return { fetchFn, calls };
+}
+
+/**
+ * A stand-in for fetch whose answer comes at once but whose body never ends, as on a connection
+ * held partway through. Like the browser's, the body fails with the signal's reason once it aborts.
+ */
+const stalledBody: FetchFn = (_url, init) => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+  start(stream) {
+    stream.enqueue(new TextEncoder().encode('{"src":'));
+    init.signal?.addEventListener("abort", () => stream.error(init.signal?.reason));
+  },
+})));
+
+/** A stand-in for fetch that holds its one request until the test answers it. */
+function answerLater(): { readonly fetchFn: FetchFn; readonly answer: (response: Response) => void } {
+  let answer: (response: Response) => void = () => undefined;
+  const fetchFn: FetchFn = () => new Promise<Response>((resolve) => {
+    answer = resolve;
+  });
+  return { fetchFn, answer: (response) => answer(response) };
+}
+
+/**
+ * Reads the request's result without waiting for it: undefined while it is out. A rejection is
+ * kept as { threw }, so a request that throws, which it promises never to do, fails the test
+ * instead of slipping by.
+ */
+function resultOf(request: Promise<SessionResult>): () => unknown {
+  let result: unknown;
+  void request.then(
+    (settled) => {
+      result = settled;
+    },
+    (error: unknown) => {
+      result = { threw: error };
+    },
+  );
+  return () => result;
+}
+
+/** Lets every promise callback run, on Jest's fake timers, without moving their clock. */
+const settle = (): Promise<void> => jest.advanceTimersByTimeAsync(0);
+
+/** Takes AbortSignal.any and AbortSignal.timeout away, as Safari 15 lacks both, and returns what puts them back. */
+function withoutNewerAbortSignals(): () => void {
+  const saved = (["any", "timeout"] as const).map((name) => [name, Object.getOwnPropertyDescriptor(AbortSignal, name)] as const);
+  saved.forEach(([name]) => Reflect.deleteProperty(AbortSignal, name));
+  return () => saved.forEach(([name, descriptor]) => descriptor && Object.defineProperty(AbortSignal, name, descriptor));
+}
+
+// Task 4.2.13b (Y18): a time limit, which the caller sets for a renewal's and a refusal's requests.
+// Safari 15 is in scope (Y17), so the limit runs on an AbortController of the module's own, never
+// on AbortSignal.any (Safari 17.4) or AbortSignal.timeout (Safari 16). The limit is a setTimeout,
+// so these tests run on Jest's fake timers and count the live ones with jest.getTimerCount().
+describe("requestPlaybackSession with a time limit", () => {
+  const SECOND = 1000;
+  // Any limit will do: player-effects.ts sets 20 s for renewals and refusals, and its test pins that.
+  const LIMIT_MS = 5 * SECOND;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it("a request with a time limit that gets no answer ends as failed when the limit passes", async () => {
+    const { fetchFn, calls } = unanswered();
+    const caller = new AbortController();
+    const result = resultOf(requestPlaybackSession(LESSON, caller.signal, fetchFn, LIMIT_MS));
+    await jest.advanceTimersByTimeAsync(LIMIT_MS - 1);
+    expect(result()).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(result()).toEqual({ kind: "failed" });
+    expect(jest.getTimerCount()).toBe(0);
+    // The same request as without a limit, on a signal of its own. The limit aborted that one, not
+    // the caller's, which is how the caller tells a request the limit ended from one it aborted.
+    expect(calls).toHaveLength(1);
+    const [[url, { signal: sent, ...settings }]] = calls;
+    expect(url).toBe("/api/media/lessons/intro-course-lesson-1/playback/");
+    expect(settings).toStrictEqual({ method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error" });
+    expect([sent === caller.signal, sent?.aborted, caller.signal.aborted]).toEqual([false, true, false]);
+    // The limit lasts until the body has been read: an answer whose body never ends fails at it too.
+    const stalled = resultOf(requestPlaybackSession(LESSON, caller.signal, stalledBody, LIMIT_MS));
+    await jest.advanceTimersByTimeAsync(LIMIT_MS - 1);
+    expect(stalled()).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(stalled()).toEqual({ kind: "failed" });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("a request with a time limit that is answered in time leaves no timer behind", async () => {
+    // A session, and a refusal, which returns before the body is read: both must release the limit.
+    const answers: ReadonlyArray<readonly [response: Response, result: SessionResult]> = [
+      [Response.json(ROUTE_ANSWER), { kind: "ok", session: SESSION, serverNow: null }],
+      [Response.json({ error: "Not found." }, { status: 404 }), { kind: "refused", status: 404 }],
+    ];
+    for (const [response, result] of answers) {
+      const { fetchFn, answer } = answerLater();
+      const caller = new AbortController();
+      const added = jest.spyOn(caller.signal, "addEventListener");
+      const removed = jest.spyOn(caller.signal, "removeEventListener");
+      const request = requestPlaybackSession(LESSON, caller.signal, fetchFn, LIMIT_MS);
+      // While it is out, the limit is one live timer.
+      expect(jest.getTimerCount()).toBe(1);
+      await jest.advanceTimersByTimeAsync(LIMIT_MS - 1);
+      answer(response);
+      await expect(request).resolves.toEqual(result);
+      expect(jest.getTimerCount()).toBe(0);
+      // Its one listener comes off the caller's signal as it went on, so a signal that outlives the
+      // request keeps nothing of it.
+      expect(added.mock.calls).toStrictEqual([["abort", expect.any(Function)]]);
+      expect(removed.mock.calls).toStrictEqual([["abort", added.mock.calls[0][1]]]);
+      expect(caller.signal.aborted).toBe(false);
+    }
+  });
+
+  it("the caller's abort still ends a request with a time limit, and clears its timer", async () => {
+    const { fetchFn, calls } = unanswered();
+    const caller = new AbortController();
+    const result = resultOf(requestPlaybackSession(LESSON, caller.signal, fetchFn, LIMIT_MS));
+    await jest.advanceTimersByTimeAsync(SECOND);
+    expect([result(), jest.getTimerCount()]).toEqual([undefined, 1]);
+    caller.abort();
+    // A second later, well before the limit: the abort went on to the request's own signal.
+    await jest.advanceTimersByTimeAsync(SECOND);
+    expect(result()).toEqual({ kind: "failed" });
+    expect(calls[0][1].signal?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    // A caller's signal that has already aborted ends the request at once.
+    const late = unanswered();
+    const lateResult = resultOf(requestPlaybackSession(LESSON, caller.signal, late.fetchFn, LIMIT_MS));
+    await settle();
+    expect(lateResult()).toEqual({ kind: "failed" });
+    expect(late.calls[0][1].signal?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("a request with a time limit works without AbortSignal.any or AbortSignal.timeout", async () => {
+    const restore = withoutNewerAbortSignals();
+    try {
+      expect(["any", "timeout"].filter((name) => name in AbortSignal)).toEqual([]);
+      // The limit ends it.
+      const limited = unanswered();
+      const byLimit = resultOf(requestPlaybackSession(LESSON, new AbortController().signal, limited.fetchFn, LIMIT_MS));
+      await jest.advanceTimersByTimeAsync(LIMIT_MS - 1);
+      expect(byLimit()).toBeUndefined();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(byLimit()).toEqual({ kind: "failed" });
+      // The caller's abort ends it.
+      const caller = new AbortController();
+      const aborted = unanswered();
+      const byCaller = resultOf(requestPlaybackSession(LESSON, caller.signal, aborted.fetchFn, LIMIT_MS));
+      await settle();
+      expect(byCaller()).toBeUndefined();
+      caller.abort();
+      await settle();
+      expect(byCaller()).toEqual({ kind: "failed" });
+      expect([limited.calls.length, aborted.calls.length, jest.getTimerCount()]).toEqual([1, 1, 0]);
+    } finally {
+      restore();
+    }
+    expect([typeof AbortSignal.any, typeof AbortSignal.timeout]).toEqual(["function", "function"]);
   });
 });

@@ -12,10 +12,12 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
   video is replaced while someone watches, it starts again from the beginning with the note "This
   video was updated, so it starts from the beginning."; if it can't play, a plain message says
-  why, with one button to try again or sign in; if it can no longer play because the lesson itself
-  changed, it shows what the lesson is now, with the note "This lesson was updated." above a
-  YouTube video, reading or code lesson. Playback needs the media pipeline on (`MEDIA_PIPELINE`);
-  with it off, such a lesson says videos aren't available right now. No database change.
+  why, with one button to try again or sign in, and when the video waits for fresh playback links
+  that don't come within 20 seconds, it shows that message instead of spinning for ever; if it can
+  no longer play because the lesson itself changed, it shows what the lesson is now, with the note
+  "This lesson was updated." above a YouTube video, reading or code lesson. Playback needs the media
+  pipeline on (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right
+  now. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now

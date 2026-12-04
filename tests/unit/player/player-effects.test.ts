@@ -5,9 +5,11 @@
 // test answers it, a clock that reads what the test says, an EventTarget for the window, and plain
 // objects for the document, the video and the frame. The session request is the real one, watched,
 // and so is the re-read, with a fresh guard for each test, so a test sees what a helper handed
-// them and what came back.
+// them and what came back. Task 4.2.13b's time limit on the session request for a renewal or a
+// refusal is tested in player-effects-time-limit.test.ts, and the helpers both files use are in
+// fixtures/effects-fixtures.ts.
 import { LESSON_DATA_CHANGED, guardedLessonReread, requestLessonReread, type LessonReread } from "@/lib/player/lesson-reread";
-import { requestPlaybackSession, type FetchFn, type PlaybackSession, type SessionResult } from "@/lib/player/playback-session";
+import type { FetchFn, PlaybackSession, SessionResult } from "@/lib/player/playback-session";
 import {
   exitFullscreenFor,
   noteMediaChange,
@@ -32,6 +34,24 @@ import {
 } from "@/lib/player/player-state";
 import { renewalClock, type ClockReading, type RenewalClock } from "@/lib/player/renewal";
 import { PLAYLIST_SRC } from "./fixtures/fake-hls";
+import {
+  DAY,
+  HOUR,
+  LESSON,
+  MINUTE,
+  OPENED,
+  SECOND,
+  SERVER_NOW,
+  after,
+  answerOf,
+  clockAt,
+  dispatched,
+  dispatcher,
+  holdingFetch,
+  reading,
+  sessionRequests,
+  signalOf,
+} from "./fixtures/effects-fixtures";
 
 // The real session request, watched, so a test can wait for what it came back with.
 jest.mock("@/lib/player/playback-session", () => {
@@ -48,7 +68,6 @@ jest.mock("@/lib/player/lesson-reread", () => {
   return { ...actual, requestLessonReread: jest.fn((win: Pick<EventTarget, "dispatchEvent">, mono: number) => mockGuard(win, mono)) };
 });
 
-const sessionRequests = jest.mocked(requestPlaybackSession);
 const rereads = jest.mocked(requestLessonReread);
 
 beforeEach(() => {
@@ -57,20 +76,6 @@ beforeEach(() => {
   rereads.mockClear();
 });
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
-const LESSON = "lesson-1";
-// The server's clock when the first answer left it, as its Date header gives it.
-const SERVER_NOW = Date.parse("2026-12-03T17:00:00.000Z");
-
-// Frozen, so a helper that wrote into a reading would throw.
-const reading = (wall: number, mono: number): ClockReading => Object.freeze({ wall, mono });
-// When the first answer arrived, on a computer whose wall clock agrees with the server's.
-const OPENED = reading(SERVER_NOW, 4_000);
-// A reading the given milliseconds after another, on both clocks.
-const after = (ms: number, from: ClockReading = OPENED): ClockReading => reading(from.wall + ms, from.mono + ms);
 // That answer's 600 s session renews 540 s after it arrived (renewal.ts).
 const CLOCK: RenewalClock = renewalClock("2026-12-03T17:10:00.000Z", SERVER_NOW, OPENED);
 
@@ -90,13 +95,6 @@ const PHASES = Object.keys({
 } satisfies Record<PlayerPhase, true>) as readonly PlayerPhase[];
 
 type SessionAnswer = Extract<PlayerAction, { readonly type: "session" }>;
-type Dispatch = jest.Mock<void, [action: PlayerAction]>;
-
-const dispatcher = (): Dispatch => jest.fn<void, [action: PlayerAction]>();
-const dispatched = (dispatch: Dispatch): readonly PlayerAction[] => dispatch.mock.calls.map(([action]) => action);
-
-/** A stand-in for the container's clock: it reads the reading given, until the test sets another. */
-const clockAt = (at: ClockReading): jest.Mock<ClockReading, []> => jest.fn((): ClockReading => at);
 
 type FakeTimers = {
   readonly setTimer: jest.Mock<number, [callback: () => void, ms: number]>;
@@ -131,36 +129,6 @@ function fakeTimers(): FakeTimers {
     });
   };
   return { setTimer, clearTimer, advance, live: () => live.size };
-}
-
-type HeldRequest = { readonly url: string; readonly init: RequestInit; readonly answer: (response: Response) => void };
-
-/**
- * A stand-in for fetch that holds each request until the test answers it. Like the browser's
- * fetch, it rejects with the signal's reason once the signal aborts, unless it has answered already.
- */
-function holdingFetch(): { readonly fetchFn: FetchFn; readonly held: readonly HeldRequest[] } {
-  const held: HeldRequest[] = [];
-  const fetchFn: FetchFn = (url, init) => new Promise<Response>((resolve, reject) => {
-    held.push({ url, init, answer: resolve });
-    init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
-  });
-  return { fetchFn, held };
-}
-
-/** Checks the helper asked for that many sessions: a failed expectation, not a throw, when it asked for fewer. */
-const expectAsked = (count: number): void => expect(sessionRequests.mock.calls.length).toBeGreaterThanOrEqual(count);
-
-/** What the watched session request at the index came back with, once it has. */
-function answerOf(index: number): Promise<SessionResult> {
-  expectAsked(index + 1);
-  return sessionRequests.mock.results[index].value;
-}
-
-/** The signal the helper handed the session request at the index. */
-function signalOf(index: number): AbortSignal {
-  expectAsked(index + 1);
-  return sessionRequests.mock.calls[index][1];
 }
 
 type Listener = (event: Event) => void;
@@ -268,7 +236,8 @@ describe("runSessionRequest", () => {
     const { fetchFn, held } = holdingFetch();
     const now = clockAt(after(2 * SECOND));
     const dispatch = dispatcher();
-    runSessionRequest({ request: { id: 3, reason: "renew" }, lessonId: LESSON, fetchFn, now, dispatch });
+    // A request with no time limit, so fetch gets the effect's own signal (task 4.2.13b).
+    runSessionRequest({ request: { id: 3, reason: "open" }, lessonId: LESSON, fetchFn, now, dispatch });
     // The real session request, for this lesson, with this fetch and a live signal of its own.
     expect(sessionRequests).toHaveBeenCalledTimes(1);
     const [[lessonId, signal, sentFetch]] = sessionRequests.mock.calls;
