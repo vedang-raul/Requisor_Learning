@@ -254,7 +254,7 @@ function LearnView() {
     syncCompletion(lesson.id, course.slug, nowCompleting);
   };
 
-  // Called by VideoEmbed when the YouTube video finishes playing
+  // Called by VideoEmbed when the lesson's video, an uploaded one or a YouTube one, finishes playing
   const onVideoEnded = () => {
     if (!state.progress[lesson.id]?.completed) {
       const { courseCompleted } = toggleComplete(course.slug, lesson.id);
@@ -378,10 +378,15 @@ function LearnView() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_340px]">
         {/* Main column */}
         <div className="min-w-0 space-y-5">
+          {/* Keyed by the lesson: lessons switch through the search params, which keep the page's
+              state, so without the key a video's state and session would carry over (plan D5). */}
           <VideoEmbed
+            key={lesson.id}
             youtubeId={lesson.youtubeId}
             title={lesson.title}
             format={lesson.format}
+            lessonId={lesson.id}
+            media={lesson.media}
             resourceUrl={lesson.format === "reading" ? lesson.resources[0]?.url : undefined}
             body={lesson.format === "reading" || lesson.format === "code-tutorial" ? lesson.body : undefined}
             bodyFileUrl={lesson.format === "reading" ? lesson.bodyFileUrl : undefined}

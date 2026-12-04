@@ -1,10 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import dynamic from "next/dynamic";
 import { extractYouTubeId, isPlaceholder } from "@/lib/utils";
+import type { Lesson } from "@/lib/types";
 import { ExternalLink, FileText, Loader2, MonitorPlay } from "lucide-react";
 import { LessonMarkdown } from "@/components/ui/lesson-markdown";
+import { UploadedVideo } from "@/components/lesson/uploaded-video/uploaded-video";
+import { useLessonReread } from "@/components/lesson/uploaded-video/use-lesson-reread";
+import { VideoNote } from "@/components/lesson/uploaded-video/video-note";
+import { rereadNoteShown, type LessonView } from "@/lib/player/lesson-reread";
+import { focusQuietly } from "@/lib/player/page-actions";
+import { PLAYER_WORDS } from "@/lib/player/player-words";
 
 // CodeMirror touches the DOM at mount time — load it client-only.
 const CodePlayground = dynamic(
@@ -66,6 +73,8 @@ export function VideoEmbed({
   language,
   resourceUrl,
   onEnded,
+  media,
+  lessonId,
 }: {
   youtubeId: string;
   title: string;
@@ -77,8 +86,12 @@ export function VideoEmbed({
   starterCode?: string;
   /** "code-tutorial" lessons only: which runtime powers the editor. Defaults to "python". */
   language?: "python" | "javascript";
-  /** Called when the YouTube video reaches the end. */
+  /** Called when the video, an uploaded one or a YouTube one, reaches the end. */
   onEnded?: () => void;
+  /** The lesson's uploaded video, present once it is ready to play. */
+  media?: Lesson["media"];
+  /** The lesson whose playback sessions an uploaded video asks for. */
+  lessonId?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
@@ -90,6 +103,11 @@ export function VideoEmbed({
   const onEndedRef = useRef(onEnded);
   useEffect(() => { onEndedRef.current = onEnded; }, [onEnded]);
 
+  // The YouTube frame, made in containerRef's div. It runs again for each lesson too, though it
+  // reads no lesson id: in a VideoEmbed kept across lessons, the note's state is each lesson's, so
+  // a switch can add or drop withNote's wrapper, which mounts a new, empty div that only this
+  // effect fills (task 4.2.16a, from 4.2.16a's review S1). The learn page keys VideoEmbed by the
+  // lesson, so there lessonId never changes.
   useEffect(() => {
     if (format !== "video" || !normalizedVideoId) return;
     let cancelled = false;
@@ -148,10 +166,43 @@ export function VideoEmbed({
       playerRef.current?.destroy();
       playerRef.current = null;
     };
-  }, [normalizedVideoId, format]);
+  }, [normalizedVideoId, format, lessonId]);
+
+  // P7, "This lesson was updated.", after a refused session (task 4.2.16; D7, D12, D16). Asked for
+  // here with the other hooks, before any branch returns, so every render asks for the same ones;
+  // about this lesson, so a VideoEmbed kept across lessons keeps each one's note to it (task 4.2.16a).
+  const { reread, dismissed, markReread, dismiss } = useLessonReread(lessonId);
+  const wrapper = useRef<HTMLDivElement>(null);
+
+  /**
+   * The lesson's own markup, in a wrapper with the note's region above it whenever the uploaded
+   * player shows or the lesson was read again; otherwise as it is. The uploaded player has the
+   * wrapper from the start, so the re-read its refusal starts changes nothing above it, and React
+   * never remounts it, which would ask for a session again (security review F2c part 2, note 1).
+   * After a re-read the wrapper stays while that lesson shows, through Dismiss too, so the lesson
+   * under the note isn't remounted either: a remounted YouTube frame would come back empty. Where a
+   * mount keeps VideoEmbed across lessons, a lesson switch can add or drop the wrapper, and the
+   * YouTube effect, which runs again for each lesson, fills the new frame. The region is always in
+   * the wrapper, so screen readers announce the note when it comes (D7); it shows only where
+   * rereadNoteShown says. Dismiss hides it and moves focus to the wrapper, since the button that had
+   * focus goes (D16).
+   */
+  const withNote = (view: LessonView, content: ReactElement): ReactElement => {
+    if (view !== "uploaded" && !reread) return content;
+    const onDismiss = (): void => {
+      dismiss();
+      focusQuietly(wrapper.current);
+    };
+    return (
+      <div ref={wrapper} tabIndex={-1}>
+        <VideoNote message={rereadNoteShown(view, { reread, dismissed }) ? PLAYER_WORDS.lessonUpdated : null} onDismiss={onDismiss} className="mb-3" />
+        {content}
+      </div>
+    );
+  };
 
   if (format === "code-tutorial") {
-    return (
+    return withNote("code", (
       <div className="space-y-4">
         {body?.trim() && (
           <div className="glass w-full rounded-2xl p-6">
@@ -160,20 +211,20 @@ export function VideoEmbed({
         )}
         <CodePlayground language={language ?? "python"} starterCode={starterCode} />
       </div>
-    );
+    ));
   }
 
   if (format === "reading" && body?.trim()) {
-    return (
+    return withNote("reading", (
       <div className="glass w-full rounded-2xl p-6">
         <LessonMarkdown content={body} />
       </div>
-    );
+    ));
   }
 
   /* Reading lesson — viewable attached PDF/TXT, rendered inline */
   if (format === "reading" && bodyFileUrl) {
-    return (
+    return withNote("reading", (
       <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-soft">
         <iframe src={bodyFileUrl} title={title} className="h-[70vh] w-full" />
         <a
@@ -185,12 +236,12 @@ export function VideoEmbed({
           Open in a new tab <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
       </div>
-    );
+    ));
   }
 
   /* Reading lesson */
   if (format === "reading") {
-    return (
+    return withNote("reading", (
       <div className="glass flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-2xl text-center">
         <div className="rounded-2xl bg-primary/15 p-4">
           <FileText className="h-10 w-10 text-primary" />
@@ -210,12 +261,24 @@ export function VideoEmbed({
           </a>
         )}
       </div>
-    );
+    ));
+  }
+
+  /* Uploaded lecture video */
+  // A ready one comes with the placeholder id (lesson-video-mask.ts), so this goes before the
+  // placeholder. media goes through as the catalog holds it: a copy would be a new object on each
+  // render, which UploadedVideo takes for a changed video, so any render would end a re-read early
+  // (security review F2b, follow-up for 4.2.15).
+  if (media?.status === "ready" && lessonId) {
+    // Keyed by the lesson, so a lesson switch remounts the player wherever VideoEmbed is mounted,
+    // not only where the page keys it; a lesson id never changes on a catalog reload, so no reload
+    // remounts it (security review F2c part 3a, note 1; F2b, note 1). The wrapper has no key.
+    return withNote("uploaded", <UploadedVideo key={lessonId} lessonId={lessonId} title={title} media={media} onEnded={onEnded} onRefused={markReread} />);
   }
 
   /* Placeholder — video not yet uploaded */
   if (isPlaceholder(youtubeId) || !normalizedVideoId) {
-    return (
+    return withNote("placeholder", (
       <div className="glass flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-2xl text-center">
         <div className="rounded-2xl bg-primary/15 p-4">
           <MonitorPlay className="h-10 w-10 text-primary" />
@@ -225,11 +288,11 @@ export function VideoEmbed({
           This lesson doesn&apos;t have a video yet.
         </p>
       </div>
-    );
+    ));
   }
 
   /* Real YouTube video — YT IFrame API manages the iframe inside the div */
-  return (
+  return withNote("youtube", (
     <div className="overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-soft">
       <div className="relative aspect-video w-full">
         <div ref={containerRef} className="h-full w-full" />
@@ -264,5 +327,5 @@ export function VideoEmbed({
         Open {title} on YouTube <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
       </a>
     </div>
-  );
+  ));
 }

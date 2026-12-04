@@ -25,8 +25,15 @@ export type LessonReread = (win: Pick<EventTarget, "dispatchEvent">, mono: numbe
  * A re-read with a guard of its own (security review F2b, note 1). The session route answers its
  * 404 before its rate limit, and the catalog route has none, so if the container were ever
  * remounted by each catalog reload, its handled-refusal ref would empty each time, and 404, re-read,
- * reload and remount would loop, held back by nothing else. The 30 s count on the monotonic clock,
- * which setting the computer's clock can't move, from the last request sent.
+ * reload and remount would loop. The guard limits the catalog reloads, and only those: the container
+ * still tells the page of every refusal, whatever the guard says. The session requests are limited
+ * by the container never remounting on a refusal or a catalog reload: inside it the only key is the
+ * boundary's mountKey (task 4.2.14's key test); its own key in VideoEmbed is the lesson id, which
+ * neither changes (task 4.2.16a's key parse of video-embed.tsx); and VideoEmbed keeps one unkeyed
+ * wrapper around it from the start, so a re-read changes nothing above it (task 4.2.16's
+ * one-wrapper test; security review F2c part 2, note 1).
+ * The 30 s count on the monotonic clock, which setting the computer's clock can't move, from the
+ * last request sent.
  */
 export function guardedLessonReread(): LessonReread {
   let lastSent = Number.NEGATIVE_INFINITY;
@@ -42,3 +49,24 @@ export function guardedLessonReread(): LessonReread {
 
 /** The page's one re-read, at module scope: no remount of the player resets its guard, only a page load. */
 export const requestLessonReread: LessonReread = guardedLessonReread();
+
+// P7's note, "This lesson was updated." (task 4.2.16; mock P7, D7), once the lesson is read again.
+
+/** What VideoEmbed shows for a lesson, one name for each of its branches. */
+export type LessonView = "code" | "reading" | "uploaded" | "placeholder" | "youtube";
+
+/** Whether the lesson was read again after a refused session, and whether its note was dismissed since. */
+export type RereadNote = { readonly reread: boolean; readonly dismissed: boolean };
+
+// The note goes above a lesson that the re-read turned into a YouTube video, a reading or code
+// (mock P7 a and b). The placeholder's own words already say the video is gone, and the uploaded
+// player has its own notes and errors: P4 a shows there when the lesson still has its video (D12).
+const NOTED_VIEWS: readonly LessonView[] = ["youtube", "reading", "code"];
+
+/**
+ * Whether the note shows above the lesson, from the branch VideoEmbed renders and what
+ * useLessonReread knows: only after a re-read, until Dismiss, and only above the views named above.
+ */
+export function rereadNoteShown(view: LessonView, note: RereadNote): boolean {
+  return note.reread && !note.dismissed && NOTED_VIEWS.includes(view);
+}

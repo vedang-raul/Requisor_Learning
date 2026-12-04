@@ -27,9 +27,14 @@ type VideoOverlayProps = {
 // high-contrast rules would otherwise turn the grey second line dark, as for a white page (task 4.2.10a).
 const COVER = "absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 py-3 text-center text-white on-dark";
 // Loading lets clicks through to the browser's controls under it; an error takes them for its button.
-const LOADING_LOOK = `pointer-events-none ${COVER}`;
+// Every loading look dims what is under it with a wash, for the reason given above PILL.
+const LOADING_LOOK = `pointer-events-none ${COVER} bg-zinc-950/60`;
 const ERROR_LOOK = `${COVER} bg-zinc-950`;
-// Over a poster the words sit in a darker pill, so they read over a bright frame.
+// The loading words always sit in a darker pill over the wash, because the frame under them is
+// unknown: a poster, the black box, or a paused frame, after a play on an expired session or a
+// re-read while watching. Over a bright frame the two keep the words readable. Over black their
+// colours all but vanish, but not the pill's padding, so black takes the mock's P2 a spacing, not
+// P2 b's: the spinner 6px higher and 14px above the words, not 8px (task 4.2.10b).
 const PILL = "rounded-[10px] bg-zinc-950/80 px-3 py-1.5";
 const SECOND_LINE = "mt-0.5 text-xs text-zinc-400";
 const ERROR_ICONS: Readonly<Record<PlayerError, LucideIcon>> = { a: WifiOff, b: CloudOff, c: Hourglass, d: LogIn };
@@ -37,7 +42,7 @@ const ERROR_ICONS: Readonly<Record<PlayerError, LucideIcon>> = { a: WifiOff, b: 
 function lookOf(view: OverlayView): string {
   if (view.kind === "none") return "sr-only";
   if (view.kind === "error") return ERROR_LOOK;
-  return view.dim ? `${LOADING_LOOK} bg-zinc-950/60` : LOADING_LOOK;
+  return LOADING_LOOK;
 }
 
 function iconOf(view: OverlayView): ReactElement | null {
@@ -95,7 +100,7 @@ export function VideoOverlay(props: VideoOverlayProps) {
   return (
     <div className={lookOf(view)}>
       {iconOf(view)}
-      <div role="status" className={view.kind === "loading" && view.dim ? PILL : undefined}>
+      <div role="status" className={view.kind === "loading" ? PILL : undefined}>
         {wordsOf(view)}
       </div>
       {buttonOf(view, props)}

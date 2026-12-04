@@ -7,20 +7,22 @@
 // the pin that src/lib/player takes nothing from src/components to player-lib-imports.test.ts. It
 // added the tests that only the current hls.js instance's reports count (4.2.12's review, S1) and
 // that a re-read never asks for a session without the learner (security review F2b, NOTE 1).
+// Task 4.2.12b added two tests on a renewal that falls due before the first frame (4.2.13's review,
+// S1), and moved security review F2's skewed clocks to the fixtures. Task 4.2.10b moved the viewOf
+// describe whole to player-state-view.test.ts, to keep this file under 800 lines.
 import type { Playback, PlayerReport } from "@/lib/player/hls-controller";
-import { posterUrl } from "@/lib/player/page-actions";
 import { errorForStatus, type PlayerError } from "@/lib/player/playback-errors";
 import type { SessionResult } from "@/lib/player/playback-session";
 import {
-  initialPlayerState, playerReducer, renewalDueOrExpired, viewOf, type OverlayView, type PlayerAction, type PlayerState, type SessionRequest,
+  initialPlayerState, playerReducer, renewalDueOrExpired, viewOf, type PlayerAction, type PlayerState, type SessionRequest,
 } from "@/lib/player/player-state";
 import { PLAYER_WORDS } from "@/lib/player/player-words";
 import { isDue, isExpired, renewalClock, type ClockReading } from "@/lib/player/renewal";
 import { PLAYLIST_SRC } from "./fixtures/fake-hls";
 import {
-  CARRIED_AT, DUE, EXPIRED, FAILED, MINUTE, NEW_VERSION, NOT_YET_DUE, OPENED, POSTER, REFUSED_AT, RENEWED_SRC, SECOND,
-  SERVER_NOW, THIRD_VERSION, VERSION, after, answer, carriedOn, idle, ok, okAt, reading, refusal, refused, refusedOnce, renewing,
-  report, reportFrom, rereading, run, session, tick, watching, zero, type ActionToRun,
+  ALREADY_EXPIRED, CARRIED_AT, DUE, EXPIRED, FAILED, MINUTE, NEW_VERSION, NOT_YET_DUE, OPENED, REFUSED_AT, RENEWED_SRC,
+  SECOND, SERVER_NOW, THIRD_VERSION, after, answer, carriedOn, idle, ok, okAt, refusal, refused, refusedOnce, renewing,
+  report, reportFrom, rereading, run, session, skewed, tick, watching, zero, type ActionToRun,
 } from "./fixtures/player-state-fixtures";
 
 /** The request the state has out: a failed expectation, not a throw, when there is none. */
@@ -228,7 +230,7 @@ describe("the player's state machine", () => {
     it("404 re-reads, sets rereadOf, and a fresh media object or 15 s shows a", () => {
       const reread = rereading();
       expect(reread).toMatchObject({ phase: "rereading", error: null, rereadOf: 1, playback: null, request: null });
-      expect(viewOf(reread).overlay).toEqual({ kind: "loading", dim: false, slow: false });
+      expect(viewOf(reread).overlay).toEqual({ kind: "loading", slow: false });
       // The lesson still has its uploaded video (a fresh media object), or nothing new came in 15 s.
       const ends: readonly PlayerAction[] = [{ type: "mediaChanged" }, { type: "rereadTimeout" }];
       for (const ended of ends) {
@@ -521,10 +523,13 @@ describe("the player's state machine", () => {
       expect(playerReducer(renewal, tick(after(SECOND, DUE)))).toBe(renewal);
       const paused = run(renewal, report({ kind: "pause" }, after(SECOND, DUE)));
       expect(run(paused, report({ kind: "play" }, after(2 * SECOND, DUE)))).toBe(paused);
-      // While paused or ended, nothing happens until play.
+      // While paused or ended, nothing happens until play: not a tick, nor ready, pause, ended or a
+      // buffered fragment (4.2.12b's review, M1).
+      const quiet: readonly PlayerReport[] = [{ kind: "ready" }, { kind: "pause" }, { kind: "ended" }, { kind: "buffered", start: 6 }];
       for (const stopped of [report({ kind: "pause" }), report({ kind: "ended" })]) {
         const still = run(playing, stopped);
-        expect(playerReducer(still, tick(EXPIRED))).toBe(still);
+        const later = [tick(EXPIRED), ...quiet.map((sent) => report(sent, EXPIRED))];
+        expect(later.filter((action) => run(still, action) !== still)).toEqual([]);
       }
       // A session with 10 s left runs out before its renewal is due, and a tick still waits for the
       // renewal time, so timed renewals keep their 30 s floor (security review F2).
@@ -537,7 +542,7 @@ describe("the player's state machine", () => {
       const paused = run(watching(), report({ kind: "pause" }, after(MINUTE)));
       const pressed = run(paused, report({ kind: "play" }, EXPIRED));
       expect(pressed).toMatchObject({ phase: "starting", request: { id: 2, reason: "play" } });
-      expect(viewOf(pressed).overlay).toEqual({ kind: "loading", dim: true, slow: false });
+      expect(viewOf(pressed).overlay).toEqual({ kind: "loading", slow: false });
       // Pausing and pressing play again while that request is out asks for nothing more.
       const pausedAgain = run(pressed, report({ kind: "pause" }, after(SECOND, EXPIRED)));
       expect(run(pausedAgain, report({ kind: "play" }, after(2 * SECOND, EXPIRED)))).toMatchObject({
@@ -571,23 +576,27 @@ describe("the player's state machine", () => {
       });
     });
 
-    // Security review F2: a session can arrive with no time left as this computer counts it, with
-    // no usable Date header and a learner's clock fast by more than the token's life, or with a
-    // proxy's Date that far ahead. Its links still work: only the count is wrong. Asking on every
-    // play would loop at the speed of a round trip, until the route's 30 a minute showed P4 c.
-    type Skew = { readonly dateHeader: (serverTime: number) => number | null; readonly wall: (serverTime: number) => number };
-    const ALREADY_EXPIRED: readonly Skew[] = [
-      { dateHeader: () => null, wall: (serverTime) => serverTime + 15 * MINUTE },
-      { dateHeader: (serverTime) => serverTime + 15 * MINUTE, wall: (serverTime) => serverTime },
-    ];
+    // 4.2.13's review, S1 (task 4.2.12b): the renewal timer fires once for each clock, so a renewal
+    // that falls due between play and the first frame has to go out at playing.
+    it("a renewal that fell due before the first frame goes out at playing", () => {
+      // The session was read at OPENED, so the renewal falls due at DUE; play comes just before, so it asks nothing.
+      const starting = run(idle(), report({ kind: "play" }, NOT_YET_DUE));
+      expect(starting).toMatchObject({ phase: "starting", playing: false, request: null });
+      // The timer's tick finds nothing playing yet, so it changes nothing, and the clock stays as it was.
+      expect(playerReducer(starting, tick(DUE))).toBe(starting);
+      const playing = run(starting, report({ kind: "playing" }, DUE));
+      expect(playing).toEqual({ ...starting, phase: "watching", playing: true, request: { id: 2, reason: "renew" }, nextId: 3 });
+    });
 
-    /** The readings and answers of a page view whose clocks are skewed so, counted from its first answer. */
-    function skewed({ dateHeader, wall }: Skew) {
-      const at = (elapsed: number): ClockReading => reading(wall(SERVER_NOW + elapsed), OPENED.mono + elapsed);
-      const answerAt = (id: number, elapsed: number): PlayerAction =>
-        answer(id, ok(session({ issued: SERVER_NOW + elapsed }), dateHeader(SERVER_NOW + elapsed)), at(elapsed));
-      return { at, answerAt, opened: run(initialPlayerState(), answerAt(1, 0), report({ kind: "ready" }, at(100))) };
-    }
+    it("playing asks for nothing when no renewal is due", () => {
+      // The same page, with the first frame just before the renewal falls due.
+      const starting = run(idle(), report({ kind: "play" }, after(MINUTE)));
+      expect(run(starting, report({ kind: "playing" }, NOT_YET_DUE))).toEqual({ ...starting, phase: "watching", playing: true });
+      // Nor once the session has run out before its renewal is due, as for a tick, so timed renewals
+      // keep their 30 s floor (security review F2).
+      const short = run(initialPlayerState(), answer(1, okAt(OPENED, { lasts: 10 })), report({ kind: "ready" }), report({ kind: "play" }));
+      expect(run(short, report({ kind: "playing" }, after(10 * SECOND)))).toEqual({ ...short, phase: "watching", playing: true });
+    });
 
     it("a session that arrives already expired does not ask again on the play its carry starts", () => {
       for (const skew of ALREADY_EXPIRED) {
@@ -652,7 +661,7 @@ describe("the player's state machine", () => {
     it("the slow line only in loading phases", () => {
       const slowOpening = playerReducer(initialPlayerState(), { type: "slow" });
       expect(slowOpening.slow).toBe(true);
-      expect(viewOf(slowOpening).overlay).toEqual({ kind: "loading", dim: false, slow: true });
+      expect(viewOf(slowOpening).overlay).toEqual({ kind: "loading", slow: true });
       expect(playerReducer(slowOpening, { type: "slow" })).toBe(slowOpening);
       expect(playerReducer(run(idle(), report({ kind: "play" })), { type: "slow" }).slow).toBe(true);
       expect(playerReducer(rereading(), { type: "slow" }).slow).toBe(true);
@@ -683,7 +692,7 @@ describe("the player's state machine", () => {
         lastRefusedAt: null,
         halted: false,
       });
-      expect(viewOf(retried)).toMatchObject({ overlay: { kind: "loading", dim: true, slow: false }, videoHidden: false, showPlayer: true, retryReloads: false });
+      expect(viewOf(retried)).toMatchObject({ overlay: { kind: "loading", slow: false }, videoHidden: false, showPlayer: true, retryReloads: false });
       // The same version carries on from where the learner was, still opening until hls.js is ready.
       const answeredAt = after(5 * SECOND, CARRIED_AT);
       expect(playerReducer(retried, answer(3, okAt(answeredAt, { src: RENEWED_SRC }), answeredAt))).toMatchObject({
@@ -721,68 +730,6 @@ describe("the player's state machine", () => {
       expect(dismissed).toEqual({ ...replaced, updatedNote: false });
       expect(viewOf(dismissed).note).toBeNull();
       expect(playerReducer(dismissed, { type: "dismiss" })).toBe(dismissed);
-    });
-  });
-
-  describe("viewOf", () => {
-    it("shows loading in opening, starting and rereading, dimmed over a known poster", () => {
-      const opening = viewOf(initialPlayerState());
-      expect(opening).toEqual({
-        overlay: { kind: "loading", dim: false, slow: false },
-        videoHidden: false,
-        showPlayer: false,
-        poster: undefined,
-        note: null,
-        retryReloads: false,
-      });
-      const answered = playerReducer(initialPlayerState(), answer(1, okAt(OPENED)));
-      expect(viewOf(answered).overlay).toEqual({ kind: "loading", dim: true, slow: false });
-      expect(viewOf(run(idle(), report({ kind: "play" }))).overlay).toEqual({ kind: "loading", dim: true, slow: false });
-      // A render with no poster dims nothing.
-      const noPoster = run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null })), { type: "slow" });
-      expect(viewOf(noPoster).overlay).toEqual({ kind: "loading", dim: false, slow: true });
-      // A renewal refused with 404 re-reads over the poster the player already has, with the player
-      // still mounted and its box on show, so a re-read doesn't take the learner out of full screen (D5).
-      const reread = playerReducer(renewing(), answer(2, refused(404), DUE));
-      expect(viewOf(reread)).toEqual({
-        overlay: { kind: "loading", dim: true, slow: false },
-        videoHidden: false,
-        showPlayer: true,
-        poster: `${POSTER}?v=${VERSION}`,
-        note: null,
-        retryReloads: false,
-      });
-    });
-
-    it("shows the error kind in error, with the video box hidden", () => {
-      const errors: ReadonlyArray<readonly [status: number, error: PlayerError]> = [[401, "d"], [429, "c"], [503, "b"], [500, "a"]];
-      for (const [status, error] of errors) {
-        const overlay: OverlayView = { kind: "error", error };
-        expect(viewOf(playerReducer(initialPlayerState(), answer(1, refused(status))))).toMatchObject({ overlay, videoHidden: true });
-      }
-      // hls.js's errors too, with the player still mounted under the overlay.
-      expect(viewOf(run(idle(), report({ kind: "failed", status: null, at: null })))).toMatchObject({
-        overlay: { kind: "error", error: "a" }, videoHidden: true, showPlayer: true,
-      });
-    });
-
-    it("shows nothing over the video in idle and watching", () => {
-      for (const state of [idle(), watching(), renewing(), run(watching(), report({ kind: "pause" }))]) {
-        expect(viewOf(state)).toMatchObject({ overlay: { kind: "none" }, videoHidden: false, showPlayer: true });
-      }
-    });
-
-    it("mounts the player once a session exists, with the poster from posterUrl", () => {
-      const first = session();
-      const answered = viewOf(playerReducer(initialPlayerState(), answer(1, ok(first, SERVER_NOW))));
-      expect(answered).toMatchObject({ showPlayer: true, poster: posterUrl(first) });
-      expect(answered.poster).toBe(`${POSTER}?v=${VERSION}`);
-      // A render with no poster gives none.
-      const noPoster = viewOf(playerReducer(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));
-      expect(noPoster).toMatchObject({ showPlayer: true, poster: undefined });
-      // A new version's poster comes with its own version.
-      const replaced = viewOf(playerReducer(renewing(), answer(2, okAt(DUE, { version: NEW_VERSION }), DUE)));
-      expect(replaced.poster).toBe(`${POSTER}?v=${NEW_VERSION}`);
     });
   });
 });

@@ -8,22 +8,29 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
+  browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
+  video is replaced while someone watches, it starts again from the beginning with the note "This
+  video was updated, so it starts from the beginning."; if it can't play, a plain message says
+  why, with one button to try again or sign in; if it can no longer play because the lesson itself
+  changed, it shows what the lesson is now, with the note "This lesson was updated." above a
+  YouTube video, reading or code lesson. Playback needs the media pipeline on (`MEDIA_PIPELINE`);
+  with it off, such a lesson says videos aren't available right now. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
   links to it. No database changes.
-- **Lecture video playback, server side** (only while `MEDIA_PIPELINE` is on; no screen uses it
-  yet, and no video can be uploaded until the upload routes come): a signed-in person who may
-  watch a lesson gets a playback session for its uploaded video, then its poster, HLS playlists
-  and decryption key from three more routes. The playlists sit behind a short-lived signed link
-  for that person, lesson and video, and their segment links never outlast it; the key goes
-  only to the same signed-in person. Once a video is replaced or removed, its old links stop
-  working. Each route has its own limit per minute, sessions, playlists and keys are never
-  cached, every session goes into the media audit log, and log lines never hold a link, a token
-  or a key. With the pipeline off the routes answer 503, and outside production they work only
-  on a server started with `npm run dev:local`. While the pipeline is on, the app's content
-  security policy also allows the two media buckets, for uploads and playback; otherwise it is
-  unchanged. No database change.
+- **Lecture video playback, server side** (only while `MEDIA_PIPELINE` is on): a signed-in person
+  who may watch a lesson gets a playback session for its uploaded video, then its poster, HLS
+  playlists and decryption key from three more routes. The playlists sit behind a short-lived
+  signed link for that person, lesson and video, and their segment links never outlast it; the key
+  goes only to the same signed-in person. Once a video is replaced or removed, its old links stop
+  working. Each route has its own limit per minute, sessions, playlists and keys are never cached,
+  every session goes into the media audit log, and log lines never hold a link, a token or a key.
+  With the pipeline off the routes answer 503, and outside production they work only on a server
+  started with `npm run dev:local`. While the pipeline is on, the app's content security policy
+  also allows the two media buckets, for uploads and playback; otherwise it is unchanged. No
+  database change.
 - **Lecture video uploads, server side** (only while `MEDIA_PIPELINE` is on; no screen uses them
   yet): a tutor or admin who manages a lesson's course can upload a lecture video for it. The file
   goes in parts straight to storage through short-lived signed links, each fixed to its part's

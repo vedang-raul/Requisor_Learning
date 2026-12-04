@@ -1,10 +1,13 @@
 // Re-reading the lesson after a refused session (plan tasks 4.2.9 and 4.2.13, D12): the player asks
 // the catalog store to reload, through the store's own event, at most once per 30 s on the
 // monotonic clock (security review F2b, note 1). Node's EventTarget stands in for the window. The
-// store doesn't export the event's name, so the copy is checked against store.tsx's text.
+// store doesn't export the event's name, so the copy is checked against store.tsx's text. Then
+// whether the note "This lesson was updated." shows once the lesson is read again (task 4.2.16).
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { LESSON_DATA_CHANGED, guardedLessonReread, type LessonReread } from "@/lib/player/lesson-reread";
+import {
+  LESSON_DATA_CHANGED, guardedLessonReread, rereadNoteShown, type LessonReread, type LessonView, type RereadNote,
+} from "@/lib/player/lesson-reread";
 
 const ROOT = resolve(__dirname, "..", "..", "..");
 const STORE_LINES: readonly string[] = readFileSync(join(ROOT, "src", "lib", "store.tsx"), "utf8").split(/\r?\n/);
@@ -97,5 +100,36 @@ describe("requestLessonReread", () => {
     // A guard of its own would have sent it: the hold comes from the module's shared one.
     expect(guardedLessonReread()(win, 601_000)).toBe(true);
     expect(heard).toEqual(["requisor:data-changed", "requisor:data-changed"]);
+  });
+});
+
+// Mock P7 (task 4.2.16; D7): VideoEmbed asks with the branch it renders and what useLessonReread
+// knows. The note goes above a lesson that a re-read turned into a YouTube video, a reading or
+// code. The placeholder's own words already say the video is gone, and the uploaded player has its
+// own notes and errors (P4 a when the lesson still has its video).
+describe("rereadNoteShown", () => {
+  const NOTED: readonly LessonView[] = ["youtube", "reading", "code"];
+  const QUIET: readonly LessonView[] = ["placeholder", "uploaded"];
+  const REREAD: RereadNote = { reread: true, dismissed: false };
+
+  it("shows the note above YouTube, reading and code after a re-read", () => {
+    expect(NOTED.map((view) => rereadNoteShown(view, REREAD))).toEqual([true, true, true]);
+  });
+
+  it("never above the placeholder or the uploaded player", () => {
+    expect(QUIET.map((view) => rereadNoteShown(view, REREAD))).toEqual([false, false]);
+  });
+
+  // Dismiss shows only with the note, after a re-read, so the last state can't come from the page;
+  // it pins that the note waits for a re-read whatever else is set.
+  it("never before a re-read or after Dismiss", () => {
+    const notes: readonly RereadNote[] = [
+      { reread: false, dismissed: false },
+      { reread: true, dismissed: true },
+      { reread: false, dismissed: true },
+    ];
+    const views = [...NOTED, ...QUIET];
+    expect(notes.map((note) => views.map((view) => rereadNoteShown(view, note))))
+      .toEqual(notes.map(() => views.map(() => false)));
   });
 });

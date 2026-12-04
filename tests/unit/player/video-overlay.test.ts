@@ -3,6 +3,7 @@
 // writes ' as &#x27; and drops event handlers: to fire one, a test calls the component as a
 // function and walks the elements it returns. The look is the mock's (player.html 303-306); how it
 // sits over a real poster and how screen readers announce it first show in a browser, in 4.2.17.
+// Since task 4.2.10b every loading look is the dimmed one, its words in their pill.
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -19,10 +20,10 @@ type Handlers = { readonly onTryAgain: () => void; readonly onSignIn: () => void
 type Clickable = ReactElement<{ readonly onClick: (event?: unknown) => void }>;
 
 const NOTHING: OverlayView = { kind: "none" };
-const loading = (dim: boolean, slow = false): OverlayView => ({ kind: "loading", dim, slow });
+const loading = (slow: boolean): OverlayView => ({ kind: "loading", slow });
 const failed = (error: PlayerError): OverlayView => ({ kind: "error", error });
 const ERRORS: readonly PlayerError[] = ["a", "b", "c", "d"];
-const EVERY_VIEW: readonly OverlayView[] = [NOTHING, loading(true), loading(false, true), ...ERRORS.map(failed)];
+const EVERY_VIEW: readonly OverlayView[] = [NOTHING, loading(false), loading(true), ...ERRORS.map(failed)];
 
 const ignore = (): void => undefined;
 const QUIET: Handlers = { onTryAgain: ignore, onSignIn: ignore };
@@ -46,7 +47,7 @@ const COVER: readonly string[] = [
   "absolute", "inset-0", "flex", "flex-col", "items-center", "justify-center", "gap-2", "px-6", "py-3", "text-center", "text-white",
   "on-dark",
 ];
-// Over a poster the words sit in a darker pill, padded clear of its edges.
+// The loading words sit in a darker pill, padded clear of its edges.
 const PILL: readonly string[] = ["rounded-[10px]", "bg-zinc-950/80", "px-3", "py-1.5"];
 
 /** The status element's classes and what it holds. It holds no div, so the first </div> after it closes it. */
@@ -90,30 +91,27 @@ describe("VideoOverlay", () => {
     expect(classes).not.toContain("inset-0");
   });
 
-  it("loading over a poster: dimmed, a spinner, 'Loading video\u2026' inside the status element, and pointer events off", () => {
-    const html = render(loading(true));
-    expect(sorted(outerClasses(html))).toEqual(sorted([...COVER, "pointer-events-none", "bg-zinc-950/60"]));
-    expect(svgClasses(html)).toEqual([["lucide", "lucide-loader-circle", "h-7", "w-7", "animate-spin", "text-primary"]]);
-    expect(svgsIn(html).every((attributes) => attributes.includes('aria-hidden="true"'))).toBe(true);
-    const status = statusOf(html);
-    // The words sit in a darker pill, so they read over a bright poster.
-    expect(sorted(status.classes)).toEqual(sorted(PILL));
-    expect(status.inner).toBe(LOADING_LINE);
-  });
-
-  it("loading on black: not dimmed", () => {
-    const html = render(loading(false));
-    // The cover with pointer events off, and no background of its own.
-    expect(sorted(outerClasses(html))).toEqual(sorted([...COVER, "pointer-events-none"]));
-    expect(statusOf(html)).toEqual({ classes: [], inner: LOADING_LINE });
-    expect(svgClasses(html)).toHaveLength(1);
+  // Task 4.2.10b: the frame under the loading words is unknown. It can be a poster, the black box,
+  // or a paused frame, after a play on an expired session or a re-read while watching. So every
+  // loading look has the wash and the pill: over black both all but vanish, and over a poster or a
+  // bright frame they keep the words readable. The view says nothing of a poster, so these two
+  // views are every loading render.
+  it("the loading words sit in their pill over a dimmed cover, with or without a poster", () => {
+    for (const slow of [false, true]) {
+      const html = render(loading(slow));
+      // The cover with its wash, and pointer events off, so clicks reach the browser's controls under it.
+      expect(sorted(outerClasses(html))).toEqual(sorted([...COVER, "pointer-events-none", "bg-zinc-950/60"]));
+      expect(svgClasses(html)).toEqual([["lucide", "lucide-loader-circle", "h-7", "w-7", "animate-spin", "text-primary"]]);
+      expect(svgsIn(html).every((attributes) => attributes.includes('aria-hidden="true"'))).toBe(true);
+      const status = statusOf(html);
+      expect(sorted(status.classes)).toEqual(sorted(PILL));
+      expect(status.inner).toBe(slow ? LOADING_LINE + SLOW_LINE : LOADING_LINE);
+    }
   });
 
   it("adds the slow line when slow", () => {
-    for (const dim of [true, false]) {
-      expect(statusOf(render(loading(dim, true))).inner).toBe(LOADING_LINE + SLOW_LINE);
-      expect(render(loading(dim, false))).not.toContain(PLAYER_WORDS.stillLoading);
-    }
+    expect(statusOf(render(loading(true))).inner).toBe(LOADING_LINE + SLOW_LINE);
+    expect(render(loading(false))).not.toContain(PLAYER_WORDS.stillLoading);
   });
 
   it("each error shows its icon, its words and one button", () => {
@@ -160,7 +158,7 @@ describe("VideoOverlay", () => {
   // itself, the outer element, the marker encloses every word of each look that shows, and the rule
   // keeps the greys inside it light (high-contrast-dark-surfaces.test.ts checks the rule).
   it("the overlay's cover carries the dark-surface marker", () => {
-    const looks = [loading(true), loading(true, true), loading(false), loading(false, true), ...ERRORS.map(failed)];
+    const looks = [loading(false), loading(true), ...ERRORS.map(failed)];
     expect(looks.filter((view) => !outerClasses(render(view)).includes("on-dark"))).toEqual([]);
   });
 

@@ -3,7 +3,8 @@
 // reducer takes the time from its actions' clock readings, so every reading here is frozen, and
 // each state is reached by running real actions through the reducer. Since 4.2.12a a report names
 // the playback its hls.js instance was started with: report() leaves that to run, which names the
-// playback of the state the report reaches, and reportFrom names one outright.
+// playback of the state the report reaches, and reportFrom names one outright. Task 4.2.12b moved
+// security review F2's skewed clocks here from player-state.test.ts, to keep it under 800 lines.
 import type { Playback, PlayerReport } from "@/lib/player/hls-controller";
 import type { PlaybackSession, SessionResult } from "@/lib/player/playback-session";
 import { initialPlayerState, playerReducer, type PlayerAction, type PlayerState } from "@/lib/player/player-state";
@@ -91,3 +92,28 @@ export const refusedOnce = (): PlayerState => run(watching(), report(refusal(12)
 // That session came back with the same version, so the player carries on, with no fragment buffered yet.
 export const CARRIED_AT = after(SECOND, REFUSED_AT);
 export const carriedOn = (): PlayerState => playerReducer(refusedOnce(), answer(2, okAt(CARRIED_AT, { src: RENEWED_SRC }), CARRIED_AT));
+
+// Security review F2: a session can arrive with no time left as this computer counts it, with
+// no usable Date header and a learner's clock fast by more than the token's life, or with a
+// proxy's Date that far ahead. Its links still work: only the count is wrong. Asking on every
+// play would loop at the speed of a round trip, until the route's 30 a minute showed P4 c.
+export type Skew = { readonly dateHeader: (serverTime: number) => number | null; readonly wall: (serverTime: number) => number };
+export const ALREADY_EXPIRED: readonly Skew[] = [
+  { dateHeader: () => null, wall: (serverTime) => serverTime + 15 * MINUTE },
+  { dateHeader: (serverTime) => serverTime + 15 * MINUTE, wall: (serverTime) => serverTime },
+];
+
+/** A skewed page view: its clocks' reading so long after the first answer, an answer sent then, and the state once hls.js is ready. */
+export type SkewedView = {
+  readonly at: (elapsed: number) => ClockReading;
+  readonly answerAt: (id: number, elapsed: number) => PlayerAction;
+  readonly opened: PlayerState;
+};
+
+/** The readings and answers of a page view whose clocks are skewed so, counted from its first answer. */
+export function skewed({ dateHeader, wall }: Skew): SkewedView {
+  const at = (elapsed: number): ClockReading => reading(wall(SERVER_NOW + elapsed), OPENED.mono + elapsed);
+  const answerAt = (id: number, elapsed: number): PlayerAction =>
+    answer(id, ok(session({ issued: SERVER_NOW + elapsed }), dateHeader(SERVER_NOW + elapsed)), at(elapsed));
+  return { at, answerAt, opened: run(initialPlayerState(), answerAt(1, 0), report({ kind: "ready" }, at(100))) };
+}

@@ -4,241 +4,24 @@
 // hls.js's detachMedia does, and the element is a stand-in with listeners, the three fields the
 // controller reads and a play() promise. Event data is typed from hls.js's own declarations, so
 // npx tsc --noEmit -p . fails on a field hls.js doesn't have; Jest only transpiles.
-import type { ErrorData, FragBufferedData, IErrorAction, MediaEndedData } from "hls.js";
-import type { HlsLibrary } from "@/lib/player/attach-hls";
+// Task 4.2.12c split the file under the 800-line cap: the stand-ins and builders moved to
+// fixtures/hls-controller-fixtures.ts, and the halts on a non-fatal refusal (task 4.2.7a) and the
+// hlsErrorAction describe to hls-controller-errors.test.ts, each under its describe's own name, so
+// every test keeps its full name.
 import { hlsOptions } from "@/lib/player/hls-options";
+import { startHlsController, type Playback, type PlayerLink, type PlayerReport } from "@/lib/player/hls-controller";
+import { PLAYLIST_SRC, destroys, fakeHls } from "./fixtures/fake-hls";
 import {
-  hlsErrorAction,
-  startHlsController,
-  type Carry,
-  type Playback,
-  type PlayerLink,
-  type PlayerReport,
-} from "@/lib/player/hls-controller";
-import { PLAYLIST_SRC, destroys, fakeHls, type Fake, type Step } from "./fixtures/fake-hls";
-
-/** The element events the controller listens to. Typed, so tsc rejects a misspelt one. */
-type MediaEvent = "play" | "playing" | "pause" | "seeking";
-const MEDIA_EVENTS: readonly MediaEvent[] = ["play", "playing", "pause", "seeking"];
-
-type PlayResult = "resolve" | "reject" | "abort" | "throw";
-
-/**
- * Stands in for the lesson's video element. play() acts as a browser's does: allowed, it unpauses
- * at once; refused by the autoplay rules, it leaves the element paused and rejects with
- * NotAllowedError. "abort" unpauses, then rejects with AbortError, as a pending play() does when
- * the element reloads or pause() comes first. "throw" stands for an element that breaks outright.
- */
-class FakeVideo {
-  currentTime = 0;
-  paused = true;
-  playbackRate = 1;
-  plays = 0;
-  private listeners: ReadonlyArray<readonly [type: string, listener: () => void]> = [];
-
-  constructor(private readonly playResult: PlayResult = "resolve") {}
-
-  addEventListener(type: string, listener: () => void): void {
-    this.listeners = [...this.listeners, [type, listener]];
-  }
-
-  removeEventListener(type: string, listener: () => void): void {
-    this.listeners = this.listeners.filter(([t, l]) => t !== type || l !== listener);
-  }
-
-  play(): Promise<void> {
-    this.plays += 1;
-    if (this.playResult === "throw") throw new Error("the element broke");
-    if (this.playResult === "reject") {
-      return Promise.reject(Object.assign(new Error("play() needs a gesture"), { name: "NotAllowedError" }));
-    }
-    this.paused = false;
-    if (this.playResult === "abort") {
-      return Promise.reject(Object.assign(new Error("play() was interrupted by a new load"), { name: "AbortError" }));
-    }
-    return Promise.resolve();
-  }
-
-  /**
-   * What hls.js's detachMedia does to the element: it takes the source away, so the browser's load
-   * algorithm rewinds it to 0, pauses it and sets its speed back to the default.
-   */
-  reset(): void {
-    this.currentTime = 0;
-    this.paused = true;
-    this.playbackRate = 1;
-  }
-
-  /** The event types listened for, in the order they were added. */
-  listening(): readonly string[] {
-    return this.listeners.map(([type]) => type);
-  }
-
-  /** Fires an element event at its listeners, as the browser does. */
-  fire(type: MediaEvent): void {
-    if (!MEDIA_EVENTS.includes(type)) throw new Error(`these tests fire no element event ${type}`);
-    this.listeners.filter(([t]) => t === type).forEach(([, listener]) => listener());
-  }
-
-  get element(): HTMLMediaElement {
-    return this as unknown as HTMLMediaElement;
-  }
-}
-
-/**
- * The fake hls.js, made to reset the element where hls.js 1.7.4 detaches it: destroy() and
- * recoverMediaError() both call detachMedia (src/hls.ts:462-466, 699-715). So a controller that
- * reads the element after either call reads 0, paused and speed 1, as it would in a browser.
- */
-function resetting(Hls: HlsLibrary, video: FakeVideo): HlsLibrary {
-  return class extends Hls {
-    destroy(): void {
-      video.reset();
-      super.destroy();
-    }
-
-    recoverMediaError(): void {
-      video.reset();
-      super.recoverMediaError();
-    }
-  };
-}
-
-/** An hls.js event the controller listens to, by its key in hls.js's Events, so tsc rejects a misspelt one. */
-type HlsEvent = keyof HlsLibrary["Events"];
-
-/**
- * Fires an hls.js event on the player the fake made last. The fake's own emit takes any name, so a
- * misspelt one would reach no listener and a test that expects nothing to happen would pass on it.
- * This throws on a name hls.js's Events don't hold instead.
- */
-function emitHls(fake: Fake, name: HlsEvent, data: unknown): void {
-  const event: unknown = fake.Hls.Events[name];
-  if (typeof event !== "string") throw new Error(`hls.js has no event ${name}`);
-  fake.emit(event, data);
-}
-
-/** An hls.js whose startLoad throws once it has written the call down. */
-const breakingStartLoad = (Hls: HlsLibrary): HlsLibrary =>
-  class extends Hls {
-    startLoad(position: number): void {
-      super.startLoad(position);
-      throw new Error("startLoad failed");
-    }
-  };
-
-type Settings = {
-  readonly resume?: "start" | "carry";
-  readonly carry?: Carry | null;
-  readonly supported?: boolean;
-  readonly play?: PlayResult;
-  readonly report?: (report: PlayerReport, from: Playback) => void;
-  /** Changes the fake hls.js further, after it is made to reset the element. */
-  readonly extend?: (Hls: HlsLibrary) => HlsLibrary;
-  /** The link's answer to whether the renewal is due or the session has expired (4.2.7a); not due unless given. */
-  readonly renewalDue?: () => boolean;
-};
-
-/** Starts a controller on a fresh fake hls.js and element, with a link that writes down every report, and gives back the playback it started with. */
-function setup({ resume = "start", carry = null, supported = true, play = "resolve", report, extend, renewalDue }: Settings = {}) {
-  const fake = fakeHls({ supported });
-  const video = new FakeVideo(play);
-  const reports: PlayerReport[] = [];
-  const link: PlayerLink = { carry, media: null, report: report ?? ((sent) => { reports.push(sent); }), renewalDue: renewalDue ?? (() => false) };
-  const Hls = resetting(fake.Hls, video);
-  const playback: Playback = { src: PLAYLIST_SRC, resume };
-  const cleanup = startHlsController({ Hls: extend === undefined ? Hls : extend(Hls), media: video.element, playback, link });
-  const fire = (name: HlsEvent, data: unknown): void => emitHls(fake, name, data);
-  return { fake, steps: fake.steps, video, link, reports, cleanup, fire, playback };
-}
+  FakeVideo, MEDIA_EVENTS, NO_RENDITION_LEFT, PARSED, PAUSED_CARRY, PLAYING_CARRY, SWITCHING, attempt, breakingStartLoad, buffered,
+  emitHls, end, errorReports, keyError, loads, manifestError, mediaError, ofKind, recoveries, segmentError, segmentTimeout, settle,
+  setup, type Emitted, type HlsEvent, type Settings,
+} from "./fixtures/hls-controller-fixtures";
 
 /** Runs a controller's cleanup, failing on an assertion when there is none. */
 function stop(cleanup: (() => void) | undefined): void {
   expect(cleanup).toBeInstanceOf(Function);
   cleanup?.();
 }
-
-const loads = (steps: readonly Step[]): readonly Step[] => steps.filter(([step]) => step === "startLoad");
-const recoveries = (steps: readonly Step[]): number => steps.filter(([step]) => step === "recoverMediaError").length;
-const ofKind = (reports: readonly PlayerReport[], kind: PlayerReport["kind"]): number =>
-  reports.filter((report) => report.kind === kind).length;
-// Lets a play() promise settle, and anything it chains.
-const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-
-// hls.js's MANIFEST_PARSED data; the controller reads none of it.
-const PARSED = { levels: [], firstLevel: 0 };
-const PLAYING_CARRY: Carry = { time: 42, paused: false, rate: 1.5 };
-const PAUSED_CARRY: Carry = { time: 42, paused: true, rate: 2 };
-
-/** FRAG_BUFFERED's data, with the fragment's start the controller reads (hls.d.ts:2819-2825). */
-const buffered = (start: number): { readonly id: `${FragBufferedData["id"]}`; readonly frag: Pick<FragBufferedData["frag"], "start" | "duration"> } =>
-  ({ id: "main", frag: { start, duration: 6 } });
-
-/** MEDIA_ENDED's data: stalled when hls.js saw the end before the browser said so (gap-controller.ts:328-341). */
-const end = (stalled: boolean): MediaEndedData => ({ stalled });
-
-/** The parts of hls.js's error data these tests build, under hls.js's own field names and values. */
-type Emitted = Pick<ErrorData, "fatal" | "error" | "response"> & {
-  readonly type: `${ErrorData["type"]}`;
-  readonly details: `${ErrorData["details"]}`;
-  readonly frag?: Pick<NonNullable<ErrorData["frag"]>, "start" | "duration">;
-};
-
-const SEGMENT_URL = "https://delivery.example.test/hls/master_720p_00004.ts";
-const PLAY = "http://localhost:3000/api/media/play/eyJ2IjoxfQ.c2lnbmF0dXJl";
-const answer = (url: string, code: number): NonNullable<ErrorData["response"]> => ({ url, data: undefined, code, text: "" });
-
-// The error shapes follow playback-errors.test.ts, which cites where hls.js builds each.
-const segmentError = (code: number, start: number): Emitted => ({
-  type: "networkError", details: "fragLoadError", fatal: true, frag: { start, duration: 6 },
-  response: answer(SEGMENT_URL, code), error: new Error(`HTTP Error ${code} `),
-});
-const keyError = (code: number, start: number): Emitted => ({
-  type: "networkError", details: "keyLoadError", fatal: true, frag: { start, duration: 6 },
-  response: answer(`${PLAY}/key/`, code), error: new Error(`HTTP Error ${code} loading key `),
-});
-const manifestError = (code: number): Emitted => ({
-  type: "networkError", details: "manifestLoadError", fatal: true,
-  response: answer(`${PLAY}/master.m3u8`, code), error: new Error(`A network error (status ${code}) occurred while loading manifest`),
-});
-const segmentTimeout = (start: number): Emitted => ({
-  type: "networkError", details: "fragLoadTimeOut", fatal: true, frag: { start, duration: 6 }, error: new Error("Timeout after 20000ms"),
-});
-/** A segment the browser couldn't append, fatal once hls.js's append retries run out (buffer-controller.ts:1050-1086). */
-const mediaError = (start: number): Emitted => ({
-  type: "mediaError", details: "bufferAppendError", fatal: true, frag: { start, duration: 6 }, error: new Error("append failed"),
-});
-const nonFatal = (data: Emitted): Emitted => ({ ...data, fatal: false });
-
-// Task 4.2.7a: non-fatal errors as the player's listener gets them, with the errorAction hls.js's
-// error controller has settled by then. playback-errors.test.ts cites where hls.js builds each.
-const playlistError = (code: number): Emitted => ({
-  type: "networkError", details: "levelLoadError", fatal: true,
-  response: answer(`${PLAY}/master_720p.m3u8`, code), error: new Error(`A network error (status ${code}) occurred while loading level: 1 id: 0`),
-});
-type Attempt = Emitted & Pick<ErrorData, "errorAction" | "reason">;
-/** Still switching: SendAlternateToPenaltyBox (2) to the rendition in nextAutoLevel, with no flags. */
-const SWITCHING: IErrorAction = { action: 2, flags: 0, nextAutoLevel: 1, resolved: true };
-/** No rendition left: SendAlternateToPenaltyBox (2) with MoveAllAlternatesMatchingHost (1) and no nextAutoLevel. */
-const NO_RENDITION_LEFT: IErrorAction = { action: 2, flags: 1, resolved: true };
-/** A retry in place: RetryRequest (5), no flags and no nextAutoLevel, as for a 0 while the browser is offline. */
-const RETRYING: IErrorAction = { action: 5, flags: 0, resolved: true };
-const attempt = (data: Emitted, errorAction: IErrorAction): Attempt => ({ ...data, fatal: false, errorAction });
-/** An attempt hls.js answered by waiting for the connection, marked so before the player hears (playback-errors.test.ts). */
-const offline = (data: Emitted, errorAction: IErrorAction): Attempt => ({ ...attempt(data, errorAction), reason: "offline" });
-
-const stops = (steps: readonly Step[]): number => steps.filter(([step]) => step === "stopLoad").length;
-const errorReports = (reports: readonly PlayerReport[]): readonly PlayerReport[] =>
-  reports.filter((report) => report.kind === "refused" || report.kind === "failed");
-
-/** An hls.js whose stopLoad is written into the list given, where a test writes its reports too, so their order shows. */
-const recordingStopLoad = (order: Array<string | PlayerReport>) => (Hls: HlsLibrary): HlsLibrary =>
-  class extends Hls {
-    stopLoad(): void {
-      order.push("stopLoad");
-      super.stopLoad();
-    }
-  };
 
 describe("startHlsController", () => {
   it("starts nothing before the manifest is parsed", () => {
@@ -419,6 +202,7 @@ describe("startHlsController", () => {
     ["a null fragment", { id: "main", frag: null }],
     ["a start that isn't a number", { id: "main", frag: { start: "6" } }],
     ["a start that isn't finite", { id: "main", frag: { start: Number.NaN } }],
+    ["an infinite start", { id: "main", frag: { start: Number.POSITIVE_INFINITY } }],
     // An audio rendition's fragment can buffer where the video's is refused, so it proves nothing
     // about D4's refused place (buffer-controller.ts:1219 sends the playlist type as id).
     ["an alternate audio fragment", { id: "audio", frag: { start: 6, duration: 6 } }],
@@ -649,8 +433,8 @@ describe("startHlsController", () => {
   });
 
   // Until the first fragment buffers, the element reads 0 (see the recovery case above). A cleanup
-  // then, for Try again after a second refusal, must still carry on from where it loaded: from the
-  // carry, or from where the element stood before a recovery reloaded it.
+  // then must still carry on from where it loaded: from the carry, or from where the element stood
+  // before a recovery reloaded it.
   it("cleanup before the first fragment buffers carries the loaded-from time", () => {
     const carried = setup({ resume: "carry", carry: PLAYING_CARRY });
     carried.fire("MANIFEST_PARSED", PARSED);
@@ -669,6 +453,24 @@ describe("startHlsController", () => {
       { before: 0, carry: { time: 42, paused: false, rate: 1.5 } },
       { before: 0, carry: { time: 37.5, paused: false, rate: 1 } },
     ]);
+  });
+
+  // An instance that has reported still writes the carry once it has loaded: Try again after a
+  // second refusal, and the one new session D4 allows after a refusal, carry on from where the
+  // learner was (D6). The cases: a fatal refusal, a fatal failure, and a halt on a non-fatal
+  // refusal with no rendition left (4.2.12c's review, M1).
+  it("cleanup after a refusal, a failure or a halt still writes the carry from the element", () => {
+    const errors: readonly Emitted[] = [segmentError(403, 60), segmentTimeout(60), attempt(segmentError(403, 60), NO_RENDITION_LEFT)];
+    const written = errors.map((error) => {
+      const { video, link, cleanup, fire } = setup();
+      fire("MANIFEST_PARSED", PARSED);
+      video.fire("play");
+      Object.assign(video, { currentTime: 61, paused: false, playbackRate: 1.25 });
+      fire("ERROR", error);
+      stop(cleanup);
+      return link.carry;
+    });
+    expect(written).toEqual(errors.map(() => ({ time: 61, paused: false, rate: 1.25 })));
   });
 
   // After a seek the element is right, even at 0: a learner who goes back to the start must not be
@@ -693,6 +495,16 @@ describe("startHlsController", () => {
     stop(cleanup);
     expect(link.carry).toBe(PAUSED_CARRY);
     expect(destroys(steps)).toBe(1);
+  });
+
+  // D6: an instance that never loaded leaves the carry alone even once it has reported, so a
+  // renewal whose master playlist is refused hands the earlier carry on (4.2.12c's review, M2).
+  it("an instance that reported before it loaded leaves the earlier carry alone", () => {
+    const { video, link, cleanup, fire } = setup({ resume: "carry", carry: PLAYING_CARRY });
+    fire("ERROR", manifestError(403));
+    Object.assign(video, { currentTime: 3, paused: false });
+    stop(cleanup);
+    expect(link.carry).toBe(PLAYING_CARRY);
   });
 
   // A start instance plays a new version from 0 and waits for play (D6, P5). If it is refused or
@@ -791,252 +603,5 @@ describe("startHlsController", () => {
   it("these tests refuse to fire an hls.js event under a misspelt name", () => {
     const { fake } = setup();
     expect(() => emitHls(fake, "MEDIA_ENDD" as HlsEvent, end(false))).toThrow("hls.js has no event MEDIA_ENDD");
-  });
-
-  // D3, revised 2026-12-03 (board D3R): with no rendition left, hls.js retries a refused request for
-  // 3 to 30 s before its error turns fatal, with only a spinner showing. The controller stops it at
-  // once instead, stopLoad first, so no retry hls.js has scheduled fires once the container knows
-  // (base-stream-controller.ts:181-199, base-playlist-controller.ts:60-63). Each first refusal is
-  // followed by itself again, a refusal of another kind and a fatal one.
-  it("a non-fatal refusal with no rendition left stops loading, then reports refused once", () => {
-    const firsts: ReadonlyArray<readonly [Emitted, PlayerReport]> = [
-      [keyError(401, 18), { kind: "refused", status: 401, at: 18 }],
-      [segmentError(403, 12), { kind: "refused", status: 403, at: 12 }],
-      [playlistError(429), { kind: "refused", status: 429, at: null }],
-    ];
-    const seen = firsts.map(([first]) => {
-      const order: Array<string | PlayerReport> = [];
-      const { video, fire } = setup({ report: (sent) => { order.push(sent); }, extend: recordingStopLoad(order) });
-      fire("MANIFEST_PARSED", PARSED);
-      video.fire("play");
-      const errors = [first, first, segmentError(403, 30)].map((data) => attempt(data, NO_RENDITION_LEFT));
-      [...errors, segmentError(403, 36)].forEach((data) => fire("ERROR", data));
-      return order;
-    });
-    expect(seen).toEqual(firsts.map(([, report]) => [{ kind: "ready" }, { kind: "play" }, "stopLoad", report]));
-  });
-
-  // D3: a 0 counts like a 403 only once the renewal is due or the session has expired, when it may
-  // be an expired S3 link answered without CORS headers; before that, hls.js's own retries come
-  // first. Only the container knows the time, and says so through the link's renewalDue. While
-  // hls.js can still switch rendition, a 0 never counts.
-  it("a non-fatal 0 with no rendition left counts only when the caller says the renewal is due or the session has expired", () => {
-    const cases = [["not due", () => false], ["due", () => true]] as const;
-    const seen = cases.map(([label, renewalDue]) => {
-      const { steps, reports, video, fire } = setup({ renewalDue });
-      fire("MANIFEST_PARSED", PARSED);
-      video.fire("play");
-      fire("ERROR", attempt(segmentError(0, 42), SWITCHING));
-      fire("ERROR", attempt(segmentError(0, 48), NO_RENDITION_LEFT));
-      return { label, stops: stops(steps), errors: errorReports(reports) };
-    });
-    expect(seen).toEqual([
-      { label: "not due", stops: 0, errors: [] },
-      { label: "due", stops: 1, errors: [{ kind: "failed", status: 0, at: 48 }] },
-    ]);
-  });
-
-  // D3: offline, hls.js waits for the connection and carries on when it returns, with only the
-  // browser's spinner. stopLoad would cancel that wait, so an offline 0 halts nothing, even once the
-  // renewal is due, when a background renewal that failed offline keeps it due. Once the browser is
-  // back online, a 0 with no rendition left counts again.
-  it("lets hls.js wait for the connection: an offline 0 halts nothing, even when the renewal is due", () => {
-    const { steps, reports, video, fire } = setup({ renewalDue: () => true });
-    fire("MANIFEST_PARSED", PARSED);
-    video.fire("play");
-    [offline(segmentError(0, 42), RETRYING), offline(keyError(0, 42), RETRYING), offline(playlistError(0), RETRYING),
-      offline(segmentError(0, 42), NO_RENDITION_LEFT)].forEach((data) => fire("ERROR", data));
-    expect({ stops: stops(steps), errors: errorReports(reports) }).toEqual({ stops: 0, errors: [] });
-    fire("ERROR", attempt(segmentError(0, 48), NO_RENDITION_LEFT));
-    expect({ stops: stops(steps), errors: errorReports(reports) }).toEqual({ stops: 1, errors: [{ kind: "failed", status: 0, at: 48 }] });
-  });
-
-  // D3 weighs a 0 by whether the renewal is due at the moment it comes, and an instance can outlive
-  // the renewal time: one started halfway through a session sees its 0 after the session expired.
-  // Only a 0 that would count asks: not a refusal, which counts anyway, nor a 0 hls.js can switch away from.
-  it("asks whether the renewal is due at each 0 that would count, not once when the instance starts", () => {
-    let due = false;
-    let asked = 0;
-    const { steps, reports, video, fire } = setup({ renewalDue: () => { asked += 1; return due; } });
-    fire("MANIFEST_PARSED", PARSED);
-    video.fire("play");
-    fire("ERROR", attempt(segmentError(0, 36), SWITCHING));
-    fire("ERROR", attempt(segmentError(0, 42), NO_RENDITION_LEFT));
-    expect({ asked, stops: stops(steps), errors: errorReports(reports) }).toEqual({ asked: 1, stops: 0, errors: [] });
-    due = true;
-    fire("ERROR", attempt(segmentError(0, 48), NO_RENDITION_LEFT));
-    fire("ERROR", attempt(segmentError(403, 54), NO_RENDITION_LEFT));
-    expect({ asked, stops: stops(steps), errors: errorReports(reports) }).toEqual({ asked: 2, stops: 1, errors: [{ kind: "failed", status: 0, at: 48 }] });
-  });
-
-  // The container writes the link's renewalDue on each render, as it does report (D6), so each 0 is
-  // weighed by the answer the link holds at that moment, not the one it held at the start.
-  it("weighs a 0 by the renewalDue the link holds when it comes", () => {
-    const { steps, reports, link, video, fire } = setup({ renewalDue: () => false });
-    fire("MANIFEST_PARSED", PARSED);
-    video.fire("play");
-    link.renewalDue = () => true;
-    fire("ERROR", attempt(segmentError(0, 42), NO_RENDITION_LEFT));
-    expect({ stops: stops(steps), errors: errorReports(reports) }).toEqual({ stops: 1, errors: [{ kind: "failed", status: 0, at: 42 }] });
-  });
-
-  // Types only, as for startLoad's position above: a link that left renewalDue out would turn the
-  // 0 rule off without a word, so every link must say. npx tsc --noEmit -p . is the check, and
-  // fails with TS2578 if the field turns optional.
-  it("asks every link whether the renewal is due (checked by tsc)", () => {
-    // @ts-expect-error a link says whether the renewal is due
-    const link: PlayerLink = { carry: null, media: null, report: () => undefined };
-    expect(link.carry).toBeNull();
-  });
-
-  // stopLoad zeroes every rendition's error counts (level-controller.ts:82-92), so an instance that
-  // loaded again would retry the refused links from scratch. The cases: halted after its load, and
-  // halted before it, then the manifest in carry mode or the first play in start mode. Later errors
-  // include a fatal media error, which would otherwise be recovered with a startLoad. A manifest
-  // after the halt brings no ready and no play(): the container has heard the refusal, and nothing
-  // will load. hls.js 1.7.4 sends no such error before the manifest, since only the master playlist
-  // loads and its errors are fatal at once (playlist-loader.ts:654-658), but the controller doesn't
-  // lean on that.
-  it("after acting, the instance never calls startLoad again, and a later error from it reports nothing", () => {
-    const refusal = attempt(segmentError(403, 12), NO_RENDITION_LEFT);
-    const loaded = setup();
-    loaded.fire("MANIFEST_PARSED", PARSED);
-    loaded.video.fire("play");
-    loaded.fire("ERROR", refusal);
-    const carried = setup({ resume: "carry", carry: PLAYING_CARRY });
-    carried.fire("ERROR", refusal);
-    carried.fire("MANIFEST_PARSED", PARSED);
-    const unplayed = setup();
-    unplayed.fire("MANIFEST_PARSED", PARSED);
-    unplayed.fire("ERROR", refusal);
-    const seen = [loaded, carried, unplayed].map(({ steps, reports, video, fire }) => {
-      (["pause", "seeking", "playing", "play"] as const).forEach((type) => video.fire(type));
-      [refusal, attempt(keyError(401, 18), NO_RENDITION_LEFT), mediaError(36), segmentError(403, 48)].forEach((data) => fire("ERROR", data));
-      return {
-        loads: loads(steps), stops: stops(steps), recoveries: recoveries(steps), errors: errorReports(reports),
-        ready: ofKind(reports, "ready"), plays: video.plays, rate: video.playbackRate,
-      };
-    });
-    const halted = { stops: 1, recoveries: 0, errors: [{ kind: "refused", status: 403, at: 12 }], plays: 0, rate: 1 };
-    expect(seen).toEqual([
-      { ...halted, loads: [["startLoad", 0]], ready: 1 },
-      { ...halted, loads: [], ready: 0 },
-      { ...halted, loads: [], ready: 1 },
-    ]);
-  });
-
-  // Nothing is marked before stopLoad returns, so an hls.js that throws there is not silenced: its
-  // own fatal error still reaches the container, once.
-  it("a stopLoad that throws marks nothing, so hls.js's fatal error is still reported", () => {
-    const breakingStopLoad = (Hls: HlsLibrary): HlsLibrary =>
-      class extends Hls {
-        stopLoad(): void {
-          super.stopLoad();
-          throw new Error("stopLoad failed");
-        }
-      };
-    const { steps, reports, video, fire } = setup({ extend: breakingStopLoad });
-    fire("MANIFEST_PARSED", PARSED);
-    video.fire("play");
-    expect(() => fire("ERROR", attempt(segmentError(403, 12), NO_RENDITION_LEFT))).not.toThrow();
-    expect(errorReports(reports)).toEqual([]);
-    fire("ERROR", segmentError(403, 12));
-    fire("ERROR", segmentError(403, 12));
-    expect(errorReports(reports)).toEqual([{ kind: "refused", status: 403, at: 12 }]);
-    expect(stops(steps)).toBe(1);
-  });
-});
-
-describe("hlsErrorAction", () => {
-  const { ErrorTypes } = fakeHls().Hls;
-  const FRESH = { reported: false, recovered: false, loading: true };
-
-  it("reports a fatal media error as failed while nothing has loaded", () => {
-    const unloaded = { ...FRESH, loading: false };
-    expect(hlsErrorAction(mediaError(36), ErrorTypes, unloaded)).toEqual({ act: "report", report: { kind: "failed", status: null, at: 36 } });
-  });
-
-  it("ignores a non-fatal error while hls.js can still switch rendition, or data that isn't hls.js's", () => {
-    expect(hlsErrorAction(attempt(segmentError(403, 12), SWITCHING), ErrorTypes, FRESH)).toEqual({ act: "ignore" });
-    expect(hlsErrorAction(undefined, ErrorTypes, FRESH)).toEqual({ act: "ignore" });
-  });
-
-  it("reports a fatal refusal or failure as readHlsError reads it", () => {
-    expect(hlsErrorAction(segmentError(429, 12), ErrorTypes, FRESH)).toEqual({ act: "report", report: { kind: "refused", status: 429, at: 12 } });
-    expect(hlsErrorAction(manifestError(0), ErrorTypes, FRESH)).toEqual({ act: "report", report: { kind: "failed", status: 0, at: null } });
-  });
-
-  it("recovers the first fatal media error and reports the next as failed", () => {
-    expect(hlsErrorAction(mediaError(36), ErrorTypes, FRESH)).toEqual({ act: "recover" });
-    expect(hlsErrorAction(mediaError(36), ErrorTypes, { ...FRESH, recovered: true }))
-      .toEqual({ act: "report", report: { kind: "failed", status: null, at: 36 } });
-  });
-
-  it("reports a refusal or failure after a recovery as itself", () => {
-    const recovered = { ...FRESH, recovered: true };
-    expect(hlsErrorAction(segmentError(403, 12), ErrorTypes, recovered)).toEqual({ act: "report", report: { kind: "refused", status: 403, at: 12 } });
-    expect(hlsErrorAction(manifestError(503), ErrorTypes, recovered)).toEqual({ act: "report", report: { kind: "failed", status: 503, at: null } });
-  });
-
-  it("ignores every error once one is reported", () => {
-    const reported = { ...FRESH, reported: true };
-    expect(hlsErrorAction(segmentError(403, 12), ErrorTypes, reported)).toEqual({ act: "ignore" });
-    expect(hlsErrorAction(mediaError(36), ErrorTypes, reported)).toEqual({ act: "ignore" });
-  });
-
-  // Task 4.2.7a (D3, revised 2026-12-03): halting is stopLoad, then the report a fatal error gets.
-  it("halts on a non-fatal refusal with no rendition left, unless one is reported", () => {
-    const refusal = attempt(keyError(401, 18), NO_RENDITION_LEFT);
-    expect(hlsErrorAction(refusal, ErrorTypes, FRESH)).toEqual({ act: "halt", report: { kind: "refused", status: 401, at: 18 } });
-    expect(hlsErrorAction(refusal, ErrorTypes, { ...FRESH, reported: true })).toEqual({ act: "ignore" });
-  });
-
-  it("halts on a non-fatal 0 with no rendition left only when renewalDue answers true", () => {
-    const zero = attempt(segmentError(0, 42), NO_RENDITION_LEFT);
-    const answers = [undefined, () => false, () => true];
-    expect(answers.map((renewalDue) => hlsErrorAction(zero, ErrorTypes, FRESH, renewalDue))).toEqual([
-      { act: "ignore" },
-      { act: "ignore" },
-      { act: "halt", report: { kind: "failed", status: 0, at: 42 } },
-    ]);
-  });
-
-  // hls.js has stopped by itself on a fatal error (error-controller.ts:502-505), so a fatal 0 is
-  // reported as before 4.2.7a, for the container to weigh.
-  it("reports a fatal 0 as before, whatever renewalDue answers", () => {
-    expect(hlsErrorAction(segmentError(0, 42), ErrorTypes, FRESH, () => true)).toEqual({ act: "report", report: { kind: "failed", status: 0, at: 42 } });
-  });
-
-  // response.url carries a presigned segment URL or the token's path (F2N item 5), and a browser's
-  // console is easy to share. So the decision writes nothing there, and its reports carry no URL.
-  it("the error decision logs nothing", () => {
-    const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
-    const spies = methods.map((method) => jest.spyOn(console, method).mockImplementation(() => undefined));
-    try {
-      const errors: readonly unknown[] = [
-        attempt(segmentError(403, 12), NO_RENDITION_LEFT),
-        attempt(segmentError(0, 42), NO_RENDITION_LEFT),
-        attempt(keyError(401, 18), SWITCHING),
-        nonFatal(segmentError(503, 48)),
-        segmentError(403, 12),
-        manifestError(0),
-        mediaError(36),
-        { ...segmentError(403, 12), fatal: false, errorAction: "junk" },
-        undefined,
-      ];
-      const reports = errors.flatMap((data) => {
-        const { reports: sent, video, fire } = setup({ renewalDue: () => true });
-        fire("MANIFEST_PARSED", PARSED);
-        video.fire("play");
-        fire("ERROR", data);
-        return errorReports(sent);
-      });
-      const actions = errors.map((data) => hlsErrorAction(data, ErrorTypes, FRESH, () => true));
-      expect(spies.map((spy) => spy.mock.calls.length)).toEqual(methods.map(() => 0));
-      expect(reports.length).toBe(4);
-      expect(JSON.stringify([reports, actions])).not.toMatch(/https?:|\/api\/media\/play\//);
-    } finally {
-      spies.forEach((spy) => spy.mockRestore());
-    }
   });
 });

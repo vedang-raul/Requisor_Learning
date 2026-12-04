@@ -5,7 +5,8 @@
 // it light. postcss, the parser the build runs globals.css through (postcss.config.mjs), reads the
 // file's rules; the contrast ratio and each selector's specificity are worked out here, by WCAG's
 // and CSS's own formulas. Nothing here paints CSS: how the covers look with the preference on shows
-// only in a browser.
+// only in a browser. Since task 4.2.10b every loading look has the wash and the pill, so the pill's
+// check covers every loading render.
 import * as React from "react";
 import { createElement } from "react";
 import { readFileSync } from "node:fs";
@@ -31,13 +32,14 @@ jest.mock("react", () => {
 const CSS = readFileSync(join(__dirname, "..", "..", "src", "app", "globals.css"), "utf8").replace(/\r\n/g, "\n");
 const HIGH_CONTRAST = "html.a11y-high-contrast";
 const MARKER = "on-dark";
-// The covers' backgrounds: black under the player's loading words, zinc-950 under its errors and
-// under video-embed's cover.
+// The covers' backgrounds: black, the darkest frame under the player's loading words, and zinc-950
+// under its errors and under video-embed's cover.
 const BLACK = "#000000";
 const ZINC_950 = "#09090b";
-// And the lightest, the one that decides the colour: over a poster, the slow line sits in the
-// dimmed look's pill (bg-zinc-950/80) on its dimmed cover (bg-zinc-950/60), which over a white
-// poster comes to #1d1d1f (video-overlay.tsx). Test 1 checks the render still has those two layers.
+// And the lightest, the one that decides the colour: the worst frame under the loading words, a
+// white poster or a white paused frame, under every loading look's wash (bg-zinc-950/60) and pill
+// (bg-zinc-950/80), which come to #1d1d1f there (video-overlay.tsx, task 4.2.10b). Test 1 checks
+// that every loading render, slow or not, still has those two layers.
 const DIMMED_PILL_OVER_WHITE = blend(ZINC_950, 0.8, blend(ZINC_950, 0.6, "#ffffff"));
 // WCAG's AAA ratio: the high-contrast mode asks for more than AA's 4.5:1.
 const AAA = 7;
@@ -212,12 +214,13 @@ function elementsOf(html: string): readonly Placed[] {
 const ignore = (): void => undefined;
 const renderOverlay = (view: OverlayView): string =>
   renderToStaticMarkup(createElement(VideoOverlay, { view, onTryAgain: ignore, onSignIn: ignore }));
-// The slow look over a poster: its pill holds the slow line on the lightest of the covers' backgrounds.
-const DIMMED_SLOW: OverlayView = { kind: "loading", dim: true, slow: true };
+// The player's loading look, with the slow line or without: since task 4.2.10b nothing else tells two apart.
+const loadingLook = (slow: boolean): OverlayView => ({ kind: "loading", slow });
+// The one slow loading look: its pill holds the slow line on the lightest of the covers' backgrounds.
+const DIMMED_SLOW: OverlayView = loadingLook(true);
 // Every look of the player's cover that shows words, the slow line included.
 const OVERLAY_LOOKS: readonly OverlayView[] = [
   DIMMED_SLOW,
-  { kind: "loading", dim: false, slow: true },
   ...(["a", "b", "c", "d"] as const).map((error): OverlayView => ({ kind: "error", error })),
 ];
 
@@ -289,9 +292,11 @@ describe("high contrast on the video's dark surfaces", () => {
     const onLightInside = elements.filter((element) => element.insideMarker && element.onLight);
     expect(onLightInside.length).toBeGreaterThan(0);
     expect(onLightInside.flatMap((element) => element.classes.filter((name) => reachingSelectorsFor(name).length > 0))).toEqual([]);
-    // DIMMED_PILL_OVER_WHITE is worked out from the dimmed look's two layers, its cover's and its pill's.
-    const layers = elementsOf(renderOverlay(DIMMED_SLOW)).flatMap(({ classes }) => classes.filter((name) => name.startsWith("bg-")));
-    expect(layers).toEqual(["bg-zinc-950/60", "bg-zinc-950/80"]);
+    // DIMMED_PILL_OVER_WHITE is worked out from the loading look's two layers, its cover's and its
+    // pill's, which every loading render has, slow or not.
+    const layers = [false, true].map((slow) =>
+      elementsOf(renderOverlay(loadingLook(slow))).flatMap(({ classes }) => classes.filter((name) => name.startsWith("bg-"))));
+    expect(layers).toEqual([["bg-zinc-950/60", "bg-zinc-950/80"], ["bg-zinc-950/60", "bg-zinc-950/80"]]);
     const greys = [...new Set([...MUTED_GREYS, ...greysInside])].sort();
     expect(greys.map(verdictFor)).toEqual(
       greys.map((grey) => ({

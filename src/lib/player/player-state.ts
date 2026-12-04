@@ -3,7 +3,9 @@
 // reducer, plus viewOf, which turns the state into what the container renders. Nothing here keeps
 // time, fetches or touches the page: each action that needs the time carries its own clock reading,
 // and the container's effects (task 4.2.13) run the requests and timers the state asks for. Since
-// task 4.2.12a, only reports from the hls.js instance that plays the current playback count.
+// task 4.2.12a, only reports from the hls.js instance that plays the current playback count, and
+// since 4.2.12b, a renewal that fell due before the first frame goes out at playing.
+// Since 4.2.10b, P2 always dims, so its view carries no dim.
 import type { Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -11,10 +13,13 @@ import type { PlaybackSession, SessionResult } from "./playback-session";
 import { PLAYER_WORDS } from "./player-words";
 import { isDue, isExpired, rearmClock, renewalClock, type ClockReading, type RenewalClock } from "./renewal";
 
-/** What the overlay shows: nothing, P2 (dimmed over a poster, with the slow line after 10 s), or P4 a to d. */
+/**
+ * What the overlay shows: nothing, P2 (with the slow line after 10 s), or P4 a to d. P2 always
+ * dims, because the frame under its words is unknown: a poster, black, or a paused frame.
+ */
 export type OverlayView =
   | { readonly kind: "none" }
-  | { readonly kind: "loading"; readonly dim: boolean; readonly slow: boolean }
+  | { readonly kind: "loading"; readonly slow: boolean }
   | { readonly kind: "error"; readonly error: PlayerError };
 
 /**
@@ -134,6 +139,16 @@ function toRereading(state: PlayerState, refused: number): PlayerState {
 /** The changes that send a new request, under the next id. */
 const ask = (state: PlayerState, reason: RequestReason): Changes => ({ request: { id: state.nextId, reason }, nextId: state.nextId + 1 });
 
+/**
+ * The changes that send a renewal in the background when none is out and it is due at the reading
+ * given (D2), or none. A tick and a playing report both ask through this one check, so the two
+ * can't come to weigh a renewal differently.
+ */
+function renewIfDue(state: PlayerState, at: ClockReading): Changes {
+  const { clock } = state;
+  return state.request === null && clock !== null && isDue(clock, at) ? ask(state, "renew") : {};
+}
+
 const samePlace = (last: number | null, at: number | null): boolean => last !== null && at !== null && Math.abs(at - last) <= SAME_PLACE_S;
 
 /**
@@ -241,7 +256,10 @@ function onReport(state: PlayerState, { report, from, at }: PlayerReportAction):
     case "play":
       return onPlay(state, at);
     case "playing":
-      return moveTo(state, "watching", { playing: true });
+      // The renewal timer fires once for each clock, so a renewal that fell due since play, when its
+      // tick found nothing playing, goes out now. Otherwise it would wait for the tab to come back, a
+      // play, or a refusal, and a refusal spends D4's budget (4.2.13's review, S1; task 4.2.12b).
+      return moveTo(state, "watching", { playing: true, ...renewIfDue(state, at) });
     case "pause":
       return moveTo(state, state.phase === "starting" ? "idle" : state.phase, { playing: false });
     case "ended":
@@ -257,10 +275,14 @@ function onReport(state: PlayerState, { report, from, at }: PlayerReportAction):
   }
 }
 
-/** The renewal timer, or the tab coming back (D2): while playing, a due renewal goes out in the background. */
+/**
+ * The renewal timer, or the tab coming back (D2): while playing, a due renewal goes out in the
+ * background. A paused video renews on play instead. Between play and the first frame nothing plays
+ * yet, so a tick then changes nothing, and since the timer fires only once for each clock, the
+ * playing report makes this same check when the frame comes (task 4.2.12b).
+ */
 function onTick(state: PlayerState, at: ClockReading): PlayerState {
-  const { clock } = state;
-  return state.playing && state.request === null && clock !== null && isDue(clock, at) ? update(state, ask(state, "renew")) : state;
+  return state.playing ? update(state, renewIfDue(state, at)) : state;
 }
 
 /**
@@ -326,10 +348,11 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
   }
 }
 
-// P2 dims a known poster so its words read over a bright frame; P4 is solid (video-overlay.tsx).
-function overlayOf(state: PlayerState, dim: boolean): OverlayView {
+// P2 always dims, because the frame under its words is unknown: a poster, black, or a paused frame,
+// after a play on an expired session or a re-read while watching. P4 is solid (video-overlay.tsx).
+function overlayOf(state: PlayerState): OverlayView {
   if (state.error !== null) return { kind: "error", error: state.error };
-  return LOADING.has(state.phase) ? { kind: "loading", dim, slow: state.slow } : NO_OVERLAY;
+  return LOADING.has(state.phase) ? { kind: "loading", slow: state.slow } : NO_OVERLAY;
 }
 
 /**
@@ -340,7 +363,7 @@ function overlayOf(state: PlayerState, dim: boolean): OverlayView {
 export function viewOf(state: PlayerState): PlayerView {
   const poster = state.session === null ? undefined : posterUrl(state.session);
   return {
-    overlay: overlayOf(state, poster !== undefined),
+    overlay: overlayOf(state),
     videoHidden: state.error !== null,
     showPlayer: state.session !== null,
     poster,

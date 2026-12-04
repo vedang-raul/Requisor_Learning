@@ -2,10 +2,17 @@
 // is xhrSetup, fetchSetup or a custom loader, sees every URL hls.js loads, the playback token's
 // path and the presigned segment links among them, and can add headers or credentials to each
 // request. hls-options.test.ts already holds the settings hls.js is created with to none of them.
-// This file covers the rest: every code file in src/, and the controller's wire, which gets the
-// live instance, whose config hls.js reads again for each segment and key it loads.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+// This file covers the rest: every code file in src/, Next's instrumentation-client file in the
+// repo's root and its config, and the controller's wire, which gets the live instance, whose
+// config hls.js reads again for each segment and key it loads.
+//
+// A wrapper put on the page's own request globals has the same power without naming a hook (plan
+// task F2N-c; F2c part 2, NOTE 5): hls.js's XhrLoader makes every playlist, key and segment
+// request with new self.XMLHttpRequest() (xhr-loader.ts:61), so a replaced XMLHttpRequest, a
+// patched member of its prototype or a replaced fetch sees each token path and presigned link. So
+// the scan of src also fails on any write to them, while making a request, which only reads or
+// calls them, passes.
+import { readFileSync } from "node:fs";
 import * as ts from "typescript";
 import type { HlsLibrary, HlsPlayback } from "@/lib/player/attach-hls";
 import {
@@ -13,48 +20,15 @@ import {
 } from "@/lib/player/hls-controller";
 import type { HlsPlayerOptions } from "@/lib/player/hls-options";
 import { PLAYLIST_SRC, fakeHls, type Fake } from "./fixtures/fake-hls";
+import {
+  SRC, isAssignment, isInType, isIndexOrKey, isRootInstrumentation, listCodeFiles, nodesOf, parse, rootFiles,
+  rootInstrumentationFiles, shown, where, writtenName,
+} from "./fixtures/scan-rules";
 
-const ROOT = resolve(__dirname, "..", "..", "..");
-const SRC = join(ROOT, "src");
-// Every code file: src/ holds three .js and .jsx files too, and a hook set in one works the same.
-const CODE_FILE = /\.[cm]?[jt]sx?$/;
 // hls.js's settings that change how a request is made (HlsConfig, hls.d.ts:3672-3678).
 const REQUEST_HOOKS: readonly string[] = ["xhrSetup", "fetchSetup", "loader", "pLoader", "fLoader"];
 
-/** A file's path from the repo's root, with forward slashes on every system. */
-const shown = (file: string): string => relative(ROOT, file).split(sep).join("/");
-
-const parse = (name: string, text: string): ts.SourceFile => ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
-
-function listCodeFiles(dir: string): readonly string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return listCodeFiles(path);
-    return entry.isFile() && CODE_FILE.test(entry.name) ? [path] : [];
-  });
-}
-
 const isHook = (name: string | undefined): name is string => name !== undefined && REQUEST_HOOKS.includes(name);
-
-/** The name a key is written with, when it is written out: loader, "loader" or ["loader"]. */
-function writtenName(name: ts.PropertyName): string | undefined {
-  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
-  return ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression) ? name.expression.text : undefined;
-}
-
-/** Whether a string is an index or an object literal's key, which hookForm reports in those forms. */
-function isIndexOrKey(node: ts.StringLiteralLike): boolean {
-  const { parent } = node;
-  if (ts.isElementAccessExpression(parent)) return parent.argumentExpression === node;
-  const name = ts.isComputedPropertyName(parent) ? parent : node;
-  const member = name.parent;
-  return ts.isObjectLiteralElementLike(member) && member.name === name && ts.isObjectLiteralExpression(member.parent);
-}
-
-/** Whether a string names something in a type, where it sets nothing: HlsConfig["xhrSetup"], or a member { "xhrSetup": T }. */
-const isInType = (node: ts.StringLiteralLike): boolean =>
-  ts.isLiteralTypeNode(node.parent) || (ts.isTypeElement(node.parent) && node.parent.name === node);
 
 /**
  * How a node writes a request hook's name as code: after a dot, in brackets, as an object literal's
@@ -72,9 +46,6 @@ function hookForm(node: ts.Node): string | undefined {
     ? `the string "${node.text}"` : undefined;
 }
 
-const lineOf = (source: ts.SourceFile, node: ts.Node): number =>
-  source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-
 /**
  * Each place a file writes a request hook's name as code, as "<file>:<line> <form>". It reads the
  * syntax tree, so comments never count, and a string counts only when it is a hook's whole name
@@ -82,15 +53,137 @@ const lineOf = (source: ts.SourceFile, node: ts.Node): number =>
  * for the wire.
  */
 function hookUses(source: ts.SourceFile): readonly string[] {
-  const found: string[] = [];
-  const visit = (node: ts.Node): void => {
+  return nodesOf(source).flatMap((node) => {
     const form = hookForm(node);
-    if (form !== undefined) found.push(`${source.fileName}:${lineOf(source, node)} ${form}`);
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return found;
+    return form === undefined ? [] : [`${where(source, node)} ${form}`];
+  });
 }
+
+// The globals a page makes requests through, and the names its global object goes by.
+const REQUEST_GLOBALS: readonly string[] = ["XMLHttpRequest", "fetch"];
+const GLOBAL_OBJECTS: readonly string[] = ["window", "globalThis", "self"];
+// The calls that write a member named by their second argument, and those that write the members
+// the object literals after their first argument name. Each takes the object written first.
+const KEYED_WRITES: readonly string[] = ["Object.defineProperty", "Reflect.set", "Reflect.defineProperty"];
+const LITERAL_WRITES: readonly string[] = ["Object.defineProperties", "Object.assign"];
+
+/** An expression without the parentheses, type assertions and non-null marks around it: (window as any) is window. */
+function bare(node: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)
+    || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node) ? bare(node.expression) : node;
+}
+
+type Member = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+
+const isMember = (node: ts.Node): node is Member => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+
+/** The name a member is written with: after a dot, or as a string in brackets. One built at run time has none. */
+const memberName = (node: Member): string | undefined =>
+  ts.isPropertyAccessExpression(node) ? node.name.text
+    : ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
+
+/** Whether an expression is the page's global object: window, globalThis or self, or one reached through another. */
+function isGlobalObject(node: ts.Expression): boolean {
+  const expression = bare(node);
+  if (ts.isIdentifier(expression)) return GLOBAL_OBJECTS.includes(expression.text);
+  return isMember(expression) && GLOBAL_OBJECTS.includes(memberName(expression) ?? "") && isGlobalObject(expression.expression);
+}
+
+/** The request global an expression is, bare or on the global object: XMLHttpRequest, window.fetch or self["fetch"]. */
+function requestGlobal(node: ts.Expression): string | undefined {
+  const expression = bare(node);
+  const name = ts.isIdentifier(expression) ? expression.text
+    : isMember(expression) && isGlobalObject(expression.expression) ? memberName(expression) : undefined;
+  return name !== undefined && REQUEST_GLOBALS.includes(name) ? name : undefined;
+}
+
+/** Whether an expression is XMLHttpRequest.prototype, however XMLHttpRequest is reached. */
+function isXhrPrototype(node: ts.Expression): boolean {
+  const expression = bare(node);
+  return isMember(expression) && memberName(expression) === "prototype" && requestGlobal(expression.expression) === "XMLHttpRequest";
+}
+
+/**
+ * What writing the member key of object changes, when it is a request global, XMLHttpRequest's
+ * prototype or a member of it. key is undefined when the scan can't read it, as for a variable or
+ * a spread: a write into the prototype or the global object under such a key counts, since it may
+ * be any member, the request globals among them.
+ */
+function writtenThrough(object: ts.Expression, key: string | undefined): string | undefined {
+  if (isXhrPrototype(object)) return key === undefined ? "a member of XMLHttpRequest.prototype" : `XMLHttpRequest.prototype.${key}`;
+  if (isGlobalObject(object)) {
+    if (key === undefined) return "a member of the global object";
+    return REQUEST_GLOBALS.includes(key) ? key : undefined;
+  }
+  return key === "prototype" && requestGlobal(object) === "XMLHttpRequest" ? "XMLHttpRequest.prototype" : undefined;
+}
+
+/** What an assignment's left side changes: a request global written bare, or a member, as writtenThrough judges it. */
+function assignedTo(target: ts.Expression): string | undefined {
+  const expression = bare(target);
+  if (ts.isIdentifier(expression)) return REQUEST_GLOBALS.includes(expression.text) ? expression.text : undefined;
+  return isMember(expression) ? writtenThrough(expression.expression, memberName(expression)) : undefined;
+}
+
+/** The name a call is made under, as Object.assign for Object.assign(...) and Object["assign"](...). */
+function calledAs(callee: ts.Expression): string | undefined {
+  const expression = bare(callee);
+  if (!isMember(expression) || !ts.isIdentifier(expression.expression)) return undefined;
+  const name = memberName(expression);
+  return name === undefined ? undefined : `${expression.expression.text}.${name}`;
+}
+
+/** The keys an argument's object literal names, undefined for one it can't name, and one undefined for an argument that isn't a literal. */
+function literalKeys(argument: ts.Expression): readonly (string | undefined)[] {
+  const expression = bare(argument);
+  if (!ts.isObjectLiteralExpression(expression)) return [undefined];
+  return expression.properties.map((member) => (member.name === undefined ? undefined : writtenName(member.name)));
+}
+
+/** The keys a call writes, after the object it writes: its key argument's, or those its object literals name. None for other calls. */
+function keysWritten(how: string, rest: readonly ts.Expression[]): readonly (string | undefined)[] {
+  const [key] = rest;
+  if (KEYED_WRITES.includes(how)) return [key !== undefined && ts.isStringLiteralLike(key) ? key.text : undefined];
+  return LITERAL_WRITES.includes(how) ? rest.flatMap(literalKeys) : [];
+}
+
+/** What one node writes, and how: an assignment's target, or each request global, prototype or member of it a call writes. */
+function writesAt(node: ts.Node): readonly string[] {
+  if (ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind)) {
+    const what = assignedTo(node.left);
+    return what === undefined ? [] : [`writes ${what} by assignment`];
+  }
+  if (!ts.isCallExpression(node)) return [];
+  const how = calledAs(node.expression);
+  const [object, ...rest] = node.arguments;
+  if (how === undefined || object === undefined) return [];
+  return keysWritten(how, rest).flatMap((key) => writtenThrough(object, key) ?? []).map((what) => `writes ${what} by ${how}`);
+}
+
+/**
+ * Each place a file writes XMLHttpRequest, its prototype or a member of it, or fetch, bare or on
+ * window, globalThis or self, as "<file>:<line> writes <what> by <how>": by assignment of any kind,
+ * or by Object.defineProperty, Object.defineProperties, Object.assign, Reflect.set or
+ * Reflect.defineProperty. Reading or calling them writes nothing, so making a request passes, and
+ * so does a write to an instance, such as xhr.onload. A write into the global object or the
+ * prototype under a key the scan can't read counts, whatever the key holds. An alias escapes it,
+ * such as const proto = XMLHttpRequest.prototype or const page = window, and code review covers
+ * those.
+ */
+function requestGlobalWrites(source: ts.SourceFile): readonly string[] {
+  return nodesOf(source).flatMap((node) => writesAt(node).map((what) => `${where(source, node)} ${what}`));
+}
+
+// Next's config, in any of the endings it loads.
+const NEXT_CONFIG = /^next\.config\.[cm]?[jt]s$/;
+// The setting that has Next put more modules, each a package or a path from the repo's root, into
+// every page ahead of instrumentation-client.* (node_modules/next/dist/server/config-shared.d.ts:1519-1524).
+const INJECT_SETTING = "instrumentationClientInject";
+
+/** Each place a config names instrumentationClientInject as code: as a name or a key, or as a whole string. */
+const injectSettings = (source: ts.SourceFile): readonly string[] =>
+  nodesOf(source).filter((node) => (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === INJECT_SETTING)
+    .map((node) => `${where(source, node)} names ${INJECT_SETTING}`);
 
 /** hls.js's settings, as an object of named values. */
 type Settings = Readonly<Record<string, unknown>>;
@@ -349,6 +442,157 @@ describe("hls.js's request setup", () => {
       "const settings = { enableWorker: false, autoStartLoad: false };",
     ].join("\n");
     expect(hookUses(parse("src/fixture.ts", fixture))).toEqual([]);
+  });
+
+  it("no file in src writes XMLHttpRequest, its prototype or fetch", () => {
+    // The one file in src that makes its own XHR is among those read, so the scan can't pass by reading nothing.
+    expect(sources.map(({ fileName }) => fileName)).toContain("src/components/tutor/video-edit-studio.tsx");
+    expect(sources.flatMap(requestGlobalWrites)).toEqual([]);
+  });
+
+  it("the scan finds a write to XMLHttpRequest, its prototype or fetch on window, globalThis or self, by assignment, Object.defineProperty, Object.assign or Reflect.set", () => {
+    const forbidden: ReadonlyArray<readonly [line: string, found: string]> = [
+      ["window.fetch = tracedFetch;", "writes fetch by assignment"],
+      ["globalThis.fetch ??= tracedFetch;", "writes fetch by assignment"],
+      ['self["fetch"] = tracedFetch;', "writes fetch by assignment"],
+      ["fetch = tracedFetch;", "writes fetch by assignment"],
+      ["(window as unknown as { fetch: typeof fetch }).fetch = tracedFetch;", "writes fetch by assignment"],
+      ["globalThis.window.XMLHttpRequest = TracedXhr;", "writes XMLHttpRequest by assignment"],
+      ["XMLHttpRequest = TracedXhr;", "writes XMLHttpRequest by assignment"],
+      ["XMLHttpRequest.prototype.open = tracedOpen;", "writes XMLHttpRequest.prototype.open by assignment"],
+      ['self.XMLHttpRequest.prototype["send"] = tracedSend;', "writes XMLHttpRequest.prototype.send by assignment"],
+      ["XMLHttpRequest.prototype[method] = traced;", "writes a member of XMLHttpRequest.prototype by assignment"],
+      ["window.XMLHttpRequest.prototype = TracedXhr.prototype;", "writes XMLHttpRequest.prototype by assignment"],
+      ['Object.defineProperty(window, "fetch", { value: tracedFetch });', "writes fetch by Object.defineProperty"],
+      [
+        "Object.defineProperty(XMLHttpRequest.prototype, `open`, { value: tracedOpen });",
+        "writes XMLHttpRequest.prototype.open by Object.defineProperty",
+      ],
+      ["Object.defineProperties(globalThis, { XMLHttpRequest: { value: TracedXhr } });", "writes XMLHttpRequest by Object.defineProperties"],
+      ["Object.assign(window, { fetch: tracedFetch });", "writes fetch by Object.assign"],
+      ['Object["assign"](self, { "XMLHttpRequest": TracedXhr });', "writes XMLHttpRequest by Object.assign"],
+      ["Object.assign(globalThis, { fetch });", "writes fetch by Object.assign"],
+      ["Object.assign(XMLHttpRequest.prototype, patches);", "writes a member of XMLHttpRequest.prototype by Object.assign"],
+      ["Object.assign(XMLHttpRequest.prototype, { ...patches });", "writes a member of XMLHttpRequest.prototype by Object.assign"],
+      ['Reflect.set(self, "fetch", tracedFetch);', "writes fetch by Reflect.set"],
+      ['Reflect.set(XMLHttpRequest, "prototype", TracedXhr.prototype);', "writes XMLHttpRequest.prototype by Reflect.set"],
+      ["Reflect.set(XMLHttpRequest.prototype, method, traced);", "writes a member of XMLHttpRequest.prototype by Reflect.set"],
+      ['Reflect.defineProperty(globalThis, "XMLHttpRequest", { value: TracedXhr });', "writes XMLHttpRequest by Reflect.defineProperty"],
+    ];
+    expect(requestGlobalWrites(parse("src/fixture.ts", forbidden.map(([line]) => line).join("\n"))))
+      .toEqual(forbidden.map(([, found], index) => `src/fixture.ts:${index + 1} ${found}`));
+  });
+
+  // TypeScript often wraps what it writes in parentheses or a type assertion, as a patch of
+  // XMLHttpRequest.prototype's open or send typically is, so each place the scan looks through
+  // one is shown to matter, as is each object after Object.assign's first.
+  it("the scan sees a write through parentheses, as, <T>, ! and satisfies, and in every object Object.assign is given", () => {
+    const forbidden: ReadonlyArray<readonly [line: string, found: string]> = [
+      ["(XMLHttpRequest.prototype as any).open = tracedOpen;", "writes XMLHttpRequest.prototype.open by assignment"],
+      ["(XMLHttpRequest as any).prototype.send = tracedSend;", "writes XMLHttpRequest.prototype.send by assignment"],
+      ["(window.fetch as typeof fetch) = tracedFetch;", "writes fetch by assignment"],
+      ["(<any>window).fetch = tracedFetch;", "writes fetch by assignment"],
+      ["window!.fetch = tracedFetch;", "writes fetch by assignment"],
+      ["(Object.assign)(window, { fetch: tracedFetch });", "writes fetch by Object.assign"],
+      ["Object.assign(window, { fetch: tracedFetch } as Partial<Window>);", "writes fetch by Object.assign"],
+      ["Object.assign(window, { fetch: tracedFetch } satisfies Partial<Window>);", "writes fetch by Object.assign"],
+      ["Object.assign(window, { onload: start }, { fetch: tracedFetch });", "writes fetch by Object.assign"],
+    ];
+    expect(requestGlobalWrites(parse("src/fixture.ts", forbidden.map(([line]) => line).join("\n"))))
+      .toEqual(forbidden.map(([, found], index) => `src/fixture.ts:${index + 1} ${found}`));
+  });
+
+  // A key held in a constant, a variable or a spread may be fetch or XMLHttpRequest, so a write
+  // into the global object under a key the scan can't read counts, as one into XMLHttpRequest's
+  // prototype does. The constant itself is no write, so it passes. Nothing in src writes into
+  // window, globalThis or self under such a key.
+  it("the scan counts a write into the global object under a key it can't read", () => {
+    const what = "writes a member of the global object";
+    const forbidden: ReadonlyArray<readonly [line: string, found: string]> = [
+      ["window[NAME] = tracedFetch;", `${what} by assignment`],
+      ["Reflect.set(globalThis, NAME, tracedFetch);", `${what} by Reflect.set`],
+      ["Object.defineProperty(self, name, { value: tracedFetch });", `${what} by Object.defineProperty`],
+      ["Object.assign(window, PATCHED);", `${what} by Object.assign`],
+      ["Object.assign(globalThis, { ...tracing });", `${what} by Object.assign`],
+      ["Object.defineProperties(self, descriptors);", `${what} by Object.defineProperties`],
+    ];
+    const fixture = ['const NAME = "fetch";', ...forbidden.map(([line]) => line)].join("\n");
+    expect(requestGlobalWrites(parse("src/fixture.ts", fixture)))
+      .toEqual(forbidden.map(([, found], index) => `src/fixture.ts:${index + 2} ${found}`));
+  });
+
+  // Making a request only reads or calls a global, and an instance's members are its own, so
+  // video-edit-studio.tsx's upload, copied here, passes, as do another object's fetch, also when
+  // that object is a member named window or a member of window, and a type.
+  it("the scan lets reads and calls pass, so making a request is not a write", () => {
+    const fixture = [
+      "const loader = new self.XMLHttpRequest();",
+      "const response = fetch(url);",
+      'const again = window.fetch(url, { method: "POST" });',
+      "const saved = globalThis.fetch;",
+      "const { open } = XMLHttpRequest.prototype;",
+      // video-edit-studio.tsx's uploadRecording, lines 92-104.
+      "const xhr = new XMLHttpRequest();",
+      'xhr.open("POST", url);',
+      'if (token) xhr.setRequestHeader("x-upload-token", token);',
+      "xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };",
+      "xhr.onload = () => resolve();",
+      'xhr.onerror = () => reject(new Error("The upload was interrupted."));',
+      "xhr.send(form);",
+      "this.deps.fetch = stubFetch;",
+      "entry.window.fetch = stubFetch;",
+      "window.deps.fetch = stubFetch;",
+      "const deps = { fetch: (input: string) => fetch(input) };",
+      "Object.assign(options, { fetch: stubFetch });",
+      'Reflect.set(settings, "fetch", stubFetch);',
+      'Object.defineProperty(client, "send", { value: send });',
+      "let self = entry; self = next;",
+      "type Fetch = typeof window.fetch;",
+      "// window.fetch = tracedFetch;",
+      'const words = "XMLHttpRequest.prototype.open = traced";',
+    ].join("\n");
+    expect(requestGlobalWrites(parse("src/fixture.ts", fixture))).toEqual([]);
+  });
+
+  // Next takes instrumentation-client.* from the repo's root when src/ has none and bundles it into
+  // every page, where it runs before the page is interactive (create-compiler-aliases.js:181-183).
+  // Its docs suggest the file for monitoring and analytics, so it is where a page-wide wrapper would
+  // most likely go, and both rules read the root's copy too, in whichever code ending it has (there
+  // is none today). instrumentationClientInject puts more modules there, from a package or any
+  // path, so the config may not name it.
+  it("Next's instrumentation-client file in the root sets no hook and writes no request global, and next.config injects no module", () => {
+    const read = (path: string): ts.SourceFile => parse(shown(path), readFileSync(path, "utf8"));
+    const root = rootInstrumentationFiles().map(read);
+    const configs = rootFiles(NEXT_CONFIG).map(read);
+    // The config is read, so the setting's rule can't pass by reading nothing.
+    expect(configs.map(({ fileName }) => fileName)).toEqual(["next.config.mjs"]);
+    expect({ hooks: root.flatMap(hookUses), writes: root.flatMap(requestGlobalWrites), injected: configs.flatMap(injectSettings) })
+      .toEqual({ hooks: [], writes: [], injected: [] });
+  });
+
+  it("the root scan picks Next's instrumentation-client file, and the config rule finds instrumentationClientInject in any form", () => {
+    // instrumentation.* runs on the server, and Next takes it only from beside the app folder, src/
+    // here (node_modules/next/dist/build/index.js:698-722), so a copy in the root never runs.
+    const names = [
+      "instrumentation-client.ts", "instrumentation-client.mjs", "instrumentation-client.jsx", "instrumentation.ts",
+      "instrumentation.js", "next.config.mjs", "middleware.ts", "instrumentation-client.css", "my-instrumentation-client.ts",
+      "instrumentation-clients.ts",
+    ];
+    const config = [
+      'const nextConfig = { instrumentationClientInject: ["./scripts/trace.js"] };',
+      'nextConfig.instrumentationClientInject = ["@vendor/tracer"];',
+      'nextConfig["instrumentationClientInject"] = [];',
+      "export default { instrumentationClientInject };",
+      "// instrumentationClientInject would add a module to every page",
+      'const words = "instrumentationClientInject: []";',
+    ];
+    expect({
+      picked: names.filter(isRootInstrumentation),
+      injected: injectSettings(parse("next.config.mjs", config.join("\n"))),
+    }).toEqual({
+      picked: ["instrumentation-client.ts", "instrumentation-client.mjs", "instrumentation-client.jsx"],
+      injected: [1, 2, 3, 4].map((line) => `next.config.mjs:${line} names ${INJECT_SETTING}`),
+    });
   });
 
   // The wire gets the live instance, and hls.js reads its config again for each segment and key it

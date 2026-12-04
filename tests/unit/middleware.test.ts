@@ -269,8 +269,8 @@ describe("media hosts in the content security policy", () => {
    * the first directive of a name and ignores any later one, while pagePolicy keeps the last, so
    * the pins below also hold the policy to a single directive of each name.
    */
-  async function directivesNamed(name: string, path: string): Promise<readonly string[]> {
-    const response = await middleware(request(path));
+  async function directivesNamed(name: string, path: string, run: typeof middleware = middleware): Promise<readonly string[]> {
+    const response = await run(request(path));
     const header = response.headers.get("content-security-policy") ?? "";
     return header.split(";").map((directive) => directive.trim())
       .filter((directive) => directive.split(/\s+/)[0].toLowerCase() === name);
@@ -307,6 +307,61 @@ describe("media hosts in the content security policy", () => {
   it("pins the whole connect-src with the pipeline on", async () => {
     useEnv({ ...MEDIA_ON, RECORDING_UPLOAD_URL: undefined });
     expect(await directivesNamed("connect-src", "/app/learn/")).toEqual([
+      `connect-src 'self' ${GOOGLE_AND_TURNSTILE} ${ORIGINALS} ${DELIVERY}`,
+    ]);
+  });
+
+  // The same four pins in production (plan task F2N-c; F2c part 2, NOTE 4). Jest runs the ones
+  // above under NODE_ENV "test", and script-src already reads NODE_ENV, so a source added the same
+  // way to media-src or connect-src would reach only the live policy and pass them all. A flag read
+  // once, when a module loads, would too: the middleware imported at the top of this file loaded
+  // under "test", while the production build inlines NODE_ENV in every module. So each pin loads
+  // its own copy, with fresh copies of everything it imports, after setting the environment. The
+  // live site runs on Replit with REPLIT_DEPLOYMENT set, and this repo reads it and VERCEL_ENV as
+  // production too (src/lib/server/base-url.ts), so both are set as well. For /app/learn/,
+  // production changes nothing else: the session cookie's name, which the mocked getToken ignores,
+  // and the login redirect, which acts on /login paths only. Each also checks that script-src has
+  // dropped 'unsafe-eval', so the copy read the environment it was loaded under.
+  const PRODUCTION: Readonly<Record<string, string | undefined>> = {
+    NODE_ENV: "production", REPLIT_DEPLOYMENT: "1", VERCEL_ENV: "production", RECORDING_UPLOAD_URL: undefined,
+  };
+
+  /** A copy of the middleware loaded now, with its own copies of its imports, so it reads the environment as it is now. */
+  function loadedNow(): typeof middleware {
+    let loaded!: typeof middleware;
+    jest.isolateModules(() => {
+      loaded = (require("@/middleware") as typeof import("@/middleware")).middleware;
+    });
+    return loaded;
+  }
+
+  /** Every directive of the given name in the lesson page's policy, from a copy loaded now, once script-src shows it is production's. */
+  async function inProduction(name: string): Promise<readonly string[]> {
+    const live = loadedNow();
+    expect(await directivesNamed("script-src", "/app/learn/", live)).toEqual([expect.not.stringContaining("'unsafe-eval'")]);
+    return directivesNamed(name, "/app/learn/", live);
+  }
+
+  it("pins the whole media-src in production, pipeline off", async () => {
+    useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined, ...PRODUCTION });
+    expect(await inProduction("media-src")).toEqual(["media-src 'self' blob: https://*.heygen.ai https://*.heygen.com"]);
+  });
+
+  it("pins the whole media-src in production, pipeline on", async () => {
+    useEnv({ ...MEDIA_ON, ...PRODUCTION });
+    expect(await inProduction("media-src")).toEqual([
+      `media-src 'self' blob: https://*.heygen.ai https://*.heygen.com ${DELIVERY}`,
+    ]);
+  });
+
+  it("pins the whole connect-src in production, pipeline off", async () => {
+    useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined, ...PRODUCTION });
+    expect(await inProduction("connect-src")).toEqual([`connect-src 'self' ${GOOGLE_AND_TURNSTILE}`]);
+  });
+
+  it("pins the whole connect-src in production, pipeline on", async () => {
+    useEnv({ ...MEDIA_ON, ...PRODUCTION });
+    expect(await inProduction("connect-src")).toEqual([
       `connect-src 'self' ${GOOGLE_AND_TURNSTILE} ${ORIGINALS} ${DELIVERY}`,
     ]);
   });
