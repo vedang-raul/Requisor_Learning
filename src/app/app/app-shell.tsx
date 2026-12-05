@@ -16,6 +16,7 @@ import { REPLAY_TOUR_KEY } from "@/lib/utils";
 import { trackEvent } from "@/lib/analytics";
 import { rememberAfterSignIn, takeAfterSignIn } from "@/lib/navigation/after-sign-in";
 import { UniversityLayoutProvider, useUniversityLayout } from "@/components/layout/university-layout-context";
+import { UploadsProvider } from "@/components/layout/uploads-provider";
 import type { UniversityLayout } from "@/lib/theme/university-layout";
 import { cn } from "@/lib/utils";
 
@@ -127,13 +128,18 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The signed-in app around every page: sidebar, top bar, assistant, onboarding. */
+/**
+ * The signed-in app around every page: sidebar, top bar, assistant, onboarding. The uploads
+ * provider sits above Shell's session gate, so uploads outlive page changes and session refreshes.
+ */
 export function AppShell({ children, layout }: { children: React.ReactNode; layout?: UniversityLayout | null }) {
   return (
     <UniversityLayoutProvider layout={layout ?? null}>
-      <Suspense>
-        <Shell children={children} />
-      </Suspense>
+      <UploadsProvider>
+        <Suspense>
+          <Shell children={children} />
+        </Suspense>
+      </UploadsProvider>
     </UniversityLayoutProvider>
   );
 }
