@@ -2,6 +2,8 @@
 // in the approved mock's words (U1, U2, U4, U5 and U6 a, b, c, f, i, j and j's variant), and hands a
 // picked or dropped file to the wizard. Jest renders it to static markup in node; the handlers are
 // read from the element tree the tab returns, through a component that calls it, so its hooks run.
+// 3.2c adds the line saying what learners keep until the video is ready (U4) and that a ready video
+// waits for a save to switch a text or code lesson (U5).
 import { join } from "node:path";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -13,7 +15,7 @@ import type { UploadEntry } from "@/lib/uploads/types";
 import type { UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
 import {
   fileLine, limitsLine, progressLine, startedLine, tooBigLines, tooLongLines, CHOOSE_FRAME, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD,
-  NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
+  KEPT_FRAME, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -30,10 +32,12 @@ const UPLOAD: UploadEntry = {
 };
 const CHOOSE: UploadTabFrame = { kind: "choose", waiting: false, openUploads: null };
 const OPEN_UPLOADS = ["You already have 3 unfinished uploads: in Demand planning, Inventory basics and Course welcome.", "Let one finish, or cancel or discard one, then try again."];
+/** The mock's note-primary (upload.html:132-133) in Tailwind, with the brand as the primary colour. */
+const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-zinc-800";
 
 function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
-    frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, seconds: 2538,
+    frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, seconds: 2538,
     onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), ...over,
   };
 }
@@ -210,6 +214,40 @@ describe("the Upload video tab", () => {
     expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18"].join(" "));
     expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(READY_FRAME.chip);
     expect(markup).not.toMatch(/1080p|Preview|Edit video|<input/);
+  });
+
+  it("U4 says what learners keep, under the steps", () => {
+    const processing: UploadTabFrame = { kind: "processing", step: "processing", fileName: "week-3-supply-chains.mp4", sizeBytes: 1400 * MIB, startedAt: T };
+    const steps = textOf(markupOf(propsWith({ frame: processing })));
+    // A YouTube lesson keeps its video, and a text or code lesson its text: a status line inside the video's
+    // box, after the file and its steps, as U4's markup puts it.
+    for (const [keeps, line] of [["youtube", KEPT_FRAME.youtube], ["text", KEPT_FRAME.text]] as const) {
+      const markup = markupOf(propsWith({ frame: processing, keeps }));
+      expect(textOf(markup)).toBe(`${steps} ${line}`);
+      expect(markup.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${line}</p></div>`)).toBe(true);
+    }
+    // U5's line waits for a ready video, and null says nothing.
+    for (const keeps of ["ready", null] as const) expect(textOf(markupOf(propsWith({ frame: processing, keeps })))).toBe(steps);
+  });
+
+  it("U5 asks for a save to switch a text or code lesson; U2 says neither", () => {
+    const ready: UploadTabFrame = { kind: "ready", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000 };
+    // After the file block, published or not, so unpublished it comes after "Learners can watch it once the
+    // lesson is published.", where U5's buttons will sit above it once 3.2d draws them.
+    for (const lessonPublished of [false, true]) {
+      const plain = textOf(markupOf(propsWith({ frame: ready, lessonPublished })));
+      const markup = markupOf(propsWith({ frame: ready, lessonPublished, keeps: "ready" }));
+      expect(textOf(markup)).toBe(`${plain} ${KEPT_FRAME.ready}`);
+      expect(markup.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p></div>`)).toBe(true);
+    }
+    expect(textOf(markupOf(propsWith({ frame: ready, keeps: "ready" })))).toContain(`${READY_FRAME.whenPublished} ${KEPT_FRAME.ready}`);
+    // U4's lines are for a video not ready yet, so U5 draws neither.
+    const plainReady = textOf(markupOf(propsWith({ frame: ready })));
+    for (const keeps of ["youtube", "text"] as const) expect(textOf(markupOf(propsWith({ frame: ready, keeps })))).toBe(plainReady);
+    // U2 draws none, as the mock draws it.
+    const uploading: UploadTabFrame = { kind: "uploading", upload: UPLOAD };
+    const plainUploading = textOf(markupOf(propsWith({ frame: uploading })));
+    for (const keeps of ["youtube", "text", "ready"] as const) expect(textOf(markupOf(propsWith({ frame: uploading, keeps })))).toBe(plainUploading);
   });
 
   it("the cards say what happened and what to do next", () => {

@@ -3,7 +3,8 @@
 // c's and f's lines, and the frames' fixed lines. Sizes use binary units labelled MB and GB, as the
 // recorder writes them. A refused size or length rounds up and a cap rounds down, so a refused file never
 // reads as within the cap. Apostrophes are straight, as the mock writes them. 3.2b2 adds U4's started
-// line, U6 m's question, and the words for a start the server refused with no card of its own.
+// line, U6 m's question, and the words for a start the server refused with no card of its own. 3.2c adds
+// U4's and U5's lines for what learners keep.
 import { formatClock } from "@/lib/courses/transcript";
 import type { CreateRefusal } from "@/lib/uploads/types";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
@@ -146,6 +147,16 @@ export const PROCESSING_FRAME = Object.freeze({
 
 /** U5: the video ready. */
 export const READY_FRAME = Object.freeze({ chip: "Ready", whenPublished: "Learners can watch it once the lesson is published." });
+
+/**
+ * What learners keep until a first uploaded video is ready (decision 23): a YouTube or a text or code
+ * lesson's line in U4, and in U5 the line asking for the save that switches a text or code lesson.
+ */
+export const KEPT_FRAME = Object.freeze({
+  youtube: "Learners keep the current YouTube video until this video is ready.",
+  text: "Learners keep the current text until this video is ready. Then save the lesson again to switch it to video.",
+  ready: "Ready. Save the lesson to switch it to video.",
+});
 
 /** U6 a: a file that isn't a usable video. */
 export const NOT_VIDEO_CARD = Object.freeze({ title: "This file isn't a video that can be used.", body: "Choose an MP4, MOV, WebM or MKV file.", chooseAnother: "Choose another file" });

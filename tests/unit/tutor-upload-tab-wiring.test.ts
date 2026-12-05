@@ -1,7 +1,8 @@
 // The Upload video tab's wiring in the lesson wizard (plan task 3.2b2, decisions 1, 2, 4 and 8, and the
 // main session's overrides 4 and 6). Jest renders no page, so these tests read page.tsx with
 // typescript, and each rule is shown to fail on mutated(): the built page with one change. The page's
-// lines are checked, not run: the browser check (3.2e) runs them.
+// lines are checked, not run: the browser check (3.2e) runs them. 3.2c watches the lesson on step 5 too,
+// follows its video on step 2 only, from a read sent since the wizard opened, and hands the tab keeps.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -139,10 +140,12 @@ const HEADER = {
   afterSave: "setSavedHere(built);",
 };
 
-const WATCH = "useEffect(() => { if (!watchLesson || !uploadOn || !allowUploads || step !== \"video\") return undefined; return watchLesson(wizardLessonId); }, "
-  + "[watchLesson, uploadOn, allowUploads, step, wizardLessonId]);";
-const FOLLOW = "useEffect(() => { if (followedRef.current || !uploadOn || lessonEntry === null || lessonEntry.sentAt === null) return; "
-  + "followedRef.current = true; const tab = videoTabFor(newestUpload(entries), lessonEntry.status, savedLesson?.format); if (tab !== null) setVideoMode(tab); });";
+const WATCH = "useEffect(() => { if (!watchLesson || !uploadOn || !allowUploads || (step !== \"video\" && step !== \"publish\")) return undefined; "
+  + "return watchLesson(wizardLessonId); }, [watchLesson, uploadOn, allowUploads, step, wizardLessonId]);";
+const FOLLOW = "useEffect(() => { if (followedRef.current || !uploadOn || step !== \"video\" || lessonEntry === null || lessonEntry.sentAt === null "
+  + "|| lessonEntry.sentAt < openedAt) return; followedRef.current = true; const tab = videoTabFor(newestUpload(entries), lessonEntry.status); "
+  + "if (tab !== null) setVideoMode(tab); });";
+const OPENED = "const [openedAt] = useState(() => Date.now());";
 
 /** The duration input's onChange, and every use of what it sets. */
 const durationSummary = (source: Source) => ({
@@ -250,6 +253,7 @@ const PANEL_PROPS = [
   "now=Date.now()",
   "draftMade=draftMade",
   "lessonPublished=wasPublished",
+  "keeps=video.keeps",
   "seconds=chosenSeconds",
   "onFile=chooseFile",
   "onRetry=retryFile",
@@ -337,7 +341,7 @@ describe("the Upload video tab in the lesson wizard", () => {
     // records the lesson: the wizard then makes no second draft, and its header and pill follow that save.
     const withoutRecord = headerSummary(mutated(PAGE, [["        setSavedHere(built);\n", ""]]));
     expect(withoutRecord.saved).toEqual([HEADER.saved[0]]);
-    expect(withoutRecord.afterSave).toMatch(/^if \(transcriptChanged\) \{/);
+    expect(withoutRecord.afterSave).toBe("setSavedAt(Date.now());");
     // Asking the lesson prop alone, a new lesson saved this way would make a second draft on the next pick.
     expect(headerSummary(mutated(PAGE, [["const needsDraft = savedLesson === null;", "const needsDraft = lesson === null;"]])).lines)
       .toEqual([HEADER.lines[0], "const needsDraft = lesson === null;", HEADER.lines[2]]);
@@ -352,20 +356,42 @@ describe("the Upload video tab in the lesson wizard", () => {
       .toEqual(["const busy = saving || uploading;"]);
   });
 
-  it("the wizard watches its lesson only on step 2", () => {
+  it("the wizard watches its lesson on steps 2 and 5", () => {
     const watches = (source: Source) => wizardStatements(source, "useEffect(").filter((statement) => statement.includes("watchLesson(wizardLessonId)"));
     expect(watches(parsePage(PAGE))).toEqual([WATCH]);
-    // Off step 2 it would keep reading the status, and without returning the unwatch, it would never stop.
-    expect(watches(mutated(PAGE, [[" || step !== \"video\") return undefined;", ") return undefined;"]]))).toEqual([WATCH.replace(" || step !== \"video\"", "")]);
+    // Without step 5, the publish row would read a status from whenever step 2 last showed, and a tutor who
+    // jumps there from the tracker would get none.
+    expect(watches(mutated(PAGE, [[" && step !== \"publish\")", ")"]]))).toEqual([WATCH.replace(" && step !== \"publish\"", "")]);
+    // Off steps 2 and 5 it would keep reading the status, and without returning the unwatch, it would never stop.
+    expect(watches(mutated(PAGE, [[" || (step !== \"video\" && step !== \"publish\")) return undefined;", ") return undefined;"]])))
+      .toEqual([WATCH.replace(" || (step !== \"video\" && step !== \"publish\")", "")]);
     expect(watches(mutated(PAGE, [["return watchLesson(wizardLessonId);", "watchLesson(wizardLessonId); return undefined;"]])))
       .toEqual([WATCH.replace("return watchLesson(wizardLessonId);", "watchLesson(wizardLessonId); return undefined;")]);
   });
 
-  it("the tab follows the lesson's video once, after the first read answers", () => {
+  it("the tab follows the lesson's video once, on step 2, after the first read answers", () => {
     const follows = (source: Source) => wizardStatements(source, "useEffect(").filter((statement) => statement.includes("videoTabFor("));
     expect(follows(parsePage(PAGE))).toEqual([FOLLOW]);
-    // Before a read answers, there's no source to follow, and it would never look again.
-    expect(follows(mutated(PAGE, [[" || lessonEntry.sentAt === null) return;", ") return;"]]))).toEqual([FOLLOW.replace(" || lessonEntry.sentAt === null", "")]);
+    // Before a read answers there's no source to follow, and the check says so. It also lets TypeScript narrow
+    // sentAt for the open-time check: without it that check compares null, which still returns early at run
+    // time (null counts as 0), so only this pin and the type-check catch its loss.
+    expect(follows(mutated(PAGE, [[" || lessonEntry.sentAt === null", ""]]))).toEqual([FOLLOW.replace(" || lessonEntry.sentAt === null", "")]);
+    // Off step 2, a text or code lesson opened on step 5 would follow to the Upload tab out of sight, and once
+    // its video is ready its next save would make it a video lesson without U5's line ever showing.
+    expect(follows(mutated(PAGE, [[" || step !== \"video\" || lessonEntry", " || lessonEntry"]]))).toEqual([FOLLOW.replace(" || step !== \"video\"", "")]);
+    // The provider keeps a lesson's last read after its wizard closes, so a reopened wizard would follow the
+    // status an earlier visit read: a lesson saved as Text over its live upload would open on U5.
+    expect(follows(mutated(PAGE, [[" || lessonEntry.sentAt < openedAt", ""]]))).toEqual([FOLLOW.replace(" || lessonEntry.sentAt < openedAt", "")]);
+    // Given the format again, a text or code lesson would keep its tab, and its upload would never show.
+    expect(follows(mutated(PAGE, [["videoTabFor(newestUpload(entries), lessonEntry.status)", "videoTabFor(newestUpload(entries), lessonEntry.status, savedLesson?.format)"]])))
+      .toEqual([FOLLOW.replace("lessonEntry.status)", "lessonEntry.status, savedLesson?.format)")]);
+  });
+
+  it("the wizard notes once when it opened, for the follow", () => {
+    const opened = (source: Source) => statementsOf(wizardOf(source), source).filter((statement) => /^const (\[openedAt\]|openedAt) = /.test(statement));
+    expect(opened(parsePage(PAGE))).toEqual([OPENED]);
+    // Taken on every render, the time would be later than every read the render shows, so the tab would never follow.
+    expect(opened(mutated(PAGE, [[OPENED, "const openedAt = Date.now();"]]))).toEqual(["const openedAt = Date.now();"]);
   });
 
   it("typing a duration stops the fill", () => {
@@ -424,6 +450,8 @@ describe("the Upload video tab in the lesson wizard", () => {
   it("draws the tab before the reading field, only with lecture video on", () => {
     expect(panelOf(parsePage(PAGE))).toEqual(PANEL);
     expect(panelOf(mutated(PAGE, [["{videoMode === \"upload\" && uploadOn && (", "{videoMode === \"upload\" && ("]]))).toEqual([{ ...PANEL[0], guard: "videoMode === \"upload\"" }]);
+    // Without keeps, U4 and U5 would never say what learners keep, or that a save switches the lesson.
+    expect(panelOf(mutated(PAGE, [["\n                    keeps={video.keeps}", ""]]))).toEqual([{ ...PANEL[0], props: PANEL_PROPS.filter((prop) => prop !== "keeps=video.keeps") }]);
   });
 
   it("a pick clears the last card and red line, runs once at a time, and asks U6 m's question only for a lesson with a video", () => {

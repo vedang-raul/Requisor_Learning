@@ -1,11 +1,12 @@
 // What the Upload video tab shows (plan task 3.2b2, decision 6): one frame, picked in a fixed order
 // from the tab's own state, this tab's uploads for the wizard's lesson and the lesson's status as the
 // uploads provider last read it. The helpers beside it choose the tab a reopened lesson follows,
-// fill the duration from the video, mark U4's steps and say whether U6 m's question is needed.
+// fill the duration from the video, mark U4's steps and say whether U6 m's question is needed, and
+// whether a first video is on its way for the publish row (plan task 3.2c).
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, LiveVideo, PendingUpload, UploadEntry, UploadsState } from "@/lib/uploads/types";
 import {
-  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, uploadTabFrame, uploadsOf, videoTabFor,
+  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor,
   type FrameInput, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 
@@ -105,26 +106,61 @@ describe("the Upload video tab's frame", () => {
     for (const state of ["stopped", "refused", "canceled"] as const) expect(frame({ entries: [entry({ state })] })).toEqual(CHOOSE);
   });
 
-  it("videoTabFor follows the video's source for a video or new lesson only", () => {
-    // A file goes to the Upload tab, a recording to Record; a new lesson has no format yet.
-    expect(videoTabFor(null, statusOf(pending()), undefined)).toBe("upload");
-    expect(videoTabFor(null, statusOf(null, live()), "video")).toBe("upload");
-    expect(videoTabFor(null, statusOf(pending({ source: "recording" })), "video")).toBe("edit");
-    expect(videoTabFor(null, statusOf(null, live({ source: "recording" })), "video")).toBe("edit");
+  it("videoTabFor follows the video's source for every lesson, text and code included", () => {
+    // 3.2c's saves keep a text or code lesson's text until its upload is ready, so the tab follows the
+    // source for every lesson: it reads this tab's newest upload and the status, and no format.
+    expect(videoTabFor.length).toBe(2);
+    // A file goes to the Upload tab, a recording to Record.
+    expect(videoTabFor(null, statusOf(pending()))).toBe("upload");
+    expect(videoTabFor(null, statusOf(null, live()))).toBe("upload");
+    expect(videoTabFor(null, statusOf(pending({ source: "recording" })))).toBe("edit");
+    expect(videoTabFor(null, statusOf(null, live({ source: "recording" })))).toBe("edit");
     // The pending upload beats the live video.
-    expect(videoTabFor(null, statusOf(pending({ source: "recording" }), live()), "video")).toBe("edit");
-    expect(videoTabFor(null, statusOf(pending(), live({ source: "recording" })), "video")).toBe("upload");
+    expect(videoTabFor(null, statusOf(pending({ source: "recording" }), live()))).toBe("edit");
+    expect(videoTabFor(null, statusOf(pending(), live({ source: "recording" })))).toBe("upload");
     // This tab's upload still sending shows on the Upload tab, whatever its source; a finished one counts
     // only when the status names no source.
-    expect(videoTabFor(entry({ source: "recording" }), statusOf(null, live({ source: "recording" })), "video")).toBe("upload");
-    expect(videoTabFor(entry({ state: "uploaded", uploadedAt: T, source: "recording" }), null, "video")).toBe("edit");
-    expect(videoTabFor(entry({ state: "uploaded", uploadedAt: T }), statusOf(null, live({ source: "recording" })), "video")).toBe("edit");
-    // A text or code lesson keeps its tab until 3.2c.
-    expect(videoTabFor(entry(), statusOf(pending()), "reading")).toBeNull();
-    expect(videoTabFor(entry(), statusOf(null, live()), "code-tutorial")).toBeNull();
+    expect(videoTabFor(entry({ source: "recording" }), statusOf(null, live({ source: "recording" })))).toBe("upload");
+    expect(videoTabFor(entry({ state: "uploaded", uploadedAt: T, source: "recording" }), null)).toBe("edit");
+    expect(videoTabFor(entry({ state: "uploaded", uploadedAt: T }), statusOf(null, live({ source: "recording" })))).toBe("edit");
+    // A text or code lesson follows too: a format passed as 3.2b2 passed it changes nothing.
+    const withFormat = videoTabFor as (...args: readonly unknown[]) => unknown;
+    expect(withFormat(entry(), statusOf(pending()), "reading")).toBe("upload");
+    expect(withFormat(null, statusOf(null, live({ source: "recording" })), "code-tutorial")).toBe("edit");
     // With no source, the tab follows the format as it does today.
-    expect(videoTabFor(null, statusOf(null), "video")).toBeNull();
-    expect(videoTabFor(null, null, undefined)).toBeNull();
+    expect(videoTabFor(null, statusOf(null))).toBeNull();
+    expect(videoTabFor(null, null)).toBeNull();
+  });
+
+  it("uploadUnderWay is true while the tab would show U2 or U4", () => {
+    const BASE_UNDER = { allowUploads: true, savedLesson: true, entries: [], lesson: read(statusOf(null)) };
+    const under = (over: Partial<FrameInput>) => uploadUnderWay({ ...BASE_UNDER, ...over });
+    const uploaded = entry({ state: "uploaded", uploadedBytes: 3000, uploadedAt: T + 2000 });
+    // U2: this tab's upload while it still sends, which U7's note counts as on its way, over an unread
+    // lesson too (a new lesson's draft saved while its 404 reads were out).
+    expect(under({ entries: [entry()] })).toBe(true);
+    expect(under({ entries: [entry()], lesson: read(null, null) })).toBe(true);
+    // U4: this tab's upload sent, with no read since; or an upload the server has, uploaded or processing,
+    // beside a live video too (lessonVideoSave keeps that video counting).
+    expect(under({ entries: [uploaded], lesson: read(statusOf(null), T + 1999) })).toBe(true);
+    expect(under({ entries: [uploaded], lesson: null })).toBe(true);
+    expect(under({ lesson: read(statusOf(pending({ status: "uploaded" }))) })).toBe(true);
+    expect(under({ lesson: read(statusOf(pending())) })).toBe(true);
+    expect(under({ lesson: read(statusOf(pending(), live())) })).toBe(true);
+    // Not on its way: an upload still waiting for its parts, which the tab draws as U1 until 3.2d, whether
+    // another tab sent it or it stopped; a failed or refused one; this tab's stopped, refused or canceled one.
+    for (const status of ["awaiting_upload", "uploading", "failed", "rejected"] as const) expect(under({ lesson: read(statusOf(pending({ status }))) })).toBe(false);
+    for (const state of ["stopped", "refused", "canceled"] as const) expect(under({ entries: [entry({ state })] })).toBe(false);
+    // Nor a live ready video (U5), a saved lesson no read has answered (U1 waiting), nothing at all, or uploads off (U6 i).
+    expect(under({ lesson: read(statusOf(null, live())) })).toBe(false);
+    expect(under({ lesson: read(null, null) })).toBe(false);
+    expect(under({ lesson: null })).toBe(false);
+    expect(under({})).toBe(false);
+    expect(under({ allowUploads: false, entries: [entry()], lesson: read(statusOf(pending())) })).toBe(false);
+    // The tab's own card doesn't hide an upload on its way: a card in the input changes nothing.
+    const withCard: FrameInput = { ...BASE_UNDER, card: NOT_VIDEO, preparing: false, saving: false, entries: [entry()] };
+    const cardOverProcessing: FrameInput = { ...withCard, card: DRAFT_FAILED, entries: [], lesson: read(statusOf(pending())) };
+    expect([uploadUnderWay(withCard), uploadUnderWay(cardOverProcessing)]).toEqual([true, true]);
   });
 
   it("filledDuration fills from the video unless the tutor typed", () => {

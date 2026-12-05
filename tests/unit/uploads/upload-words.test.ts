@@ -5,15 +5,15 @@
 // frames show only plurals; the singular forms ("1 hour", "1 minute", "about 1 minute left") are
 // derived wording, listed in 3.2b2's compositions. 3.2b2 adds U4's started line, U6 m's question, and
 // the words for a start the server refused with no card of its own, chosen by its status (3.2b2's
-// override 5), which the product owner may veto.
+// override 5), which the product owner may veto. 3.2c adds U4's and U5's lines for what learners keep.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CreateRefusal } from "@/lib/uploads/types";
 import {
   capLengthText, capSizeText, fileLine, limitsLine, openUploadsLines, progressLine, refusedSizeText, sizeText, startedLine,
   startRefusalLine, tooBigLines, tooLongLines, uploadedPercent, videoLengthText, CHOOSE_FRAME, COURSE_CHANGED_CARD,
-  DRAFT_FAILED_CARD, NOT_VIDEO_CARD, NOT_SAVED_FRAME, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REPLACE_QUESTION,
-  START_REFUSED, UPLOADING_FRAME,
+  DRAFT_FAILED_CARD, KEPT_FRAME, NOT_VIDEO_CARD, NOT_SAVED_FRAME, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME,
+  REPLACE_QUESTION, START_REFUSED, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 
@@ -198,6 +198,17 @@ describe("the Upload video tab's words", () => {
     expect(startedLine(STARTED, STARTED - 5000)).toBe("Started 1 minute ago.");
     expect(startedLine(STARTED, STARTED + 65 * 60_000)).toBe("Started 65 minutes ago.");
     expect(startedLine(STARTED, STARTED + 120 * 60_000)).toBe("Started 120 minutes ago.");
+  });
+
+  it("words what learners keep as U4 and U5 do", () => {
+    // One line per answer lessonVideoSave's keeps gives: U4's two, under the processing steps, and U5's one.
+    expect(KEPT_FRAME).toEqual({
+      youtube: "Learners keep the current YouTube video until this video is ready.",
+      text: "Learners keep the current text until this video is ready. Then save the lesson again to switch it to video.",
+      ready: "Ready. Save the lesson to switch it to video.",
+    });
+    expect(Object.isFrozen(KEPT_FRAME)).toBe(true);
+    expect(CURLY_QUOTES.filter((quote) => JSON.stringify(KEPT_FRAME).includes(quote))).toEqual([]);
   });
 
   it("asks U6 m's question in the mock's words", () => {

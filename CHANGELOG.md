@@ -28,7 +28,13 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   next. While a lecture video uploads, closing or reloading the tab, or a link that loads a new
   page, first brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone and
   iPad Safari never show it). Logging out from the menu still stops the upload without asking.
-  With lecture video off, step 2's tabs and words are as before. No database change.
+  While a lesson's uploaded video is still uploading or processing, saving the lesson keeps what
+  learners see now, its YouTube video or its text, and the Upload video tab says so. Once the
+  video is ready, the tab asks for one more save, which switches a text or code lesson to the
+  video. A ready uploaded video counts as the lesson's video when publishing; while a lesson's
+  first video is still on its way, the publish step shows "Video (still processing)" and asks for
+  the lesson to be saved as a draft until it is ready. With lecture video off, step 2 and the
+  publish step look and save as before. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now

@@ -1,9 +1,10 @@
 // What the Upload video tab shows (plan task 3.2b2, decision 6), picked in a fixed order from the
 // tab's own state, this tab's uploads for the wizard's lesson and the lesson's status as the uploads
 // provider last read it. Beside it: the tab a reopened lesson follows, the duration filled from the
-// video, U4's steps, and whether a lesson already has a video for U6 m to ask about. Jest renders no
-// page, so the rules live here. 3.2d's states (stopped, failed, rejected, started elsewhere) fall
-// through to U1 until 3.2d draws them.
+// video, U4's steps, whether a lesson already has a video for U6 m to ask about, and whether a first
+// video is on its way for U7's publish row (plan task 3.2c). Jest renders no page, so the rules live
+// here. 3.2d's states (stopped, failed, rejected, started elsewhere) fall through to U1 until 3.2d
+// draws them.
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, UploadEntry, UploadsState } from "@/lib/uploads/types";
 import { PROCESSING_FRAME } from "@/lib/uploads/upload-words";
@@ -87,6 +88,15 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
   return { kind: "choose", waiting, openUploads: null };
 }
 
+/**
+ * Whether a video is on its way, for U7's publish row: the tab would show U2 or U4. The tab's own state
+ * (a card, a pick preparing, a save) hides no upload, so the frame is read without it.
+ */
+export function uploadUnderWay(input: Pick<FrameInput, "allowUploads" | "savedLesson" | "entries" | "lesson">): boolean {
+  const { kind } = uploadTabFrame({ ...input, card: null, preparing: false, saving: false });
+  return kind === "uploading" || kind === "processing";
+}
+
 export type StepState = "done" | "active" | "todo";
 
 /** U4's steps, each with its state; the short "uploaded" state is still checking the file. */
@@ -100,10 +110,10 @@ const isVideoFormat = (format: Lesson["format"]): boolean => format !== "reading
 /**
  * The step-2 tab a reopened lesson follows: Upload for a file or for this tab's upload still sending,
  * Record for a recording. The pending upload beats the live video, and either beats this tab's
- * finished upload. A text or code lesson keeps its tab until 3.2c, and no source keeps today's.
+ * finished upload. A text or code lesson follows too, as its saves keep its text until its upload is
+ * ready (3.2c); no source keeps today's tab.
  */
-export function videoTabFor(entry: UploadEntry | null, status: LessonStatus | null, lessonFormat: Lesson["format"]): "upload" | "edit" | null {
-  if (!isVideoFormat(lessonFormat)) return null;
+export function videoTabFor(entry: UploadEntry | null, status: LessonStatus | null): "upload" | "edit" | null {
   if (entry !== null && entry.state === "sending") return "upload";
   const source = status?.pending?.source ?? status?.live?.source ?? entry?.source ?? null;
   return source === "file" ? "upload" : source === "recording" ? "edit" : null;

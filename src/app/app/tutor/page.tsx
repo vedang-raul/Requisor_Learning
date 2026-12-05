@@ -28,7 +28,7 @@ import { isModuleHidden, readHiddenModules, toggleModule, writeHiddenModules } f
 import { partitionHidden, readHiddenCourses, writeHiddenCourses } from "@/lib/courses/hidden-courses";
 import { useStore } from "@/lib/store";
 import { Course, Lesson, Resource } from "@/lib/types";
-import { cn, extractYouTubeId, PLACEHOLDER_VIDEO, youTubeThumb } from "@/lib/utils";
+import { cn, extractYouTubeId, youTubeThumb } from "@/lib/utils";
 import { needsVideo } from "@/lib/courses/lesson-list-video";
 import { LessonPicture } from "@/components/course/lesson-picture";
 import { Button } from "@/components/ui/button";
@@ -43,11 +43,12 @@ import { MAX_RESOURCE_FILE_BYTES, RESOURCE_FILE_ACCEPT } from "@/lib/courses/res
 import { mergeSavedTutorCourse, openCourseChanged, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
 import { draftLesson, lessonMinutes, newLessonId } from "@/lib/courses/lesson-draft";
 import { failedSaveOutcome, type LessonSaveOutcome } from "@/lib/courses/course-save";
+import { lessonVideoSave, transcriptToSave, LESSON_VIDEO_WORDS } from "@/lib/courses/lesson-video";
 import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
 import { chooseVideo, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
-import { cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, uploadTabFrame, uploadsOf, videoTabFor, type UploadCard } from "@/lib/uploads/upload-tab-frame";
+import { cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor, type UploadCard } from "@/lib/uploads/upload-tab-frame";
 import { CHOOSE_FRAME, REPLACE_QUESTION } from "@/lib/uploads/upload-words";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
@@ -1560,6 +1561,12 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const [durationTouched, setDurationTouched] = useState(false);
   // Set once the tab has followed the lesson's video, or the tutor picked a tab.
   const followedRef = useRef(false);
+  // When the wizard opened, on the provider's clock: the provider keeps a lesson's last read after its
+  // wizard closes, so the tab follows only a read sent since then, never one an earlier visit left.
+  const [openedAt] = useState(() => Date.now());
+  // When the wizard's last save went through: a read sent before it may describe the lesson as it was (a
+  // Text save unlinks its upload), so until a read sent since answers, the save goes by the course read.
+  const [savedAt, setSavedAt] = useState<number | null>(null);
   // Set on every mount, as Strict Mode mounts twice in development; a pick that answers after the wizard closed changes nothing.
   const openRef = useRef(false);
   useEffect(() => {
@@ -1712,16 +1719,25 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const step: WizardStep = WIZARD_STEPS[stepIndex].key;
   const detectedVideoId = format === "video" && youtubeId.trim() ? extractYouTubeId(youtubeId) : null;
   const wasPublished = savedLesson !== null && savedLesson.published !== false;
-  // Step 2 reads the lesson's status while it shows; a new lesson's reads answer 404 until its draft is saved.
+  // What a save sends for the video, worked out once per render (plan task 3.2c): buildLesson, the link
+  // check, the gate, the tracker, the refusal, step 2's publish row, the transcript and the tab all read it.
+  const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry });
+  const video = lessonVideoSave({
+    tab: videoMode, uploadOn, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, onItsWay: videoOnItsWay,
+    answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage }
+  });
+  // Steps 2 and 5 read the lesson's status while they show, step 5 for its publish row; a new lesson's reads
+  // answer 404 until its draft is saved.
   useEffect(() => {
-    if (!watchLesson || !uploadOn || !allowUploads || step !== "video") return undefined;
+    if (!watchLesson || !uploadOn || !allowUploads || (step !== "video" && step !== "publish")) return undefined;
     return watchLesson(wizardLessonId);
   }, [watchLesson, uploadOn, allowUploads, step, wizardLessonId]);
-  // Once the first read answers, a reopened lesson shows the tab its video came from, unless the tutor picked one.
+  // Once a read sent since the wizard opened answers, a reopened lesson shows the tab its video came from,
+  // on step 2 only, unless the tutor picked one: a text or code lesson followed out of sight would never show U5's line.
   useEffect(() => {
-    if (followedRef.current || !uploadOn || lessonEntry === null || lessonEntry.sentAt === null) return;
+    if (followedRef.current || !uploadOn || step !== "video" || lessonEntry === null || lessonEntry.sentAt === null || lessonEntry.sentAt < openedAt) return;
     followedRef.current = true;
-    const tab = videoTabFor(newestUpload(entries), lessonEntry.status, savedLesson?.format);
+    const tab = videoTabFor(newestUpload(entries), lessonEntry.status);
     if (tab !== null) setVideoMode(tab);
   });
   function pickTab(mode: VideoMode) {
@@ -1735,7 +1751,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
 
   // What each step needs; used for the tracker ticks and the publish checklist.
   const detailsOk = Boolean(title.trim() && description.trim());
-  const contentOk = format === "video" ? Boolean(detectedVideoId) : format === "code-tutorial" ? Boolean(body.trim() || starterCode.trim()) : Boolean(body.trim() || bodyFileUrl);
+  const contentOk = video.contentOk;
   const pointsSet = gradeWith === "rubric" ? rubricTotal > 0 : Boolean(assignmentMarks);
   const quizCheck = quizOn ? checkQuiz(quiz) : null;
   const assignmentOk = quizOn ? Boolean(quizCheck?.ok) : guardrailsOk && !brandIssue && (!requiresSubmission || Boolean((assignment.trim() || aiAssignment) && pointsSet && assignmentDueDate));
@@ -1768,7 +1784,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       return { ...resource, label, url };
     });
     if (!detailsOk) throw new Error("Add a title and description (step 1).");
-    if (format === "video" && youtubeId.trim() && !detectedVideoId) throw new Error("Paste a valid YouTube URL or video ID (step 2).");
+    // Only a link save sends the typed link: the Upload tab's save drops it, so a half-typed one doesn't stop it.
+    if (video.choice === "link" && youtubeId.trim() && !detectedVideoId) throw new Error("Paste a valid YouTube URL or video ID (step 2).");
     if (requiresSubmission && !assignmentDueDate) throw new Error("Set a due date for the submission (step 3).");
     const rubricIssue = rubricProblem();
     if (rubricIssue) throw new Error(rubricIssue);
@@ -1776,7 +1793,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     if (!guardrailsOk) throw new Error("Write the guardrails for the AI-curated assignment, or switch it off (step 3).");
     if (brandIssue) throw new Error(brandIssue);
     if (published && !contentOk) {
-      throw new Error("Add a YouTube video, write a text lesson, or write a code tutorial (step 2) before publishing — or save it as a draft.");
+      throw new Error(video.refusal);
     }
     let publishAt: string | undefined;
     if (published && scheduleOn) {
@@ -1787,8 +1804,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     }
     return {
       id: wizardLessonId,
-      title: title.trim(), description: description.trim(), format,
-      youtubeId: format === "reading" || format === "code-tutorial" ? "" : detectedVideoId ?? PLACEHOLDER_VIDEO,
+      title: title.trim(), description: description.trim(),
+      // The format and the video, text and code fields are the save's (lesson-video.ts).
+      ...video.lesson,
       durationMin: lessonMinutes(duration),
       section: section.trim() || undefined, assignment: assignment.trim() || undefined, requiresSubmission,
       assignmentMarks: !requiresSubmission ? undefined : gradeWith === "rubric" ? rubricTotal : assignmentMarks ? Number(assignmentMarks) : undefined,
@@ -1797,11 +1815,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       assignmentBrand: brandOn && !quizOn ? cleanBrand(brand) : undefined,
       keyTakeaways: takeawayList,
       resources: finalResources,
-      body: body.trim() ? body.trim() : undefined,
-      bodyFileUrl: format === "reading" && !body.trim() ? bodyFileUrl : undefined,
       thumbnailUrl: thumbnailUrl || undefined,
-      starterCode: format === "code-tutorial" && starterCode.trim() ? starterCode.trim() : undefined,
-      language: format === "code-tutorial" ? codeLanguage : undefined,
       published,
       publishAt,
     };
@@ -2002,8 +2016,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       setFormError(null);
       const quizJson = quizOn && quizCheck?.ok ? JSON.stringify(quizCheck.quiz) : null;
       const quizChanged = quizState === "ready" && quizJson !== savedQuiz;
-      // The transcript is stored by lesson id, so it goes up once the lesson exists.
-      const nextTranscript = built.format === "video" ? transcript.trim() : "";
+      // The transcript is stored by lesson id, so it goes up once the lesson exists, under the save's rule.
+      const nextTranscript = transcriptToSave(video.transcript, transcript, savedTranscript);
       const transcriptChanged = nextTranscript !== savedTranscript.trim();
       // The rubric too: saved when grading by rubric, or cleared when switching a saved rubric to one score.
       const wantCriteria = requiresSubmission && gradeWith === "rubric" ? criteria : [];
@@ -2012,6 +2026,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
         // It runs only once the lesson save went through, so the wizard records the lesson first: a new
         // lesson whose quiz or rubric save then fails makes no second draft, and its header follows the save.
         setSavedHere(built);
+        setSavedAt(Date.now());
         if (transcriptChanged) {
           await fetch("/api/tutor/lessons/transcript/", {
             method: "PUT", headers: { "Content-Type": "application/json" },
@@ -2058,9 +2073,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   }
 
   const busy = saving || uploading || preparing;
-  const checklist: { label: string; ok: boolean; optional?: boolean; step: number }[] = [
+  const checklist: { label: string; ok: boolean; optional?: boolean; waiting?: boolean; step: number }[] = [
     { label: "Title and description", ok: detailsOk, step: 0 },
-    { label: contentOk ? (format === "video" ? "YouTube video" : "Text lesson") : "Video or text content", ok: contentOk, step: 1 },
+    { ...video.row, ok: contentOk, step: 1 },
     quizOn
       ? { label: `Quiz (${quiz.questions.length} question${quiz.questions.length === 1 ? "" : "s"})`, ok: assignmentOk, step: 2 }
       : { label: requiresSubmission ? "Graded assignment (points + due date)" : "Assignment", ok: requiresSubmission ? assignmentOk : Boolean(assignment.trim()), optional: !requiresSubmission, step: 2 },
@@ -2237,6 +2252,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     now={Date.now()}
                     draftMade={draftMade}
                     lessonPublished={wasPublished}
+                    keeps={video.keeps}
                     seconds={chosenSeconds}
                     onFile={chooseFile}
                     onRetry={retryFile}
@@ -2526,9 +2542,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                           ? <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
                           : <span aria-hidden="true" className={cn("h-4 w-4 rounded-full border-2", item.optional ? "border-zinc-300" : "border-amber-400")} />}
                         <span className={item.ok ? "text-zinc-800" : "text-zinc-500"}>{item.label}</span>
-                        {!item.ok && <span className={cn("text-xs", item.optional ? "text-zinc-400" : "text-amber-700")}>{item.optional ? "optional" : "missing"}</span>}
+                        {!item.ok && <span className={cn("text-xs", item.optional ? "text-zinc-400" : "text-amber-700")}>{item.waiting ? LESSON_VIDEO_WORDS.waiting : item.optional ? "optional" : "missing"}</span>}
                       </span>
-                      {!item.ok && <button type="button" onClick={() => goTo(item.step)} className="text-xs font-medium text-primary hover:underline">Add</button>}
+                      {!item.ok && <button type="button" onClick={() => goTo(item.step)} className="text-xs font-medium text-primary hover:underline">{item.waiting ? LESSON_VIDEO_WORDS.view : "Add"}</button>}
                     </li>
                   ))}
                 </ul>

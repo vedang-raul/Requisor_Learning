@@ -6,16 +6,19 @@
 // mock's frames (U1, U2, U4, U5 and U6 a, b, c, f, i, j and j's variant) in Tailwind, with the brand as
 // the primary colour, so university themes apply. The parts are plain functions rather than components,
 // so a test can read every handler from the tree this returns. Being plain functions, they call no hooks:
-// UploadVideoTab calls its two before its first return, so every frame calls the same hooks.
+// UploadVideoTab calls its two before its first return, so every frame calls the same hooks. 3.2c adds
+// the line saying what learners keep until the video is ready (U4), and that a ready video waits for a
+// save to switch a text or code lesson (U5).
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { KeptContent } from "@/lib/courses/lesson-video";
 import type { UploadTabFrame, ProcessingStep, StepState } from "@/lib/uploads/upload-tab-frame";
 import { processingSteps } from "@/lib/uploads/upload-tab-frame";
 import type { UploadEntry } from "@/lib/uploads/types";
 import {
   fileLine, limitsLine, progressLine, startedLine, tooBigLines, tooLongLines, uploadedPercent, CHOOSE_FRAME, COURSE_CHANGED_CARD,
-  DRAFT_FAILED_CARD, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
+  DRAFT_FAILED_CARD, KEPT_FRAME, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
 import type { LectureVideoLimits, VideoRefusal } from "@/lib/uploads/video-file";
 
@@ -35,6 +38,8 @@ export type UploadVideoTabProps = {
   /** The automatic save made this lesson, so U2 and U6 f say so. */
   readonly draftMade: boolean;
   readonly lessonPublished: boolean;
+  /** The save's line on what learners keep: U4's for a YouTube or a text or code lesson, U5's when its ready video waits for a save. */
+  readonly keeps: KeptContent | null;
   /** The length the browser read from the chosen file, or null when it states none. */
   readonly seconds: number | null;
   readonly onFile: (file: File) => void;
@@ -163,6 +168,12 @@ function fileHead(fileName: string | null, chip: ReactNode, line: string): React
 
 const primaryChip = (text: string): ReactNode => <span className={`${CHIP} bg-primary/10 text-primary`}>{text}</span>;
 
+/** A line on what learners keep, at the foot of the video's box, read out as a status; nothing for none. */
+function keptNote(line: string | null): ReactNode {
+  if (line === null) return null;
+  return <p role="status" className="mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-zinc-800">{line}</p>;
+}
+
 /** U2. No Cancel upload until 3.2d. */
 function uploadingView(upload: UploadEntry, props: UploadVideoTabProps): ReactNode {
   const percent = uploadedPercent(upload);
@@ -192,7 +203,8 @@ function stepIcon(state: StepState): ReactNode {
 
 /**
  * U4. The length and "Started N minutes ago." show only for an upload this tab sent (startedAt known):
- * the length the wizard holds is that file's, not one another tab chose. No Replace or Remove until 3.2d.
+ * the length the wizard holds is that file's, not one another tab chose. Under the steps, what learners
+ * keep until the video is ready. No Replace or Remove until 3.2d.
  */
 function processingView(
   { step, fileName, sizeBytes, startedAt }: { readonly step: ProcessingStep; readonly fileName: string | null; readonly sizeBytes: number | null; readonly startedAt: number | null },
@@ -219,11 +231,16 @@ function processingView(
           </div>
         </div>
       </div>
+      {keptNote(props.keeps === "youtube" || props.keeps === "text" ? KEPT_FRAME[props.keeps] : null)}
     </div>
   );
 }
 
-/** U5. The badge is for the eye, so the thumbnail is hidden and the length line reads it out. No Preview, Edit video, Replace or Remove yet. */
+/**
+ * U5. The badge is for the eye, so the thumbnail is hidden and the length line reads it out. After the
+ * file block, the line asking for the save that switches a text or code lesson. No Preview, Edit video,
+ * Replace or Remove yet.
+ */
 function readyView({ fileName, durationMs }: { readonly fileName: string | null; readonly durationMs: number | null }, props: UploadVideoTabProps): ReactNode {
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
   return (
@@ -238,6 +255,7 @@ function readyView({ fileName, durationMs }: { readonly fileName: string | null;
           {!props.lessonPublished && <p className="mt-2 text-xs text-zinc-500">{READY_FRAME.whenPublished}</p>}
         </div>
       </div>
+      {keptNote(props.keeps === "ready" ? KEPT_FRAME.ready : null)}
     </div>
   );
 }
