@@ -4,7 +4,8 @@
 // restore it from. getCourses is the edit's only database read and is stubbed; validateCourse stays
 // real, so every edit proposed here is one the course save accepts. These tests sit apart from
 // assistant-actions.test.ts because main's copy of that file lacks the media branch's update tests.
-jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn() } }));
+// No rows by default: get_lesson_content asks which courses the tutor owns, and with none here this tutor reads the course as a learner does.
+jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn().mockResolvedValue({ rows: [] }) } }));
 jest.mock("@/lib/courses/course-catalog", () => ({
   getCourses: jest.fn(),
   validateCourse: jest.requireActual<typeof import("@/lib/courses/course-catalog")>("@/lib/courses/course-catalog").validateCourse,

@@ -80,6 +80,13 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **The assistant and draft lessons**: asked to find or explain a lesson, the assistant gave any
+  tutor, on the published courses they can see, and a university admin, on the platform's
+  courses, other tutors' draft and scheduled lessons, with their text, video transcript and
+  assignment, and the first 2,000 characters of a sponsor's confidential (NDA) brief without
+  signing the agreement. On a course the person can't edit, the assistant now lists and reads
+  only what learners get: live lessons, and no brief behind an NDA. The course's owner and the
+  admins who manage it still get every lesson and the brief, as before. No database change.
 - **Admin lesson form and uploaded videos** (no screen gives a lesson an uploaded video yet): in
   the admin Courses & Lessons tab, a lesson that plays an uploaded video now says so under its
   YouTube field, which before stayed empty with no word of the video, and a YouTube link pasted

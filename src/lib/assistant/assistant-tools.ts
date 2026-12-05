@@ -12,7 +12,7 @@
  */
 
 import { db } from "@/lib/server/db";
-import { canSeeCourse } from "../server/course-scope";
+import { canManageCourse, canSeeCourse } from "../server/course-scope";
 import { manageReach, manageSql, reachParams, seeReach, seeSql } from "../server/course-scope";
 import { getCourses, validateCourse, findLessonLocation } from "@/lib/courses/course-catalog";
 import { findLessonForAi, lessonHasEnoughContent } from "@/lib/ai/personalized-learning";
@@ -84,6 +84,28 @@ async function managedCourse(slug: string, ctx: ToolContext): Promise<Course | n
   return course ?? null;
 }
 
+/**
+ * The slugs of the courses this person owns. With the courses they manage, these are the courses they can
+ * save: the rule updateOwnedCourse's lock applies, read here as adminCatalog (src/app/api/courses/route.ts)
+ * reads it. This branch has no collaborators, so owning and managing are the whole rule. Admins read too,
+ * because an admin can own a platform course, which only a super admin manages. A learner edits nothing,
+ * even one who still owns a course (People > Remove leaves it), so nothing is read for them. A failed read
+ * throws, so the tool answers that the lookup failed and nothing counts as editing.
+ */
+async function ownedCourses(ctx: ToolContext): Promise<ReadonlySet<string>> {
+  if (ctx.role === "employee") return new Set();
+  const owned = await db.query<{ slug: string }>("SELECT slug FROM courses WHERE owner_user_id = $1", [ctx.userId]);
+  return new Set(owned.rows.map((row) => row.slug));
+}
+
+/**
+ * Whether the person can edit the course, and so gets the drafts, scheduled lessons and NDA briefs a learner
+ * doesn't. A learner never can, whatever else their session carries, as the course save refuses every role but
+ * tutor and admin (src/app/api/courses/[slug]/route.ts); ownedCourses reads nothing for them either.
+ */
+const canEdit = (ctx: ToolContext, course: Course, mine: ReadonlySet<string>): boolean =>
+  ctx.role !== "employee" && (canManageCourse(ctx, course.universityId) || mine.has(course.slug));
+
 const proposed = (action: AssistantAction, note: string): ToolOutcome => ({
   action,
   content: json({ status: "proposed", note: `${note} It has NOT happened yet: the user must click Confirm on the card shown in chat. Tell them briefly what it will do.` }),
@@ -130,11 +152,15 @@ const TOOLS: ToolDef[] = [
     roles: ["employee", "tutor", "admin"],
     async run(args, ctx) {
       const words = str(args.query, 200).toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-      const courses = ctx.role === "employee"
-        ? await getCourses(`WHERE c.published = TRUE AND ${seeSql("c", 1, 2)}`, see(ctx))
-        : await getCourses(`WHERE (c.published = TRUE AND ${seeSql("c", 1, 2)}) OR c.owner_user_id = $3 OR ${manageSql("c", 4, 5)}`, [...see(ctx), ctx.userId, ...manage(ctx)]);
-      const matches = courses.flatMap((c) => c.lessons
-        .filter((l) => ctx.role !== "employee" || isLessonLive(l))
+      const [courses, mine] = await Promise.all([
+        ctx.role === "employee"
+          ? getCourses(`WHERE c.published = TRUE AND ${seeSql("c", 1, 2)}`, see(ctx))
+          : getCourses(`WHERE (c.published = TRUE AND ${seeSql("c", 1, 2)}) OR c.owner_user_id = $3 OR ${manageSql("c", 4, 5)}`, [...see(ctx), ctx.userId, ...manage(ctx)]),
+        ownedCourses(ctx),
+      ]);
+      // Course by course: its editors find every lesson, everyone else only the live ones a learner finds.
+      const matches = courses.map((c) => ({ c, editor: canEdit(ctx, c, mine) })).flatMap(({ c, editor }) => c.lessons
+        .filter((l) => editor || isLessonLive(l))
         .map((l) => ({ l, c, hay: `${l.title} ${c.title}`.toLowerCase() }))
         .filter(({ hay }) => words.length === 0 || words.every((w) => hay.includes(w)))
         .map(({ l, c }) => ({ lesson_id: l.id, lesson_title: l.title, course_slug: c.slug, course_title: c.title, format: l.format ?? "video", ...(l.published === false ? { draft: true } : {}), ...(isLessonScheduled(l) ? { scheduled_for: l.publishAt } : {}) })));
@@ -149,12 +175,16 @@ const TOOLS: ToolDef[] = [
     async run(args, ctx) {
       const lessonId = str(args.lesson_id, 120);
       if (!/^[a-z0-9-]{3,120}$/i.test(lessonId)) return fail("Unknown lesson. Use find_lessons to get the lesson_id.");
-      const [course] = ctx.role === "employee"
-        ? await getCourses(`WHERE c.published = TRUE AND c.slug = (SELECT course_slug FROM course_lessons WHERE id = $1) AND ${seeSql("c", 2, 3)}`, [lessonId, ...see(ctx)])
-        : await getCourses(`WHERE c.slug = (SELECT course_slug FROM course_lessons WHERE id = $1) AND ((c.published = TRUE AND ${seeSql("c", 2, 3)}) OR c.owner_user_id = $4 OR ${manageSql("c", 5, 6)})`, [lessonId, ...see(ctx), ctx.userId, ...manage(ctx)]);
+      const [[course], mine] = await Promise.all([
+        ctx.role === "employee"
+          ? getCourses(`WHERE c.published = TRUE AND c.slug = (SELECT course_slug FROM course_lessons WHERE id = $1) AND ${seeSql("c", 2, 3)}`, [lessonId, ...see(ctx)])
+          : getCourses(`WHERE c.slug = (SELECT course_slug FROM course_lessons WHERE id = $1) AND ((c.published = TRUE AND ${seeSql("c", 2, 3)}) OR c.owner_user_id = $4 OR ${manageSql("c", 5, 6)})`, [lessonId, ...see(ctx), ctx.userId, ...manage(ctx)]),
+        ownedCourses(ctx),
+      ]);
       const lesson = course?.lessons.find((l) => l.id === lessonId);
-      // Learners only ever get lessons they can open (not drafts, not scheduled ones).
-      if (!course || !lesson || (ctx.role === "employee" && !isLessonLive(lesson))) return fail("Lesson not found. Use find_lessons to get the lesson_id.");
+      const editor = course !== undefined && canEdit(ctx, course, mine);
+      // Only the course's editors get a lesson learners can't open (a draft, or one waiting for its launch).
+      if (!course || !lesson || (!editor && !isLessonLive(lesson))) return fail("Lesson not found. Use find_lessons to get the lesson_id.");
       const isVideo = (lesson.format ?? "video") === "video";
       const body = (lesson.body ?? "").trim();
       const saved = isVideo ? await getLessonTranscript(lesson.id).catch(() => null) : null;
@@ -168,8 +198,8 @@ const TOOLS: ToolDef[] = [
           ...(transcript ? { video_transcript: transcript.text, ...(transcript.truncated ? { video_transcript_truncated: true } : {}) } : {}),
           ...(body ? { lesson_text: body.slice(0, 6000), ...(body.length > 6000 ? { lesson_text_truncated: true } : {}) } : {}),
           ...(lesson.bodyFileUrl ? { lesson_text_note: "The lesson's reading is an uploaded file you cannot open." } : {}),
-          // A branded assignment under an NDA: learners read its brief only in the lesson, once they've signed.
-          ...(ctx.role === "employee" && lesson.assignmentBrand?.nda
+          // A branded assignment under an NDA: everyone but the course's editors reads its brief only in the lesson, once they've signed.
+          ...(!editor && lesson.assignmentBrand?.nda
             ? { assignment: null, assignment_note: `The brief is confidential (sponsored by ${lesson.assignmentBrand.name}): the learner reads it in the lesson after signing the confidentiality agreement there. Never guess its contents.` }
             : lesson.assignment ? { assignment: lesson.assignment.slice(0, 2000), ...(lesson.assignment.length > 2000 ? { assignment_truncated: true } : {}) } : { assignment: null }),
           ...(lesson.requiresSubmission ? { graded_submission: true, total_points: lesson.assignmentMarks ?? null, due_date: lesson.assignmentDueDate ?? null } : {}),
