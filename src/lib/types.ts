@@ -33,7 +33,7 @@ export interface Lesson {
   format?: "video" | "reading" | "code-tutorial";
   body?:string;
   bodyFileUrl?:string;
-  /** A thumbnail the tutor uploaded (/api/resources/…). Without one, a YouTube video's own thumbnail is used. */
+  /** A thumbnail the tutor uploaded (/api/resources/…). Without one, an uploaded video's poster is used, or else a YouTube video's own thumbnail. */
   thumbnailUrl?: string;
   /** "code-tutorial" lessons only: starter code the "Try it Yourself" editor loads. */
   starterCode?: string;

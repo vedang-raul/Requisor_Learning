@@ -6,8 +6,9 @@ import { useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
 import { CheckCircle2, Circle, Clock, FileText, PlayCircle, Video, Bookmark, BookmarkCheck, ChevronRight, SearchX, GraduationCap, Sparkles, Loader2, ScrollText, Terminal } from "lucide-react";
 import { useStore, useCourseProgress } from "@/lib/store";
-import { cn, formatMinutes, isPlaceholder, youTubeThumb } from "@/lib/utils";
+import { cn, formatMinutes } from "@/lib/utils";
 import { groupByModule, moduleList } from "@/lib/courses/modules";
+import { LessonPicture } from "@/components/course/lesson-picture";
 import { ShareCourseButton } from "@/components/course/share-course-button";
 import { Card } from "@/components/ui/card";
 import { Tag } from "@/components/ui/badge";
@@ -287,25 +288,21 @@ function CourseView() {
                 >
                   <span className="w-7 shrink-0 text-center text-sm font-semibold text-zinc-600">{String(idx + 1).padStart(2, "0")}</span>
                   <div className="relative hidden h-14 w-24 shrink-0 overflow-hidden rounded-lg sm:block">
-                    {lesson.thumbnailUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={lesson.thumbnailUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
-                    ) : lesson.format === "reading" ? (
-                      <div className={cn("flex h-full w-full items-center justify-center bg-gradient-to-br", course.cover)}>
-                        <FileText className="h-6 w-6 text-white/80" />
-                      </div>
-                    ) : lesson.format === "code-tutorial" ? (
-                      <div className={cn("flex h-full w-full items-center justify-center bg-gradient-to-br", course.cover)}>
-                        <Terminal className="h-6 w-6 text-white/80" />
-                      </div>
-                    ) : isPlaceholder(lesson.youtubeId) ? (
-                      <div className={cn("flex h-full w-full items-center justify-center bg-gradient-to-br", course.cover)}>
-                        <PlayCircle className="h-6 w-6 text-white/80" />
-                      </div>
-                    ) : (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={youTubeThumb(lesson.youtubeId)} alt="" className="h-full w-full object-cover" loading="lazy" />
-                    )}
+                    <LessonPicture
+                      lesson={lesson}
+                      className="h-full w-full object-cover"
+                      fallback={
+                        <div className={cn("flex h-full w-full items-center justify-center bg-gradient-to-br", course.cover)}>
+                          {lesson.format === "reading" ? (
+                            <FileText className="h-6 w-6 text-white/80" />
+                          ) : lesson.format === "code-tutorial" ? (
+                            <Terminal className="h-6 w-6 text-white/80" />
+                          ) : (
+                            <PlayCircle className="h-6 w-6 text-white/80" />
+                          )}
+                        </div>
+                      }
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className={cn("truncate text-sm font-medium", done ? "text-zinc-600" : "text-zinc-900 group-hover:text-zinc-900")}>{lesson.title}</p>

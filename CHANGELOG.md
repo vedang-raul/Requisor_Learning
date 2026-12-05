@@ -70,7 +70,12 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   Saving a course removes the uploaded video, live or still uploading, from lessons it deletes,
   turns into a reading or code tutorial, or marks for removal. Only that course's lessons are
   touched, a save that fails removes nothing, each live video removed goes into the media audit
-  log under the person saving, and the video files stay in storage. No database change.
+  log under the person saving, and the video files stay in storage. The course page and the
+  tutor's and the admin's lesson lists show the poster of a lesson's ready uploaded video as its
+  picture, unless the tutor gave the lesson its own; where the poster can't load (for example
+  while `MEDIA_PIPELINE` is off, and in any production build for now) they show the tile they
+  show today. For such a lesson the tutor's and the admin's lists stop saying "No video yet" or
+  "Needs video", and the admin's says "Uploaded video". No database change.
 
 Database: three new tables, `course_preview_links`, `lesson_quizzes` and
 `quiz_attempts` (additive; the app also creates them on first use). Nothing

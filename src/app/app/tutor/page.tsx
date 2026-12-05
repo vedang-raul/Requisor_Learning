@@ -28,7 +28,9 @@ import { isModuleHidden, readHiddenModules, toggleModule, writeHiddenModules } f
 import { partitionHidden, readHiddenCourses, writeHiddenCourses } from "@/lib/courses/hidden-courses";
 import { useStore } from "@/lib/store";
 import { Course, Lesson, Resource } from "@/lib/types";
-import { cn, extractYouTubeId, isPlaceholder, lessonThumbnail, PLACEHOLDER_VIDEO, youTubeThumb } from "@/lib/utils";
+import { cn, extractYouTubeId, PLACEHOLDER_VIDEO, youTubeThumb } from "@/lib/utils";
+import { needsVideo } from "@/lib/courses/lesson-list-video";
+import { LessonPicture } from "@/components/course/lesson-picture";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/canvas-import";
@@ -1118,7 +1120,7 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
                       number += 1;
                       const isCode = lesson.format === "code-tutorial";
                       const isVideo = lesson.format !== "reading" && !isCode;
-                      const missingVideo = isVideo && isPlaceholder(lesson.youtubeId);
+                      const missingVideo = needsVideo(lesson);
                       const isEditing = editing?.id === lesson.id;
                       const row = (
                         <motion.li
@@ -1164,14 +1166,16 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
                             </span>
                           )}
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-xs font-bold text-primary">{number}</span>
-                          {lessonThumbnail(lesson) ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={lessonThumbnail(lesson)!} alt="" title={isCode ? "Code tutorial" : isVideo ? "Video lesson" : "Reading lesson"} className="h-8 w-14 shrink-0 rounded-md object-cover ring-1 ring-zinc-200" loading="lazy" />
-                          ) : (
-                            <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", isCode ? "bg-emerald-50 text-emerald-600" : isVideo ? "bg-rose-50 text-rose-600" : "bg-sky-50 text-sky-600")} title={isCode ? "Code tutorial" : isVideo ? "Video lesson" : "Reading lesson"}>
-                              {isCode ? <Terminal className="h-4 w-4" aria-hidden="true" /> : isVideo ? <Video className="h-4 w-4" aria-hidden="true" /> : <BookOpen className="h-4 w-4" aria-hidden="true" />}
-                            </span>
-                          )}
+                          <LessonPicture
+                            lesson={lesson}
+                            title={isCode ? "Code tutorial" : isVideo ? "Video lesson" : "Reading lesson"}
+                            className="h-8 w-14 shrink-0 rounded-md object-cover ring-1 ring-zinc-200"
+                            fallback={
+                              <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", isCode ? "bg-emerald-50 text-emerald-600" : isVideo ? "bg-rose-50 text-rose-600" : "bg-sky-50 text-sky-600")} title={isCode ? "Code tutorial" : isVideo ? "Video lesson" : "Reading lesson"}>
+                                {isCode ? <Terminal className="h-4 w-4" aria-hidden="true" /> : isVideo ? <Video className="h-4 w-4" aria-hidden="true" /> : <BookOpen className="h-4 w-4" aria-hidden="true" />}
+                              </span>
+                            }
+                          />
                           <div className="min-w-0 flex-1">
                             <p className="truncate font-medium text-zinc-900">{lesson.title}</p>
                             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500">

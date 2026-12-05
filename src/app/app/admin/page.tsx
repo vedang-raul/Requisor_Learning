@@ -14,6 +14,8 @@ import { Course, Lesson } from "@/lib/types";
 import { cn, extractYouTubeId, formatMinutes, youTubeThumb, isPlaceholder } from "@/lib/utils";
 import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/canvas-import";
 import { lessonFromAdminForm, uploadedVideoNote } from "@/lib/courses/admin-lesson-edit";
+import { adminLessonLine, needsVideo, playsUploadedVideo } from "@/lib/courses/lesson-list-video";
+import { LessonPicture } from "@/components/course/lesson-picture";
 import { Card, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
@@ -551,19 +553,17 @@ function ContentManager() {
                   >
                     <span className="w-6 text-center text-xs font-semibold text-zinc-600">{i + 1}</span>
                     <div className="relative hidden h-10 w-16 shrink-0 overflow-hidden rounded-md sm:block">
-                      {l.thumbnailUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={l.thumbnailUrl} alt="" className="h-full w-full object-cover" loading="lazy" />
-                      ) : l.format === "reading" || l.format === "code-tutorial" ? (
-                        <div className="flex h-full w-full items-center justify-center bg-zinc-200">
-                          {l.format === "code-tutorial" ? <Terminal className="h-4 w-4 text-zinc-600" /> : <FileText className="h-4 w-4 text-zinc-600" />}
-                        </div>
-                      ) : isPlaceholder(l.youtubeId) ? (
-                        <div className="flex h-full w-full items-center justify-center bg-zinc-200"><Youtube className="h-4 w-4 text-zinc-600" /></div>
-                      ) : (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={youTubeThumb(l.youtubeId)} alt="" className="h-full w-full object-cover" loading="lazy" />
-                      )}
+                      <LessonPicture
+                        lesson={l}
+                        className="h-full w-full object-cover"
+                        fallback={
+                          <div className="flex h-full w-full items-center justify-center bg-zinc-200">
+                            {l.format === "code-tutorial" ? <Terminal className="h-4 w-4 text-zinc-600" />
+                              : l.format === "reading" ? <FileText className="h-4 w-4 text-zinc-600" />
+                              : playsUploadedVideo(l) ? <Video className="h-4 w-4 text-zinc-600" /> : <Youtube className="h-4 w-4 text-zinc-600" />}
+                          </div>
+                        }
+                      />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="flex items-center gap-1.5 truncate text-sm text-zinc-900">
@@ -571,10 +571,10 @@ function ContentManager() {
                         {l.title}
                       </p>
                       <p className="text-[11px] text-zinc-500">
-                        {formatMinutes(l.durationMin)} · {l.format === "code-tutorial" ? "Code tutorial" : l.format === "reading" ? "Reading lesson" : isPlaceholder(l.youtubeId) ? "No video yet" : `youtu.be/${l.youtubeId}`}
+                        {formatMinutes(l.durationMin)} · {adminLessonLine(l)}
                       </p>
                     </div>
-                    {l.format === "code-tutorial" ? <Tag tone="accent">Code</Tag> : l.format === "reading" ? <Tag tone="accent">Reading</Tag> : isPlaceholder(l.youtubeId) && <Tag tone="warning">Needs video</Tag>}
+                    {l.format === "code-tutorial" ? <Tag tone="accent">Code</Tag> : l.format === "reading" ? <Tag tone="accent">Reading</Tag> : needsVideo(l) && <Tag tone="warning">Needs video</Tag>}
                     {!aiDraft && <motion.div whileHover={{ scale: 1.1 }} whileTap={{ scale: 0.9 }}>
                       <Button size="icon" variant="ghost" aria-label={`Edit ${l.title}`} onClick={() => { setEditingLesson(l); setCreatingLesson(false); }}><Pencil className="h-4 w-4" /></Button>
                     </motion.div>}

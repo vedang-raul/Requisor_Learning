@@ -236,6 +236,15 @@ describe("VideoEmbed with an uploaded video", () => {
     expect(handed()[0].media).toBe(MEDIA);
   });
 
+  // Plan task 4.4: an uploaded video isn't on YouTube, so it shows no "Open on YouTube" bar. That
+  // holds because the uploaded branch returns before the YouTube branch and its bar. The test above
+  // gives the placeholder id, so it would still pass with the uploaded branch below the YouTube one;
+  // a real id beside the media would then reach the YouTube branch.
+  it("shows no Open on YouTube bar for an uploaded video, even beside a real YouTube id", () => {
+    const onEnded = (): void => undefined;
+    expect(renderLesson({ youtubeId: YOUTUBE_ID, lessonId: LESSON_ID, media: MEDIA, onEnded })).toBe(UPLOADED_HTML);
+  });
+
   it("a code or reading lesson ignores media", () => {
     // Each has the placeholder id, as a masked lesson does, so only the branches' order keeps the
     // uploaded player away; and each its branch's own mark, so they can't all be the placeholder.
