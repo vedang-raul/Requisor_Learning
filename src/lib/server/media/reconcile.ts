@@ -2,12 +2,12 @@
 // K6d; ARCHITECTURE.md 8.3). Dev gets no job event, so the lesson status read (2.6b) runs this for
 // the asset's newest render. A render queued 10 minutes with no job id fails under the render's
 // claim. A submitted render asks GetJob once per 15-second claim, at most twice a second app-wide.
-// COMPLETE reads and checks the outputs, then completeRender makes the asset ready with the render
-// complete; an output over the cap deletes the outputs and the original, then rejects the asset;
-// ERROR and CANCELED fail the render with fixed text. No transaction is open during an AWS call
-// (P15). The cap is read at check time, so MEDIA_MAX_DURATION_SECONDS must not change while jobs
-// run: lowered, it rejects (and deletes) any video over the new cap whose job started under the
-// old one; raised, it passes a video longer than the old cap, cut 1 second past it.
+// COMPLETE checks the outputs, then completeRender makes the asset ready with the render complete.
+// An output over the cap deletes the outputs; only an asset with no current render also loses its
+// original and is rejected. ERROR and CANCELED fail the render with fixed text. No transaction is
+// open during an AWS call (P15). The cap is read at check time, so MEDIA_MAX_DURATION_SECONDS must
+// not change while jobs run: lowered, it rejects (and deletes) any new upload over the new cap
+// whose job started under the old one; raised, it passes a video cut 1 second past the old cap.
 import { deleteRenderObjects } from "@/lib/media/deletion";
 import { DeliveryTextError, deliveryObjectExists, pickPosterKey, readDeliveryText } from "@/lib/media/delivery";
 import { getJob, type JobSnapshot } from "@/lib/media/jobs";
@@ -27,7 +27,7 @@ import { jobIdOf, uuidOf } from "./fields";
 import { completeRender, type FinishedRender } from "./go-live";
 import { MASTER_PLAYLIST } from "./playback-links";
 import { failRender, type FailedRenderTrigger } from "./render-records";
-import { markRenderChecked, type RenderErrorCode, type RenderFailure } from "./repository";
+import { getAsset, markRenderChecked, type RenderErrorCode, type RenderFailure } from "./repository";
 import { errorNameOf, type MediaRoute } from "./route-gates";
 import { getMediaSettings } from "./settings";
 import type { TransactionPool } from "./transaction";
@@ -43,7 +43,7 @@ export type ReconcileTarget = {
   readonly claimable: boolean;
   /** Queued with no job id for 10 minutes or more (C41). */
   readonly queuedTooLong: boolean;
-  /** The asset's original, which an output over the cap deletes (K4b). */
+  /** The asset's original, which an output over the cap deletes when it rejects the asset (K4b). */
   readonly sourceKey: string;
 };
 
@@ -178,7 +178,7 @@ async function settled(cfg: MediaConfig, render: ReconcileTarget, job: JobSnapsh
 // the cap gives an output over it. A length not given yet lets the render through, logged.
 async function completed(cfg: MediaConfig, render: ReconcileTarget, durationMs: number | null, pool: ReconcilePool): Promise<ReconcileResult> {
   if (durationMs === null) log("warn", "media_duration_unknown");
-  if (isOverDurationCap(durationMs, cfg.maxDurationSeconds)) return rejected(cfg, render, pool);
+  if (isOverDurationCap(durationMs, cfg.maxDurationSeconds)) return overCap(cfg, render, pool);
   const s3 = s3Sender();
   let done: FinishedRender;
   try {
@@ -191,12 +191,15 @@ async function completed(cfg: MediaConfig, render: ReconcileTarget, durationMs: 
   return (await completeRender(done, pool)).ok ? CHANGED : UNCHANGED;
 }
 
-// K4b: the outputs go first, then the original, and only then is the asset rejected. A failed
-// delete leaves the render submitted, so a later read lists what is left and deletes it again.
-async function rejected(cfg: MediaConfig, render: ReconcileTarget, pool: ReconcilePool): Promise<ReconcileResult> {
+// The outputs go first and a failed delete changes nothing (K4b). Only an asset with no current
+// render then loses its original and is rejected; otherwise the render fails as a job error (E1g).
+async function overCap(cfg: MediaConfig, render: ReconcileTarget, pool: ReconcilePool): Promise<ReconcileResult> {
+  const asset = await getAsset(render.assetId, pool);
+  if (asset === null || asset.currentRenderId === render.renderId) return UNCHANGED; // no row, or it went live meanwhile
   const s3 = s3Sender();
   const outputs = await awsCall("delete_outputs", () => deleteRenderObjects(cfg, s3, render.assetId, render.renderId));
   if (outputs === AWS_FAILED) return UNCHANGED;
+  if (asset.currentRenderId !== null) return failed(render, "job_error", "duration_over_cap", "job_error_or_canceled", pool);
   if ((await awsCall("delete_original", () => deleteOriginal(cfg, s3, render.sourceKey))) === AWS_FAILED) return UNCHANGED;
   return failed(render, "job_error", "duration_over_cap", "duration_over_cap", pool);
 }

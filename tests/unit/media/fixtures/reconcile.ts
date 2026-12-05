@@ -9,7 +9,9 @@ import type { ReconcileTarget } from "@/lib/server/media/reconcile";
 import { loose } from "./errors";
 import { ASSET_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, readPlaylist } from "./hls-playlists";
 import { JOB_ID } from "./mediaconvert";
-import { COURSE, LESSON, OWNER, UNI, fakeClient, fold, poolConnect, poolQuery, type Answers, type FakeClient, type Row } from "./repository";
+import {
+  COURSE, CREATED, LESSON, OWNER, UNI, UPDATED, fakeClient, fold, poolConnect, poolQuery, type Answers, type FakeClient, type Row,
+} from "./repository";
 import { S3_ERROR_MESSAGE, TEST_CREDENTIALS, capturingHandler, s3ErrorReply, type CannedResponse, type CapturedRequest } from "./s3";
 
 export { ASSET_ID, JOB_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS };
@@ -38,6 +40,7 @@ export const SQL = Object.freeze({
   attach: "UPDATE lesson_media SET asset_id = $2",
   audit: "INSERT INTO media_audit",
   transcript: "DELETE FROM lesson_transcripts",
+  getAsset: "upload_id, current_render_id, created_at",
 });
 
 export const SOURCE_KEY = `dev-test/assets/${ASSET_ID}/source.mp4`;
@@ -116,6 +119,16 @@ export const outputReplies = (): readonly CannedResponse[] => [
 /** The lesson_media row of a lesson whose pending upload is the render's asset. */
 export const PENDING_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: null, pending_asset_id: ASSET_ID });
 
+/**
+ * The render's asset as getAsset reads it, a whole media_assets row: by default the pending upload,
+ * processing with no current render, as for its first transcode or a retry after a failure.
+ */
+export const assetRow = (changes: Row = {}): Row => Object.freeze({
+  id: ASSET_ID, university_id: UNI, owner_user_id: OWNER, kind: "video", status: "processing", source_key: SOURCE_KEY,
+  container: "mp4", source: "file", file_name: "lecture.mp4", source_bytes: "52428800", duration_ms: null,
+  upload_id: "upload-1", current_render_id: null, created_at: CREATED, updated_at: UPDATED, deleted_at: null, ...changes,
+});
+
 export type DbSetup = {
   /** markRenderChecked's answer on each call, in order: true when the claim is won. */
   readonly claims?: readonly boolean[];
@@ -125,6 +138,8 @@ export type DbSetup = {
   readonly renderMoves?: boolean;
   /** The lesson_media row naming the asset; null for an asset no row names, such as a replaced upload. */
   readonly lessonRow?: Row | null;
+  /** The asset's row, assetRow() unless given (the pending upload's first version); null for no row. */
+  readonly asset?: Row | null;
   /**
    * Answers matched before the reconcile's own: statements of the caller's, such as the status
    * route's read (2.6b), or one of the reconcile's answered another way.
@@ -134,7 +149,9 @@ export type DbSetup = {
 
 const rowsIf = (when: boolean, row: Row): readonly Row[] => (when ? [row] : []);
 
-function answersFor({ claims = [true], limited = false, renderMoves = true, lessonRow = PENDING_ROW, answers = [] }: DbSetup): Answers {
+function answersFor({
+  claims = [true], limited = false, renderMoves = true, lessonRow = PENDING_ROW, asset = assetRow(), answers = [],
+}: DbSetup): Answers {
   const owner = { id: OWNER, email: "tutor7@example.edu", role: "tutor", university_id: UNI, university_status: "active" };
   return [
     ...answers,
@@ -152,6 +169,7 @@ function answersFor({ claims = [true], limited = false, renderMoves = true, less
     [SQL.checks, [{ lesson_in_course: true, same_university: true, owner_user_id: OWNER }]],
     [SQL.ownerRow, [owner]],
     [SQL.lessonCourse, [{ owner_user_id: OWNER, university_id: UNI }]],
+    [SQL.getAsset, asset === null ? [] : [asset]],
   ];
 }
 

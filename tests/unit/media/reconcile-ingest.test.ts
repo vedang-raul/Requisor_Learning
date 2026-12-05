@@ -2,9 +2,10 @@
 // pre-flight C36 to C40, K4b, K6a and K6c). Ingest reads the render's outputs by the keys the job
 // was built with, checks them as the play routes will, and completeRender then makes the asset
 // ready with its render complete, in one transaction. An output over the length cap deletes the
-// render's outputs and the original, then rejects the asset. No request goes out while a
-// transaction is open (P15). The real clients.ts runs with made-up credentials and a stand-in HTTP
-// handler, so nothing can reach AWS (rule 16).
+// render's outputs and the original, then rejects the asset. If the asset already has a current
+// render (E1g), only the outputs go, and the render fails as a job error. No request goes out
+// while a transaction is open (P15). The real clients.ts runs with made-up credentials and a
+// stand-in HTTP handler, so nothing can reach AWS (rule 16).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -13,7 +14,7 @@ import { MIB } from "@/lib/media/rules";
 import type { MediaConfig } from "@/lib/media/types";
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import { servedPosterKey } from "@/lib/server/media/playback-links";
-import { reconcileRender } from "@/lib/server/media/reconcile";
+import { reconcileRender, type ReconcilePool } from "@/lib/server/media/reconcile";
 import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { loose } from "./fixtures/errors";
@@ -21,11 +22,11 @@ import { OTHER_RENDER_ID, masterPlaylist, readPlaylist, variant } from "./fixtur
 import { MEDIA_PLAYLISTS, captureConsole, currentSettings, useRouteEnvironment } from "./fixtures/playback";
 import {
   ACCESS_DENIED, ACCOUNT, ASSET_ID, DELETED, DELETE_ORIGINAL, DELETE_OUTPUTS, FOUND, FRAMES, GET_JOB, INGEST_READS, JOB_ID,
-  LIST_RENDER, MASTER_KEY, NOT_FOUND, NO_SUCH_KEY, POSTER_KEY, POSTER_PREFIX, RENDER_ID, RENDER_PREFIX, RENDITIONS, SQL, completeJob,
-  deleteReply, getJobReply, listReply, outputReplies, paramsOf, readOf, requestsInTransactions, setUp, steps, target, textReply,
-  type ClientOptionsHolder,
+  LIST_RENDER, MASTER_KEY, NOT_FOUND, NO_SUCH_KEY, POSTER_KEY, POSTER_PREFIX, RENDER_ID, RENDER_PREFIX, RENDITIONS, SQL, assetRow,
+  completeJob, deleteReply, getJobReply, listReply, outputReplies, paramsOf, readOf, requestsInTransactions, setUp, steps, target,
+  textReply, type ClientOptionsHolder, type DbSetup,
 } from "./fixtures/reconcile";
-import { resetPool } from "./fixtures/repository";
+import { fold, poolConnect, poolQuery, resetPool, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment, s3ErrorReply, type CannedResponse } from "./fixtures/s3";
 import { restoreSettingsVariables } from "./fixtures/settings";
 
@@ -198,7 +199,8 @@ describe("reconcileRender: an output over the length cap (K6a, K4b)", () => {
   it("deletes the render's outputs, then the original, then rejects the asset and fails the render, with no request in the transaction", async () => {
     const run = setUp(mockClientOptions, [completeJob(OVER_CAP), listed(), deleteReply(), DELETED]);
     expect(await reconcileRender(target())).toEqual({ changed: true });
-    expect(steps(run)).toEqual([...BEFORE_INGEST, LIST_RENDER, DELETE_OUTPUTS, DELETE_ORIGINAL, ...FAIL_STEPS]);
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, LIST_RENDER, DELETE_OUTPUTS, DELETE_ORIGINAL, ...FAIL_STEPS]);
+    expect(paramsOf(run, SQL.getAsset)).toEqual([ASSET_ID]);
     expect(paramsOf(run, SQL.moveRender)).toEqual(
       [RENDER_ID, "error", "duration_over_cap", RENDER_ERROR_MESSAGES.duration_over_cap, ["submitted"]],
     );
@@ -217,7 +219,7 @@ describe("reconcileRender: an output over the length cap (K6a, K4b)", () => {
   it("deletes only the original when the render wrote nothing", async () => {
     const run = setUp(mockClientOptions, [completeJob(OVER_CAP), listReply(RENDER_PREFIX, []), DELETED]);
     expect(await reconcileRender(target())).toEqual({ changed: true });
-    expect(steps(run)).toEqual([...BEFORE_INGEST, LIST_RENDER, DELETE_ORIGINAL, ...FAIL_STEPS]);
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, LIST_RENDER, DELETE_ORIGINAL, ...FAIL_STEPS]);
   });
 
   it.each<readonly [string, readonly CannedResponse[], readonly string[], string, string]>([
@@ -230,7 +232,7 @@ describe("reconcileRender: an output over the length cap (K6a, K4b)", () => {
   ])("changes nothing when %s, so a later read deletes again; the original goes only after the outputs", async (_label, replies, sent, step, name) => {
     const run = setUp(mockClientOptions, [completeJob(OVER_CAP), ...replies]);
     expect(await reconcileRender(target())).toEqual({ changed: false });
-    expect(steps(run)).toEqual([...BEFORE_INGEST, ...sent]);
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, ...sent]);
     expect(logged()).toEqual([{ event: "media_aws_failed", route: ROUTE, step, error: name }]);
   });
 
@@ -238,6 +240,81 @@ describe("reconcileRender: an output over the length cap (K6a, K4b)", () => {
     const run = setUp(mockClientOptions, [completeJob(OVER_CAP), listed(), deleteReply(), DELETED], { renderMoves: false });
     expect(await reconcileRender(target())).toEqual({ changed: false });
     expect(steps(run).slice(-2)).toEqual([SQL.moveRender, "ROLLBACK"]);
+  });
+});
+
+describe("reconcileRender: an output over the cap of an asset that already has a current render (E1g)", () => {
+  const LIVE = assetRow({ status: "ready", current_render_id: OTHER_RENDER_ID, duration_ms: 754_000 });
+  // Today's whole path, the original's delete included, so the exact steps show what is skipped.
+  const overCapReplies = (): readonly CannedResponse[] => [completeJob(OVER_CAP), listReply(RENDER_PREFIX, OUTPUT_KEYS), deleteReply(), DELETED];
+
+  it.each<readonly [string, Row]>([
+    ["an edit render of a live video (E1)", LIVE],
+    [
+      "a render of an asset that was live and is processing again (an admin's release, state.ts:60)",
+      assetRow({ current_render_id: OTHER_RENDER_ID }),
+    ],
+  ])("%s: deletes only that render's outputs and fails it as a job error, keeping the original", async (_label, asset) => {
+    const run = setUp(mockClientOptions, overCapReplies(), { asset });
+    expect(await reconcileRender(target())).toEqual({ changed: true });
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, LIST_RENDER, DELETE_OUTPUTS, ...FAIL_STEPS]);
+    expect(paramsOf(run, SQL.getAsset)).toEqual([ASSET_ID]);
+    expect(paramsOf(run, SQL.moveRender)).toEqual(
+      [RENDER_ID, "error", "duration_over_cap", RENDER_ERROR_MESSAGES.duration_over_cap, ["submitted"]],
+    );
+    // The job-error edge, which a ready asset can't match; never the rejection.
+    expect(paramsOf(run, SQL.moveAsset)).toEqual([ASSET_ID, "failed", ["processing"]]);
+    expect(requestsInTransactions(run)).toEqual([]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("changes nothing and deletes nothing when the asset has no row", async () => {
+    const run = setUp(mockClientOptions, overCapReplies(), { asset: null });
+    expect(await reconcileRender(target())).toEqual({ changed: false });
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset]);
+    expect(run.requests.map((request) => request.hostname)).toEqual(["mediaconvert.us-east-2.amazonaws.com"]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("changes nothing and deletes nothing when the render in hand went live meanwhile", async () => {
+    // Another check's completeRender won the race; only a cap that differs between instances gets here.
+    const wentLive = assetRow({ status: "ready", current_render_id: RENDER_ID });
+    const run = setUp(mockClientOptions, overCapReplies(), { asset: wentLive, renderMoves: false });
+    expect(await reconcileRender(target())).toEqual({ changed: false });
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset]);
+    expect(run.requests.map((request) => request.hostname)).toEqual(["mediaconvert.us-east-2.amazonaws.com"]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it.each<readonly [string, DbSetup, string | ErrorConstructor]>([
+    ["the asset's read fails", { answers: [[SQL.getAsset, new Error("Connection terminated unexpectedly")]] }, "Connection terminated unexpectedly"],
+    ["the asset's row is malformed", { asset: assetRow({ current_render_id: "not-a-uuid" }) }, TypeError],
+  ])("throws when %s, with nothing deleted: a read that fails never counts as no current render", async (_label, setup, thrown) => {
+    const run = setUp(mockClientOptions, overCapReplies(), setup);
+    await expect(reconcileRender(target())).rejects.toThrow(thrown);
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset]);
+    expect(run.requests.map((request) => request.hostname)).toEqual(["mediaconvert.us-east-2.amazonaws.com"]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it.each<readonly [string, readonly CannedResponse[], readonly string[], string]>([
+    ["S3 refuses the listing", [ACCESS_DENIED], [LIST_RENDER], "AccessDenied"],
+    ["DeleteObjects leaves a key", [listReply(RENDER_PREFIX, OUTPUT_KEYS), deleteReply([MASTER_KEY])], [LIST_RENDER, DELETE_OUTPUTS], "RenderDeleteError"],
+  ])("an asset with a current render: changes nothing when %s, and never reaches the original or the render (K4b)", async (_label, replies, sent, error) => {
+    const run = setUp(mockClientOptions, [completeJob(OVER_CAP), ...replies], { asset: LIVE });
+    expect(await reconcileRender(target())).toEqual({ changed: false });
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, ...sent]);
+    expect(logged()).toEqual([{ event: "media_aws_failed", route: ROUTE, step: "delete_outputs", error }]);
+  });
+
+  it("runs its claim, the asset's read and the render's failure on the pool it is given; only the GetJob limiter keeps the shared one", async () => {
+    const run = setUp(mockClientOptions, overCapReplies(), { asset: LIVE });
+    const pool = { query: jest.fn((sql: string, params?: readonly unknown[]) => poolQuery(sql, params)), connect: jest.fn(() => poolConnect()) };
+    expect(await reconcileRender(target(), loose<ReconcilePool>(pool))).toEqual({ changed: true });
+    expect(steps(run)).toEqual([...BEFORE_INGEST, SQL.getAsset, LIST_RENDER, DELETE_OUTPUTS, ...FAIL_STEPS]);
+    const keyOf = (sql: string): string | undefined => Object.values(SQL).find((key) => fold(sql).includes(key));
+    expect(pool.query.mock.calls.map(([sql]) => keyOf(sql))).toEqual([SQL.markChecked, SQL.getAsset]);
+    expect(pool.connect).toHaveBeenCalledTimes(1);
   });
 });
 
