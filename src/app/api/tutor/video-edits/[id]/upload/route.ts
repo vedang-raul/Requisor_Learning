@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
+import { residencyAllows } from "@/lib/server/media/residency";
 import { AuphonicError, forwardUpload, startProduction } from "@/lib/video/auphonic";
 import { failVideoEditJob, type VideoEditJobRow } from "@/lib/video/video-edit-jobs";
 import { verifyUploadToken } from "@/lib/auth/upload-token";
@@ -23,6 +24,7 @@ import { verifyUploadToken } from "@/lib/auth/upload-token";
  * upload token (src/lib/auth/upload-token.ts). That second case is a cross-site
  * request, hence the CORS headers; it carries no cookies, so allowing any
  * origin is safe: the token is the only thing that grants access.
+ * While the residency rule keeps tidy-up off, it refuses every recording.
  */
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -57,6 +59,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!Number.isSafeInteger(id) || id < 1) return reply({ error: "Job not found." }, 404);
   const userId = await uploader(req, id);
   if (userId instanceof NextResponse) return userId;
+  // Under us-only, while lecture video is on, nothing goes to Auphonic, even for a job made before
+  // the rule came into force.
+  if (!residencyAllows("auphonic_tidy_up")) return reply({ error: "Automatic editing isn't set up on this server yet." }, 503);
 
   const contentType = req.headers.get("content-type") ?? "";
   const contentLength = Number(req.headers.get("content-length"));

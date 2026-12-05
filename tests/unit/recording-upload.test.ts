@@ -21,7 +21,8 @@ import { POST as createEdit } from "@/app/api/tutor/video-edits/route";
 import { OPTIONS, POST as upload } from "@/app/api/tutor/video-edits/[id]/upload/route";
 
 const mockedDb = db.query as jest.Mock;
-const ENV = ["RECORDING_UPLOAD_URL", "VERCEL", "AUPHONIC_API_KEY", "VIDEO_EDIT_DEMO", "NODE_ENV"] as const;
+// The last two: the residency rule (src/lib/server/media/residency.ts) can switch tidy-up off.
+const ENV = ["RECORDING_UPLOAD_URL", "VERCEL", "AUPHONIC_API_KEY", "VIDEO_EDIT_DEMO", "NODE_ENV", "MEDIA_PIPELINE", "MEDIA_RESIDENCY"] as const;
 const saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
 const setEnv = (key: string, value: string | undefined) => { if (value === undefined) delete (process.env as Record<string, string | undefined>)[key]; else (process.env as Record<string, string>)[key] = value; };
 
@@ -38,6 +39,8 @@ beforeEach(() => {
   for (const key of ENV) setEnv(key, saved[key]);
   setEnv("RECORDING_UPLOAD_URL", undefined);
   setEnv("VERCEL", undefined);
+  setEnv("MEDIA_PIPELINE", undefined);
+  setEnv("MEDIA_RESIDENCY", undefined);
   process.env.NEXTAUTH_SECRET = "test-secret";
   process.env.AUPHONIC_API_KEY = "key-1";
   (getServerSession as jest.Mock).mockResolvedValue(null);

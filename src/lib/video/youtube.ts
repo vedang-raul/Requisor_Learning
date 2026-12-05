@@ -21,6 +21,7 @@
 import crypto from "crypto";
 import { db } from "@/lib/server/db";
 import { getBaseUrl } from "@/lib/server/base-url";
+import { residencyAllows } from "@/lib/server/media/residency";
 import type { VideoDelivery } from "@/lib/video/video-edit";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -46,8 +47,12 @@ export function youtubeConfigured(): boolean {
   return Boolean(clientId() && clientSecret() && appSecret());
 }
 
-/** How finished videos reach learners right now. */
+/**
+ * How finished videos reach learners right now. Posting is off while the residency rule keeps
+ * YouTube posting off (ARCHITECTURE.md section 10).
+ */
 export function videoDelivery(): VideoDelivery {
+  if (!residencyAllows("youtube_posting")) return "download";
   return (process.env.VIDEO_DELIVERY ?? "").toLowerCase() === "youtube" && youtubeConfigured() ? "youtube" : "download";
 }
 

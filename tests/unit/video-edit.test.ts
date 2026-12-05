@@ -20,7 +20,8 @@ import { POST as createEdit } from "@/app/api/tutor/video-edits/route";
 import { POST as publish } from "@/app/api/tutor/video-edits/[id]/youtube/route";
 
 const mockedDb = db.query as jest.Mock;
-const ENV_KEYS = ["VIDEO_EDIT_DEMO", "AUPHONIC_API_KEY", "AUPHONIC_API_URL", "AUPHONIC_LANGUAGE", "AUPHONIC_SUBTITLES", "VIDEO_DELIVERY", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
+// The last two: the residency rule (src/lib/server/media/residency.ts) can switch tidy-up and YouTube posting off.
+const ENV_KEYS = ["VIDEO_EDIT_DEMO", "AUPHONIC_API_KEY", "AUPHONIC_API_URL", "AUPHONIC_LANGUAGE", "AUPHONIC_SUBTITLES", "VIDEO_DELIVERY", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MEDIA_PIPELINE", "MEDIA_RESIDENCY"];
 
 const post = (body: unknown) =>
   new Request("http://localhost/api/tutor/video-edits", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) as never;

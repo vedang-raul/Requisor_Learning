@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
+import { residencyAllows } from "@/lib/server/media/residency";
 import { createRateLimiter, rateLimitResponse } from "@/lib/server/rate-limit";
 import { InvalidJsonBodyError, readJsonBody, RequestBodyTooLargeError } from "@/lib/server/request-body";
 import { AuphonicError, auphonicSubtitlesEnabled, createProduction } from "@/lib/video/auphonic";
@@ -17,9 +18,12 @@ import { getConnection, videoDelivery, youtubeConfigured } from "@/lib/video/you
  * it back with subtitles, silences cut and audio evened out. GET returns what
  * is set up plus the tutor's recent jobs; POST starts a job. For a real job
  * the browser then sends the recording to the `upload` URL in the response.
+ * While the residency rule keeps tidy-up off, GET reports it off and POST refuses it.
  */
 const canManage = (role: unknown) => role === "admin" || role === "tutor";
 const jobLimiter = createRateLimiter(10, 60 * 60_000);
+/** The refusal when tidy-up isn't offered: no editing service, or the residency rule keeps it off. */
+const NOT_SET_UP = "Automatic editing isn't set up on this server yet.";
 
 async function currentUserId(): Promise<number | NextResponse> {
   const session = await getServerSession(authOptions);
@@ -34,6 +38,7 @@ export async function GET() {
   const userId = await currentUserId();
   if (userId instanceof NextResponse) return userId;
 
+  const tidyUp = residencyAllows("auphonic_tidy_up");
   const delivery = videoDelivery();
   const [{ rows }, connection] = await Promise.all([
     db.query<VideoEditJobRow>("SELECT * FROM video_edit_jobs WHERE owner_user_id = $1 ORDER BY created_at DESC LIMIT 10", [userId]),
@@ -42,11 +47,11 @@ export async function GET() {
   return NextResponse.json({
     config: {
       /** Real processing is connected. */
-      configured: videoEditConfigured(),
+      configured: tidyUp && videoEditConfigured(),
       /** Simulated processing with sample results (nothing is uploaded). */
-      demo: videoEditDemoEnabled(),
+      demo: tidyUp && videoEditDemoEnabled(),
       /** The edit includes a subtitle file. When false, YouTube's automatic captions cover it. */
-      subtitles: videoEditDemoEnabled() || auphonicSubtitlesEnabled(),
+      subtitles: tidyUp && (videoEditDemoEnabled() || auphonicSubtitlesEnabled()),
       /** "download": tutor uploads to YouTube themselves. "youtube": the app posts it. */
       delivery,
       youtube: { configured: youtubeConfigured(), connected: Boolean(connection), channelTitle: connection?.channelTitle ?? null },
@@ -58,10 +63,11 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const userId = await currentUserId();
   if (userId instanceof NextResponse) return userId;
+  if (!residencyAllows("auphonic_tidy_up")) return NextResponse.json({ error: NOT_SET_UP }, { status: 503 });
 
   const demo = videoEditDemoEnabled();
   if (!demo && !videoEditConfigured()) {
-    return NextResponse.json({ error: "Automatic editing isn't set up on this server yet." }, { status: 503 });
+    return NextResponse.json({ error: NOT_SET_UP }, { status: 503 });
   }
 
   let body: unknown;

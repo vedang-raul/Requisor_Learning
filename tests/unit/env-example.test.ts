@@ -397,6 +397,15 @@ describe(".env.example: what the block says, held to the code", () => {
     expect(unsaid(commentFor("MEDIA_RESIDENCY"), ["us-only (the default) or off", "Any other value counts as us-only"])).toEqual([]);
   });
 
+  it("says what us-only turns off, and that the rule waits for lecture video, never in production for now (L11)", () => {
+    const comment = commentFor("MEDIA_RESIDENCY");
+    expect(unsaid(comment, ["no Auphonic tidy-up", "nor its demo", "posts no video to YouTube", "connects no channel", "never in production for now"])).toEqual([]);
+    // A boolean, so a failure never prints what the comment holds.
+    expect(comment.includes("decides one thing")).toBe(false);
+    expect(mediaResidency({ MEDIA_PIPELINE: "on", NODE_ENV: "production" })).toBeNull();
+    expect(mediaResidency({ MEDIA_PIPELINE: "on", NODE_ENV: "development" })).toBe("us-only");
+  });
+
   it("gives each number's bounds as the code checks them", () => {
     const numeric = LISTED.filter((name) => /^\d+$/.test(linesFor(name)[0]?.value ?? ""));
     expect(numeric).toEqual(["MEDIA_MAX_DURATION_SECONDS", "MEDIA_MAX_UPLOAD_BYTES", "MEDIA_PLAYBACK_URL_TTL_SECONDS"]);

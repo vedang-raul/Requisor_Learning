@@ -249,11 +249,20 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
   list, with Show hidden; learners still see them.
 
 ### Changed
-- **Recorder teleprompter, voice follow** (only while `MEDIA_PIPELINE` is on): under the residency
-  setting's default, `us-only` (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow
-  off, because the browser's speech recognition may send what the tutor says to the browser maker's
-  servers. The tutor can still turn it on with Voice. `MEDIA_RESIDENCY=off` starts it on, as
-  before; with `MEDIA_PIPELINE` off nothing changes. No database change.
+- **Recorder teleprompter, voice follow** (only while lecture video is on: `MEDIA_PIPELINE` on,
+  and never in a production build for now): under the residency setting's default, `us-only`
+  (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow off, because the browser's
+  speech recognition may send what the tutor says to the browser maker's servers. The tutor can
+  still turn it on with Voice. `MEDIA_RESIDENCY=off` starts it on, as before; with lecture video
+  off nothing changes. No database change.
+- **Recorder: no tidy-up or YouTube posting under the US-only rule** (only while lecture video is
+  on: `MEDIA_PIPELINE` on, and never in a production build until per-account limits on video
+  processing exist): under the residency setting's default, `us-only` (`MEDIA_RESIDENCY`), the
+  lesson wizard's Record tab no longer offers to tidy a recording up (Auphonic, or its demo), and
+  the app no longer posts videos to YouTube or connects a YouTube channel, for recordings and AI
+  videos alike. The server refuses both, not only the screen. Tutors can still download a
+  recording, trim it and add titles in the browser, upload it to YouTube themselves and paste the
+  link, and disconnect a channel. `MEDIA_RESIDENCY=off` brings both back. No database change.
 - **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
   video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
   change.
