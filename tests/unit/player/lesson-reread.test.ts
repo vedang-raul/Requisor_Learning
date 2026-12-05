@@ -48,7 +48,7 @@ describe("requestLessonReread", () => {
     expect(declared).toEqual([`const CATALOG_CHANGED_EVENT = "${LESSON_DATA_CHANGED}";`]);
   });
 
-  // The event reaches the store only because the store listens for it on the window (store.tsx:311).
+  // The event reaches the store only because the store listens for it on the window (store.tsx:312).
   // This pins store code that is already there, so it has no RED: it passed from the first run.
   it("is heard where the store listens: on the window", () => {
     const listening = STORE_LINES.filter((line) => line.includes("addEventListener(CATALOG_CHANGED_EVENT"));

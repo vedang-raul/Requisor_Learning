@@ -7,9 +7,9 @@
 // yet" or "Needs video". Pictures stay hidden on phones (L1's note), so the course and admin
 // wrappers are pinned as well. Each rule is also shown to fail on a fixture of today's lines, or
 // on the built page with one change.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
+import { attributesNamed, isJsxTagged, mutated, nodesOf, parse, parsePage, tagged, written, writtenValue, type JsxTagged } from "./fixtures/page-ast";
 
 const APP = join(__dirname, "..", "..", "src", "app", "app");
 const COURSE_PAGE = join(APP, "course", "page.tsx");
@@ -19,49 +19,8 @@ const PICTURE = "LessonPicture";
 const PICTURE_MODULE = "@/components/course/lesson-picture";
 const HELPERS = "@/lib/courses/lesson-list-video";
 
-const parse = (path: string, text: string): ts.SourceFile => ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const parsePage = (path: string): ts.SourceFile => parse(path, readFileSync(path, "utf8"));
-
-/** The built page with each change made in turn. Each piece must occur once, so a later edit to the page can't quietly void a mutant. */
-function mutated(path: string, changes: readonly (readonly [from: string, to: string])[]): ts.SourceFile {
-  const text = changes.reduce((current, [from, to]) => {
-    const count = current.split(from).length - 1;
-    if (count !== 1) throw new Error(`${from} occurs ${count} times in ${path}, not once`);
-    return current.replace(from, () => to);
-  }, readFileSync(path, "utf8"));
-  return parse(path, text);
-}
 /** The built page with two pieces, each found once, exchanged. */
 const swapped = (path: string, one: string, other: string): ts.SourceFile => mutated(path, [[one, "@@swap@@"], [other, one], ["@@swap@@", other]]);
-
-/** Every node under root, root included, in source order. Comments aren't nodes, so they never count. */
-function nodesOf(root: ts.Node): readonly ts.Node[] {
-  const found: ts.Node[] = [];
-  const visit = (node: ts.Node): void => {
-    found.push(node);
-    ts.forEachChild(node, visit);
-  };
-  visit(root);
-  return found;
-}
-
-type JsxTagged = ts.JsxOpeningElement | ts.JsxSelfClosingElement;
-
-const isJsxTagged = (node: ts.Node): node is JsxTagged => ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node);
-/** A node as written, with runs of white space made one space. */
-const written = (node: ts.Node, source: ts.SourceFile): string => node.getText(source).replace(/\s+/g, " ");
-/** The elements under root with this tag, opening or self-closing. */
-const tagged = (root: ts.Node, source: ts.SourceFile, tag: string): readonly JsxTagged[] =>
-  nodesOf(root).filter(isJsxTagged).filter((element) => element.tagName.getText(source) === tag);
-const attributesNamed = (element: JsxTagged, name: string, source: ts.SourceFile): readonly ts.JsxAttribute[] =>
-  element.attributes.properties.filter(ts.isJsxAttribute).filter((attribute) => attribute.name.getText(source) === name);
-
-/** An attribute's value as written: what its braces hold, a string with its quotes, or nothing for a bare name. */
-function writtenValue(attribute: ts.JsxAttribute, source: ts.SourceFile): string {
-  const value = attribute.initializer;
-  if (value === undefined) return "";
-  return ts.isJsxExpression(value) ? (value.expression === undefined ? "" : written(value.expression, source)) : written(value, source);
-}
 
 function attributeProblems(element: JsxTagged, name: string, want: string, source: ts.SourceFile): readonly string[] {
   const found = attributesNamed(element, name, source).map((attribute) => writtenValue(attribute, source));

@@ -1,4 +1,4 @@
-import { mergeSavedTutorCourse, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
+import { mergeSavedTutorCourse, openCourseChanged, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
 import type { Course, Lesson } from "@/lib/types";
 
 const lesson = (id: string, title = id): Lesson => ({
@@ -71,5 +71,22 @@ describe("tutor course synchronization", () => {
     expect(result[0].course.lessons).toHaveLength(2);
     expect(result[0].averageRating).toBe(4.5);
     expect(result[0].ratingCount).toBe(2);
+  });
+
+  // The course editor remounts only for a change from outside it (plan task 3.2b1, decision 1): the
+  // open course coming back at another revision, as the old revision key remounted it.
+  it("openCourseChanged is true only for the open course at another revision", () => {
+    const open = course("Course", [lesson("one")], 3);
+    expect(openCourseChanged(open, course("Course", [lesson("one"), lesson("two")], 4))).toBe(true);
+    // A course with no revision yet counts as revision 0, as the old key read it.
+    expect(openCourseChanged({ slug: "course" }, course("Course", [], 1))).toBe(true);
+    // The same revision, such as the one this tab's own save just loaded, leaves the editor alone.
+    expect(openCourseChanged(open, course("Renamed", [], 3))).toBe(false);
+    expect(openCourseChanged({ slug: "course" }, { ...course("Course", [], 1), revision: undefined })).toBe(false);
+    // Another course, or nothing open, or nothing reloaded.
+    expect(openCourseChanged(open, { ...course("Other", [], 4), slug: "other-course" })).toBe(false);
+    expect(openCourseChanged(null, course("Course", [], 4))).toBe(false);
+    expect(openCourseChanged(open, null)).toBe(false);
+    expect(openCourseChanged(null, null)).toBe(false);
   });
 });

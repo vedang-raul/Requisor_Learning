@@ -40,7 +40,8 @@ import { PageTransition } from "@/components/ui/motion";
 import { getCategoryCover, getCategoryMeta, DEFAULT_COURSE_ICON } from "@/components/course/category-icon";
 import { CourseIconPicker } from "@/components/course/course-icon-picker";
 import { MAX_RESOURCE_FILE_BYTES, RESOURCE_FILE_ACCEPT } from "@/lib/courses/resource-files";
-import { mergeSavedTutorCourse, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
+import { mergeSavedTutorCourse, openCourseChanged, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
+import { lessonMinutes, newLessonId } from "@/lib/courses/lesson-draft";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
 import { askConfirm } from "@/components/ui/confirm-dialog";
@@ -247,6 +248,10 @@ export default function TutorPage() {
   const [creating, setCreating] = useState(false);
   const [aiDraft, setAiDraft] = useState(false);
   const [aiDraftVersion, setAiDraftVersion] = useState(0);
+  // The course editor's key. It moves on only for a change from outside the editor (a card for the open
+  // course at another revision, an import, the assistant's reload, the visibility banner), so this tab's
+  // own saves keep the editor, its open lesson form and its notes (plan task 3.2b1).
+  const [editorEpoch, setEditorEpoch] = useState(0);
   const [saving, setSaving] = useState(false);
   const [analyticsSlug, setAnalyticsSlug] = useState<string | null>(null);
 
@@ -260,7 +265,8 @@ export default function TutorPage() {
       setItems(reconciled.items);
       if (selectedSlug !== undefined) setSelected(reconciled.selected);
       setAnalyticsSlug((prev) => prev && data.courses!.some((i) => i.course.slug === prev) ? prev : data.courses![0]?.course.slug ?? null);
-      return true;
+      // What it loaded, so the assistant's reload can compare the open course; the saves only test it.
+      return reconciled;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn't load your courses.");
       return false;
@@ -269,12 +275,19 @@ export default function TutorPage() {
 
   // When the AI assistant changes a course (after the tutor confirms), reload
   // so this screen — and the open course's revision — stays current.
-  const selectedSlugRef = useRef<string | null>(null);
-  useEffect(() => { selectedSlugRef.current = selected?.slug ?? null; }, [selected]);
+  const openCourseRef = useRef<Course | null>(null);
+  useEffect(() => { openCourseRef.current = selected; }, [selected]);
   useEffect(() => {
-    const reload = () => void load(selectedSlugRef.current ?? undefined);
-    window.addEventListener(DATA_CHANGED_EVENT, reload);
-    return () => window.removeEventListener(DATA_CHANGED_EVENT, reload);
+    const reload = async () => {
+      // Read before the load: once it has set the reloaded course, the ref may already hold it.
+      const open = openCourseRef.current;
+      const result = await load(open?.slug ?? undefined);
+      // An assistant change to another course, or none, leaves an open lesson form alone.
+      if (result && openCourseChanged(open, result.selected)) setEditorEpoch((epoch) => epoch + 1);
+    };
+    const listener = () => void reload();
+    window.addEventListener(DATA_CHANGED_EVENT, listener);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, listener);
   }, [load]);
 
   useEffect(() => {
@@ -322,7 +335,8 @@ export default function TutorPage() {
   }, [hydrated, state.user?.role]);
 
   if (!hydrated || !state.user || (state.user.role !== "tutor" && state.user.role !== "admin")) return null;
-  const saveCourse = async (course: Course) => {
+  // Says whether the save went through: the visibility banner moves the editor's key on only then.
+  const saveCourse = async (course: Course): Promise<boolean> => {
     setSaving(true); setError(null);
     try {
       // A course from the "Create course" form is always new, even if its name matches one that exists.
@@ -335,8 +349,9 @@ export default function TutorPage() {
         setItems((current) => mergeSavedTutorCourse(current, saved));
         setSelected(saved);
       }
+      return true;
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save the course."); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't save the course."); return false; }
     finally { setSaving(false); }
   };
   const updateLessons = async (lesson: Lesson, remove = false): Promise<boolean> => {
@@ -439,7 +454,7 @@ export default function TutorPage() {
           {tab === "courses" && (
             <div className="space-y-4">
                 <div className="flex justify-end gap-2">
-                  <ImportCourseButton onImported={async (course) => { setCreating(false); setSelected(course); await load(); }} />
+                  <ImportCourseButton onImported={async (course) => { setCreating(false); setSelected(course); setEditorEpoch((epoch) => epoch + 1); await load(); }} />
 
                 <Button className="min-h-11" onClick={() => { setSelected(null); setAiDraft(false); setCreating(true); }}><Plus className="h-4 w-4" /> Create course</Button>
               </div>
@@ -461,7 +476,7 @@ export default function TutorPage() {
                       const isHidden = hiddenSlugs.includes(item.course.slug);
                       return (
                         <div key={item.course.slug} className="group relative">
-                          <button onClick={() => { setCreating(false); setAiDraft(false); setSelected(item.course); scrollToEditorRef.current = true; }} aria-label={`Edit ${item.course.title}`} className={cn("focus-ring h-full min-h-32 w-full rounded-2xl text-left", isHidden && "opacity-60 hover:opacity-100")}>
+                          <button onClick={() => { setCreating(false); setAiDraft(false); if (openCourseChanged(selected, item.course)) setEditorEpoch((epoch) => epoch + 1); setSelected(item.course); scrollToEditorRef.current = true; }} aria-label={`Edit ${item.course.title}`} className={cn("focus-ring h-full min-h-32 w-full rounded-2xl text-left", isHidden && "opacity-60 hover:opacity-100")}>
                             <Card className="relative h-full pr-12 transition hover:border-primary/40">
                               <span className="absolute right-12 top-3 flex items-center gap-1 rounded-full border border-transparent px-2 py-1 text-[11px] font-medium text-zinc-400 opacity-0 transition group-hover:border-primary/30 group-hover:bg-primary/10 group-hover:text-primary group-hover:opacity-100"><Pencil className="h-3 w-3" aria-hidden="true" />Edit</span>
                               {isHidden && <span className="mb-2 inline-flex items-center gap-1 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-semibold text-zinc-600"><EyeOff className="h-3 w-3" aria-hidden="true" />Hidden</span>}
@@ -490,7 +505,7 @@ export default function TutorPage() {
                   <CourseVisibilityBanner
                     course={selected}
                     saving={saving}
-                    onChange={(published) => void saveCourse({ ...selected, published })}
+                    onChange={async (published) => { if (await saveCourse({ ...selected, published })) setEditorEpoch((epoch) => epoch + 1); }}
                   />
                 )}
                 {!aiDraft && (
@@ -505,7 +520,7 @@ export default function TutorPage() {
                   />
                 )}
                 <CourseEditor
-                  key={`${selected.slug}-${aiDraft ? `ai-${aiDraftVersion}` : `saved-${selected.revision ?? 0}`}`}
+                  key={`${selected.slug}-${aiDraft ? `ai-${aiDraftVersion}` : `saved-${editorEpoch}`}`}
                   course={selected}
                   saving={saving}
                   onCancel={() => { setSelected(null); setAiDraft(false); }}
@@ -763,7 +778,7 @@ function RatingsPanel({ items }: { items: TutorCourse[] }) {
   );
 }
 
-function CourseForm({ saving, onCancel, onSave }: { saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<void> }) {
+function CourseForm({ saving, onCancel, onSave }: { saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<unknown> }) {
   const { state } = useStore();
   const [title, setTitle] = useState("");
   const [tagline, setTagline] = useState("");
@@ -959,7 +974,7 @@ function TutorSubmissionsPanel({ lesson, onClose }: { lesson: Lesson; onClose: (
 
 const DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60];
 
-function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, allowUploads = true }: { course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<void>; onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<void>; allowUploads?: boolean }) {
+function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, allowUploads = true }: { course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<unknown>; onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<unknown>; allowUploads?: boolean }) {
   const { state } = useStore();
   const [title, setTitle] = useState(course?.title ?? ""); const [tagline, setTagline] = useState(course?.tagline ?? ""); const [category, setCategory] = useState(course?.category ?? DEFAULT_COURSE_ICON); const [level, setLevel] = useState<Course["level"]>(course?.level ?? "Beginner"); const [tags, setTags] = useState(course?.tags.join(", ") ?? ""); const [assessment, setAssessment] = useState(course?.baseAssessment ?? "");
   const submit = (event: FormEvent) => { event.preventDefault(); const cleanCategory = category.trim(); if (!title.trim() || !cleanCategory) return; void onSave(course ? { ...course, title: title.trim(), tagline: tagline.trim(), category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), baseAssessment: assessment.trim() || undefined, cover: getCategoryCover(cleanCategory) } : { slug: title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`, title: title.trim(), tagline: tagline.trim() || "New learning path.", category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), cover: getCategoryCover(cleanCategory), addedAt: new Date().toISOString().slice(0, 10), lessons: [], baseAssessment: assessment.trim() || undefined, published: false }); };
@@ -969,7 +984,7 @@ function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteL
 }
 
 /* ---------------- Lessons list + create/edit flow ---------------- */
-function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeCourse, allowUploads }: { course: Course; saving: boolean; onAddLesson: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onChangeCourse?: (course: Course) => Promise<void>; allowUploads: boolean }) {
+function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeCourse, allowUploads }: { course: Course; saving: boolean; onAddLesson: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onChangeCourse?: (course: Course) => Promise<unknown>; allowUploads: boolean }) {
   const [editing, setEditing] = useState<Lesson | null>(null);
   const [adding, setAdding] = useState(false);
   // Modules (Coursera-style): a title and description each; lessons are put in one from the list or the lesson form.
@@ -1020,6 +1035,8 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
   }
   const [lessonFormVersion, setLessonFormVersion] = useState(0);
   const [createdLesson, setCreatedLesson] = useState<{ id: string; title: string } | null>(null);
+  // The lesson the open form has saved, so deleting it closes the form, as the editor's remount used to.
+  const [formLessonId, setFormLessonId] = useState<string | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
   const formOpen = adding || editing !== null;
   const totalMinutes = course.lessons.reduce((sum, l) => sum + (l.durationMin || 0), 0);
@@ -1027,9 +1044,16 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
   const codeCount = course.lessons.filter((l) => l.format === "code-tutorial").length;
   const readingCount = course.lessons.length - videoCount - codeCount;
 
-  function openNew(moduleTitle: string | null = null) { setNewModuleFor(moduleTitle); setCreatedLesson(null); setEditing(null); setAdding(true); queueMicrotask(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })); }
-  function openEdit(lesson: Lesson) { setCreatedLesson(null); setAdding(false); setEditing(lesson); setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 120); }
-  function closeForm() { setAdding(false); setEditing(null); }
+  function openNew(moduleTitle: string | null = null) { setNewModuleFor(moduleTitle); setCreatedLesson(null); setFormLessonId(null); setEditing(null); setAdding(true); queueMicrotask(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })); }
+  function openEdit(lesson: Lesson) { setCreatedLesson(null); setFormLessonId(null); setAdding(false); setEditing(lesson); setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 120); }
+  function closeForm() { setAdding(false); setEditing(null); setFormLessonId(null); }
+  // Once the delete went through, the form closes on its own lesson: left open on a lesson that no longer
+  // exists, its next save would add the lesson back. Deleting another lesson leaves the form open.
+  async function removeLesson(lesson: Lesson) {
+    if (!(await onDeleteLesson?.(lesson))) return;
+    if (lesson.id === editing?.id || lesson.id === formLessonId) closeForm();
+    if (lesson.id === createdLesson?.id) setCreatedLesson(null);
+  }
   // The lesson form: shown directly under the lesson being edited, or after the last lesson when adding a new one.
   const lessonForm = formOpen ? (
     <LessonWizard
@@ -1048,6 +1072,12 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
         setCreatedLesson(null);
         const saved = await onAddLesson(lesson);
         if (!saved) return;
+        // Before afterSave, so a lesson whose quiz or rubric save then fails still counts as saved.
+        setFormLessonId(lesson.id);
+        // An edit's form holds what was saved, set before afterSave's first wait so it lands with the
+        // reload: its title, status and buttons follow the save, and a form whose lesson moved to another
+        // module mounts again from the saved lesson. A form closed meanwhile, or a new lesson's, is left.
+        setEditing((current) => (current?.id === lesson.id ? { ...current, ...lesson } : current));
         if (afterSave && !(await afterSave())) return;
         if (isNew) {
           setCreatedLesson({ id: lesson.id, title: lesson.title });
@@ -1207,7 +1237,7 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
                             )}
                             {lesson.requiresSubmission && <TutorSubmissionsButton lesson={lesson} />}
                             <Button size="sm" variant="ghost" disabled={saving} onClick={() => openEdit(lesson)} aria-label={`Edit ${lesson.title}`}><Pencil className="h-4 w-4" /></Button>
-                            <Button size="sm" variant="ghost" disabled={saving} onClick={() => void onDeleteLesson?.(lesson)} aria-label={`Delete ${lesson.title}`}><Trash2 className="h-4 w-4 text-red-600" /></Button>
+                            <Button size="sm" variant="ghost" disabled={saving} onClick={() => void removeLesson(lesson)} aria-label={`Delete ${lesson.title}`}><Trash2 className="h-4 w-4 text-red-600" /></Button>
                           </span>
                         </motion.li>
                       );
@@ -1455,6 +1485,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const [section, setSection] = useState(lesson?.section ?? defaultModule ?? "");
   // Typing a new module's name instead of picking one.
   const [newModule, setNewModule] = useState(false);
+  // Made once when the wizard opens: the automatic save and every later save use it (plan 3.2).
+  const [wizardLessonId] = useState(() => lesson?.id ?? newLessonId(courseSlug, Date.now()));
   // Step 2 — video, reading or code-tutorial content
   // Step 2 decides the lesson format: a YouTube video (pasted, or made by
   // recorded in the Record tab), a text lesson, or a live Python "Try it
@@ -1654,10 +1686,10 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       publishAt = when.toISOString();
     }
     return {
-      id: lesson?.id ?? `${courseSlug}-${Date.now()}`,
+      id: wizardLessonId,
       title: title.trim(), description: description.trim(), format,
       youtubeId: format === "reading" || format === "code-tutorial" ? "" : detectedVideoId ?? PLACEHOLDER_VIDEO,
-      durationMin: Math.min(1440, Math.max(1, Math.round(Number(duration) || 20))),
+      durationMin: lessonMinutes(duration),
       section: section.trim() || undefined, assignment: assignment.trim() || undefined, requiresSubmission,
       assignmentMarks: !requiresSubmission ? undefined : gradeWith === "rubric" ? rubricTotal : assignmentMarks ? Number(assignmentMarks) : undefined,
       assignmentDueDate: requiresSubmission && assignmentDueDate ? assignmentDueDate : undefined,

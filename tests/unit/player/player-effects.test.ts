@@ -400,7 +400,7 @@ describe("watchVisibility", () => {
 
   it("its cleanup removes exactly its own listener, from the document", () => {
     const page = fakeDocument();
-    // The store listens for the same event (store.tsx:312), and must go on hearing it.
+    // The store listens for the same event (store.tsx:313), and must go on hearing it.
     const storeListener = jest.fn();
     page.doc.addEventListener("visibilitychange", storeListener);
     const dispatch = dispatcher();

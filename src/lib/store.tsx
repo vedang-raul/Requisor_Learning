@@ -1,5 +1,6 @@
 "use client";
 import { isLessonLive } from "@/lib/utils";
+import { CourseSaveError } from "@/lib/courses/course-save";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useSession, signOut } from "next-auth/react";
@@ -480,7 +481,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const courseRequest = useCallback(async (url: string, init: RequestInit): Promise<Course> => {
     const response = await fetch(url, init);
     const data = await response.json().catch(() => ({})) as { course?: Course; error?: string };
-    if (!response.ok || !data.course) throw new Error(data.error ?? "Couldn't save the course. Please try again.");
+    // The status goes with the message, so a lesson save can tell a stale course (409) from other failures.
+    if (!response.ok || !data.course) throw new CourseSaveError(data.error ?? "Couldn't save the course. Please try again.", response.status);
     return data.course;
   }, []);
 

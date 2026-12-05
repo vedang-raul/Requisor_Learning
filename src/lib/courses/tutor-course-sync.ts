@@ -32,3 +32,11 @@ export function mergeSavedTutorCourse(
   }
   return courses.map((item) => item.course.slug === saved.slug ? { ...item, course: saved } : item);
 }
+
+// Whether a reload, or a course card, brings back the open course at another revision: a change made
+// outside the editor, such as by the assistant, so the editor starts again from the newer course
+// (plan task 3.2b1). Another course never counts, and neither does the revision this tab's own save
+// just loaded. A course with no revision yet counts as revision 0, as the editor's old key read it.
+export function openCourseChanged(open: Pick<Course, "slug" | "revision"> | null, reloaded: Course | null): boolean {
+  return open !== null && reloaded !== null && open.slug === reloaded.slug && (open.revision ?? 0) !== (reloaded.revision ?? 0);
+}

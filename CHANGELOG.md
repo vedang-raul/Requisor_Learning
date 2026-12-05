@@ -88,6 +88,10 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Course editor after a lesson save** (tutors): saving a lesson no longer reloads the whole
+  course editor. The "added to the course" note now shows, a failed quiz or rubric save keeps the
+  lesson form open with its message (unless that save moved the lesson to another module), and
+  course details you were typing are kept. No database change.
 - **The assistant and draft lessons**: asked to find or explain a lesson, the assistant gave any
   tutor, on the published courses they can see, and a university admin, on the platform's
   courses, other tutors' draft and scheduled lessons, with their text, video transcript and

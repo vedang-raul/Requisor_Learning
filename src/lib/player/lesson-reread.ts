@@ -6,13 +6,13 @@
 // sends them.
 
 /**
- * The store's CATALOG_CHANGED_EVENT (src/lib/store.tsx:12), copied rather than imported: store.tsx
+ * The store's CATALOG_CHANGED_EVENT (src/lib/store.tsx:13), copied rather than imported: store.tsx
  * doesn't export it, and importing it would pull the store into a pure helper (D12).
  * lesson-reread.test.ts checks the copy against store.tsx's text.
  */
 export const LESSON_DATA_CHANGED = "requisor:data-changed";
 
-// The store's own spacing for the reloads it starts when the tab comes back (store.tsx:310).
+// The store's own spacing for the reloads it starts when the tab comes back (store.tsx:311).
 const SPACING_MS = 30_000;
 
 /**
