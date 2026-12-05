@@ -41,7 +41,15 @@ import { getCategoryCover, getCategoryMeta, DEFAULT_COURSE_ICON } from "@/compon
 import { CourseIconPicker } from "@/components/course/course-icon-picker";
 import { MAX_RESOURCE_FILE_BYTES, RESOURCE_FILE_ACCEPT } from "@/lib/courses/resource-files";
 import { mergeSavedTutorCourse, openCourseChanged, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
-import { lessonMinutes, newLessonId } from "@/lib/courses/lesson-draft";
+import { draftLesson, lessonMinutes, newLessonId } from "@/lib/courses/lesson-draft";
+import { failedSaveOutcome, type LessonSaveOutcome } from "@/lib/courses/course-save";
+import { useUploads } from "@/components/layout/uploads-provider";
+import { useLectureVideo } from "@/components/tutor/lecture-video-context";
+import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
+import { chooseVideo, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
+import { cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, uploadTabFrame, uploadsOf, videoTabFor, type UploadCard } from "@/lib/uploads/upload-tab-frame";
+import { CHOOSE_FRAME, REPLACE_QUESTION } from "@/lib/uploads/upload-words";
+import { readVideoSeconds } from "@/lib/uploads/video-file";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
 import { askConfirm } from "@/components/ui/confirm-dialog";
@@ -49,6 +57,8 @@ import { AssignmentBrandEditor, brandProblem, cleanBrand } from "@/components/tu
 import type { AssignmentBrand } from "@/lib/courses/assignment-brand";
 
 type TabKey = "analytics" | "courses" | "learners" | "ratings";
+/** The lesson wizard's step-2 tabs; "upload" is a video lesson too (plan task 3.2b2). */
+type VideoMode = "youtube" | "upload" | "edit" | "ai" | "text" | "code";
 type TutorCourse = TutorCourseSummary;
 const AI_COURSE_DRAFT_KEY = "requisor-ai-course-draft";
 const AI_COURSE_DRAFT_EVENT = "requisor:open-ai-course-draft";
@@ -373,6 +383,30 @@ export default function TutorPage() {
     }
     finally { setSaving(false); }
   };
+  // The wizard's automatic save of a new lesson's draft (plan task 3.2b2). Its failure is told by the
+  // Upload video tab's own card (U6 j), so it sets no page error, and it says whether the course changed
+  // in another tab. The editor's key stays, so the wizard stays open on the lesson it saved.
+  const saveDraftLesson = async (lesson: Lesson): Promise<LessonSaveOutcome> => {
+    if (!selected) return "failed";
+    setSaving(true);
+    try {
+      const savedCourse = await upsertLesson(selected.slug, lesson, selected);
+      if (!(await load(savedCourse.slug))) {
+        setItems((current) => mergeSavedTutorCourse(current, savedCourse));
+        setSelected(savedCourse);
+      }
+      return "saved";
+    } catch (cause) {
+      return failedSaveOutcome(cause);
+    } finally {
+      setSaving(false);
+    }
+  };
+  // U6 j's variant: Reload course loads the course again and remounts the editor on it, once the load went through.
+  const reloadCourse = async (): Promise<void> => {
+    if (!selected) return;
+    if (await load(selected.slug)) setEditorEpoch((epoch) => epoch + 1);
+  };
 
   const analyticsCourse = items.find((i) => i.course.slug === analyticsSlug)?.course ?? null;
 
@@ -530,6 +564,9 @@ export default function TutorPage() {
                   onDeleteLesson={aiDraft ? async (lesson) => { setSelected((current) => current ? { ...current, lessons: current.lessons.filter((item) => item.id !== lesson.id) } : current); return true; } : (lesson) => updateLessons(lesson, true)}
                   // Module changes save the course straight away; an unsaved AI draft just updates on screen.
                   onChangeCourse={aiDraft ? async (next) => { setSelected(next); } : saveCourse}
+                  // An unsaved AI draft has no saved course for a draft lesson or a reload.
+                  onSaveDraft={aiDraft ? undefined : saveDraftLesson}
+                  onReloadCourse={aiDraft ? undefined : reloadCourse}
                   onDeleteCourse={aiDraft ? undefined : async () => { if (!(await askConfirm(`Delete "${selected.title}"? Its lessons, quizzes and learners' progress go with it. This can't be undone.`, { title: "Delete this course?", confirmLabel: "Delete course", danger: true }))) return; setSaving(true); try { await deleteCourse(selected.slug); setSelected(null); await load(); } catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn't delete the course."); } finally { setSaving(false); } }}
                 />
               </div>}
@@ -974,17 +1011,17 @@ function TutorSubmissionsPanel({ lesson, onClose }: { lesson: Lesson; onClose: (
 
 const DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60];
 
-function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, allowUploads = true }: { course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<unknown>; onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<unknown>; allowUploads?: boolean }) {
+function CourseEditor({ course, saving, onCancel, onSave, onAddLesson, onDeleteLesson, onDeleteCourse, onChangeCourse, onSaveDraft, onReloadCourse, allowUploads = true }: { course?: Course | null; saving: boolean; onCancel: () => void; onSave: (course: Course) => Promise<unknown>; onAddLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onDeleteCourse?: () => Promise<void>; onChangeCourse?: (course: Course) => Promise<unknown>; onSaveDraft?: (lesson: Lesson) => Promise<LessonSaveOutcome>; onReloadCourse?: () => Promise<void>; allowUploads?: boolean }) {
   const { state } = useStore();
   const [title, setTitle] = useState(course?.title ?? ""); const [tagline, setTagline] = useState(course?.tagline ?? ""); const [category, setCategory] = useState(course?.category ?? DEFAULT_COURSE_ICON); const [level, setLevel] = useState<Course["level"]>(course?.level ?? "Beginner"); const [tags, setTags] = useState(course?.tags.join(", ") ?? ""); const [assessment, setAssessment] = useState(course?.baseAssessment ?? "");
   const submit = (event: FormEvent) => { event.preventDefault(); const cleanCategory = category.trim(); if (!title.trim() || !cleanCategory) return; void onSave(course ? { ...course, title: title.trim(), tagline: tagline.trim(), category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), baseAssessment: assessment.trim() || undefined, cover: getCategoryCover(cleanCategory) } : { slug: title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`, title: title.trim(), tagline: tagline.trim() || "New learning path.", category: cleanCategory, level, tags: tags.split(",").map((tag) => tag.trim()).filter(Boolean), cover: getCategoryCover(cleanCategory), addedAt: new Date().toISOString().slice(0, 10), lessons: [], baseAssessment: assessment.trim() || undefined, published: false }); };
     return <Card className="space-y-4"><div className="flex items-center justify-between"><CardTitle>{course ? `Edit ${course.title}` : "New course"}</CardTitle><div className="flex gap-1">{course && <ShareCourseButton course={course} className="focus-ring inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-white px-3 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50" />}{course && <Button type="button" size="sm" variant="outline" onClick={() => window.open(`/api/courses/export?slug=${encodeURIComponent(course.slug)}`, "_blank")}><Download className="h-3.5 w-3.5" />Export ZIP</Button>}<Button size="sm" variant="ghost" onClick={onCancel}>Close</Button></div></div><form onSubmit={submit} className="grid gap-3 sm:grid-cols-2"><Field label="Course title"><Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={160} /></Field><Field label="Tagline"><Input value={tagline} onChange={(e) => setTagline(e.target.value)} required maxLength={400} /></Field><div className="sm:col-span-2"><p className="mb-1.5 text-sm font-medium text-zinc-800">Course icon</p><CourseIconPicker value={category} onChange={setCategory} /></div><Field label="Level"><Select value={level} onChange={(e) => setLevel(e.target.value as Course["level"])}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></Select></Field><Field label="Tags (comma separated)"><Input value={tags} onChange={(e) => setTags(e.target.value)} /></Field><Field label="Base assessment"><Textarea value={assessment} onChange={(e) => setAssessment(e.target.value)} maxLength={5000} /></Field><div className="flex items-end gap-2"><Button type="submit" disabled={saving} className="min-h-11">{saving && <Loader2 className="h-4 w-4 animate-spin" />}Save course</Button>{course && onDeleteCourse && <Button type="button" variant="danger" disabled={saving} onClick={() => void onDeleteCourse()} aria-label={`Delete ${course.title}`}><Trash2 className="h-4 w-4" /></Button>}</div></form>
-    {course && onAddLesson && <LessonsSection course={course} saving={saving} onAddLesson={onAddLesson} onDeleteLesson={onDeleteLesson} onChangeCourse={onChangeCourse} allowUploads={allowUploads} />}
+    {course && onAddLesson && <LessonsSection course={course} saving={saving} onAddLesson={onAddLesson} onDeleteLesson={onDeleteLesson} onChangeCourse={onChangeCourse} onSaveDraft={onSaveDraft} onReloadCourse={onReloadCourse} allowUploads={allowUploads} />}
   </Card>;
 }
 
 /* ---------------- Lessons list + create/edit flow ---------------- */
-function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeCourse, allowUploads }: { course: Course; saving: boolean; onAddLesson: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onChangeCourse?: (course: Course) => Promise<unknown>; allowUploads: boolean }) {
+function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeCourse, onSaveDraft, onReloadCourse, allowUploads }: { course: Course; saving: boolean; onAddLesson: (lesson: Lesson) => Promise<boolean>; onDeleteLesson?: (lesson: Lesson) => Promise<boolean>; onChangeCourse?: (course: Course) => Promise<unknown>; onSaveDraft?: (lesson: Lesson) => Promise<LessonSaveOutcome>; onReloadCourse?: () => Promise<void>; allowUploads: boolean }) {
   const [editing, setEditing] = useState<Lesson | null>(null);
   const [adding, setAdding] = useState(false);
   // Modules (Coursera-style): a title and description each; lessons are put in one from the list or the lesson form.
@@ -1054,6 +1091,14 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
     if (lesson.id === editing?.id || lesson.id === formLessonId) closeForm();
     if (lesson.id === createdLesson?.id) setCreatedLesson(null);
   }
+  // The wizard's automatic save. Once it went through, its lesson is the form's own, so deleting that
+  // draft closes the wizard; the wizard itself stays open, so the upload can start.
+  const saveWizardDraft = async (lesson: Lesson): Promise<LessonSaveOutcome> => {
+    if (!onSaveDraft) return "failed";
+    const outcome = await onSaveDraft(lesson);
+    if (outcome === "saved") setFormLessonId(lesson.id);
+    return outcome;
+  };
   // The lesson form: shown directly under the lesson being edited, or after the last lesson when adding a new one.
   const lessonForm = formOpen ? (
     <LessonWizard
@@ -1066,6 +1111,8 @@ function LessonsSection({ course, saving, onAddLesson, onDeleteLesson, onChangeC
       defaultModule={editing ? undefined : newModuleFor ?? undefined}
       saving={saving}
       allowUploads={allowUploads}
+      onSaveDraft={onSaveDraft ? saveWizardDraft : undefined}
+      onReloadCourse={onReloadCourse}
       onCancel={closeForm}
       onSave={async (lesson, afterSave) => {
         const isNew = editing === null;
@@ -1463,7 +1510,7 @@ function WizardTracker({ current, completed, onJump }: { current: number; comple
   );
 }
 
-function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, modules = [], defaultModule, saving, onCancel, onSave, allowUploads }: {
+function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, modules = [], defaultModule, saving, onCancel, onSave, onSaveDraft, onReloadCourse, allowUploads }: {
   courseSlug: string; courseTitle: string; coursePublished: boolean; lesson: Lesson | null;
   /** The course's module names, to pick this lesson's from. */
   modules?: string[];
@@ -1473,6 +1520,10 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   onCancel: () => void;
   /** afterSave runs once the lesson exists (transcript, rubric); false keeps the form open to show what failed. */
   onSave: (lesson: Lesson, afterSave?: () => Promise<boolean>) => Promise<void>;
+  /** The automatic save of a new lesson's draft when a video is chosen (plan task 3.2b2); it closes nothing. */
+  onSaveDraft?: (lesson: Lesson) => Promise<LessonSaveOutcome>;
+  /** U6 j's variant: loads the course again after it changed in another tab. */
+  onReloadCourse?: () => Promise<void>;
   allowUploads: boolean;
 }) {
   const [stepIndex, setStepIndex] = useState(0);
@@ -1487,13 +1538,46 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const [newModule, setNewModule] = useState(false);
   // Made once when the wizard opens: the automatic save and every later save use it (plan 3.2).
   const [wizardLessonId] = useState(() => lesson?.id ?? newLessonId(courseSlug, Date.now()));
+  // The Upload video tab (plan task 3.2b2): on only when the server allows lecture video and the uploads
+  // provider is ready. Both hooks run on every render, so the hooks' order never changes.
+  const lectureVideo = useLectureVideo();
+  const uploads = useUploads();
+  const uploadOn = lectureVideo !== null && uploads !== null;
+  const watchLesson = uploads?.watchLesson ?? null;
+  // The lesson as saved: the one the wizard opened on, or the one it saved itself (the automatic save, or
+  // a full save whose quiz or rubric save then failed), so a second pick makes no second draft.
+  const [savedHere, setSavedHere] = useState<Lesson | null>(null);
+  const [draftMade, setDraftMade] = useState(false);
+  const savedLesson = lesson ?? savedHere;
+  const needsDraft = savedLesson === null;
+  // From a pick until its start answers; the save buttons wait meanwhile.
+  const [preparing, setPreparing] = useState(false);
+  const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
+  // The file and length a failed draft save left, for Try again.
+  const [held, setHeld] = useState<ChosenVideo | null>(null);
+  const [chosenSeconds, setChosenSeconds] = useState<number | null>(null);
+  // Set once the tutor types a duration, so the video's length no longer fills it.
+  const [durationTouched, setDurationTouched] = useState(false);
+  // Set once the tab has followed the lesson's video, or the tutor picked a tab.
+  const followedRef = useRef(false);
+  // Set on every mount, as Strict Mode mounts twice in development; a pick that answers after the wizard closed changes nothing.
+  const openRef = useRef(false);
+  useEffect(() => {
+    openRef.current = true;
+    return () => { openRef.current = false; };
+  }, []);
+  // The latest save, as the course's revision moves on with each save while a pick waits.
+  const saveDraftRef = useRef(onSaveDraft);
+  useEffect(() => { saveDraftRef.current = onSaveDraft; });
+  const lessonEntry = uploads === null ? null : lessonEntryOf(uploads.state, wizardLessonId);
+  const entries = uploads === null ? [] : uploadsOf(uploads.state, wizardLessonId);
   // Step 2 — video, reading or code-tutorial content
   // Step 2 decides the lesson format: a YouTube video (pasted, or made by
   // recorded in the Record tab), a text lesson, or a live Python "Try it
   // Yourself" tutorial. Neither is mandatory until publishing.
   // AI video (HeyGen, charged per render) is for super admins for now; tutors see it as coming soon.
   const aiVideoAllowed = useSession().data?.user?.superAdmin === true;
-  const [videoMode, setVideoMode] = useState<"youtube" | "edit" | "ai" | "text" | "code">(
+  const [videoMode, setVideoMode] = useState<VideoMode>(
     lesson?.format === "reading" ? "text" : lesson?.format === "code-tutorial" ? "code" : "youtube"
   );
   const [editJobId, setEditJobId] = useState<number | null>(null);
@@ -1627,7 +1711,23 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
 
   const step: WizardStep = WIZARD_STEPS[stepIndex].key;
   const detectedVideoId = format === "video" && youtubeId.trim() ? extractYouTubeId(youtubeId) : null;
-  const wasPublished = lesson !== null && lesson.published !== false;
+  const wasPublished = savedLesson !== null && savedLesson.published !== false;
+  // Step 2 reads the lesson's status while it shows; a new lesson's reads answer 404 until its draft is saved.
+  useEffect(() => {
+    if (!watchLesson || !uploadOn || !allowUploads || step !== "video") return undefined;
+    return watchLesson(wizardLessonId);
+  }, [watchLesson, uploadOn, allowUploads, step, wizardLessonId]);
+  // Once the first read answers, a reopened lesson shows the tab its video came from, unless the tutor picked one.
+  useEffect(() => {
+    if (followedRef.current || !uploadOn || lessonEntry === null || lessonEntry.sentAt === null) return;
+    followedRef.current = true;
+    const tab = videoTabFor(newestUpload(entries), lessonEntry.status, savedLesson?.format);
+    if (tab !== null) setVideoMode(tab);
+  });
+  function pickTab(mode: VideoMode) {
+    followedRef.current = true;
+    setVideoMode(mode);
+  }
   // Step 5 — go live now, or at a chosen time (kept in the tutor's local time).
   const [scheduleOn, setScheduleOn] = useState(() => lesson !== null && isLessonScheduled(lesson));
   const [scheduleAt, setScheduleAt] = useState(() => (lesson && isLessonScheduled(lesson) ? toLocalInput(new Date(lesson.publishAt!)) : ""));
@@ -1851,6 +1951,48 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const aiStepFields = AI_STEP_FIELDS[step];
   const aiStepEmpty = aiEmpty(aiStepFields);
 
+  // The automatic save (plan task 3.2b2): step 1 as a draft, so the video belongs to a lesson from its
+  // first byte. One function, so the recorder's trigger (3.3) can use it too.
+  async function saveDraft(seconds: number | null): Promise<LessonSaveOutcome> {
+    const saveLesson = saveDraftRef.current;
+    if (!saveLesson) return "failed";
+    const draft = draftLesson({ id: wizardLessonId, title, description, durationText: filledDuration(duration, durationTouched, seconds), section });
+    const outcome = await saveLesson(draft);
+    if (outcome === "saved" && openRef.current) {
+      setSavedHere(draft);
+      setDraftMade(true);
+    }
+    return outcome;
+  }
+  // A pick, or Try again: one at a time and never while the page saves, so no draft goes beside another
+  // save from this tab, clearing the last card and red line first. A refused start with no card of its
+  // own goes to the wizard's red line.
+  async function prepareUpload(file: File, run: (deps: ChooseDeps) => Promise<ChooseOutcome>) {
+    if (preparing || saving || uploads === null || lectureVideo === null) return;
+    setUploadCard(null);
+    setFormError(null);
+    setPreparing(true);
+    const outcome = await run({
+      limits: lectureVideo,
+      lessonId: wizardLessonId,
+      readSeconds: readVideoSeconds,
+      onLength: (seconds) => { setChosenSeconds(seconds); setDuration((current) => filledDuration(current, durationTouched, seconds)); },
+      isOpen: () => openRef.current,
+      askReplace: lessonHasVideo(savedLesson, lessonEntry?.status ?? null)
+        ? () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel })
+        : null,
+      saveDraft: needsDraft ? saveDraft : null,
+      start: uploads.start,
+    });
+    if (!openRef.current) return;
+    setPreparing(false);
+    setUploadCard(cardOf(outcome));
+    if (outcome.kind === "draft_failed") setHeld({ file, seconds: outcome.seconds });
+    if (outcome.kind === "start_failed") setFormError(outcome.message);
+  }
+  const chooseFile = (file: File) => void prepareUpload(file, (deps) => chooseVideo(file, deps));
+  const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps)); };
+
   function save(published: boolean) {
     try {
       if (quizOn && !allowUploads) throw new Error("Save the course first, then add the quiz.");
@@ -1867,6 +2009,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       const wantCriteria = requiresSubmission && gradeWith === "rubric" ? criteria : [];
       const rubricChanged = allowUploads && rubricState === "ready" && requiresSubmission && criteriaSignature(wantCriteria) !== savedCriteria;
       const afterSave = async (): Promise<boolean> => {
+        // It runs only once the lesson save went through, so the wizard records the lesson first: a new
+        // lesson whose quiz or rubric save then fails makes no second draft, and its header follows the save.
+        setSavedHere(built);
         if (transcriptChanged) {
           await fetch("/api/tutor/lessons/transcript/", {
             method: "PUT", headers: { "Content-Type": "application/json" },
@@ -1912,7 +2057,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     }
   }
 
-  const busy = saving || uploading;
+  const busy = saving || uploading || preparing;
   const checklist: { label: string; ok: boolean; optional?: boolean; step: number }[] = [
     { label: "Title and description", ok: detailsOk, step: 0 },
     { label: contentOk ? (format === "video" ? "YouTube video" : "Text lesson") : "Video or text content", ok: contentOk, step: 1 },
@@ -1927,8 +2072,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     <div className="mt-3 space-y-4 rounded-2xl border border-border bg-zinc-50/70 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-semibold text-zinc-900">
-          {lesson ? `Edit “${lesson.title}”` : "New lesson"}
-          {lesson && <span className={cn("ml-2 rounded-full px-2 py-0.5 text-[11px] font-semibold", wasPublished ? "bg-emerald-50 text-emerald-700" : "bg-amber-100 text-amber-700")}>{wasPublished ? "Published" : "Draft"}</span>}
+          {savedLesson ? `Edit “${savedLesson.title}”` : "New lesson"}
+          {savedLesson && <span className={cn("ml-2 rounded-full px-2 py-0.5 text-[11px] font-semibold", wasPublished ? "bg-emerald-50 text-emerald-700" : "bg-amber-100 text-amber-700")}>{wasPublished ? "Published" : "Draft"}</span>}
         </p>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}><X className="h-4 w-4" />Close</Button>
       </div>
@@ -1994,7 +2139,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2"><Field label="Lesson title" action={aiButton("title", Boolean(title.trim()))}><Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={200} autoFocus /></Field></div>
                 <div className="sm:col-span-2"><Field label="Description" action={aiButton("description", Boolean(description.trim()))}><Textarea value={description} onChange={(e) => setDescription(e.target.value)} required maxLength={2000} placeholder="What will learners get out of this lesson?" /></Field></div>
-                <Field label="Duration (minutes)" action={aiButton("durationMin", Boolean(duration.trim()))}><Input type="number" min="1" max="1440" step="1" value={duration} onChange={(e) => setDuration(e.target.value)} required /></Field>
+                <Field label="Duration (minutes)" action={aiButton("durationMin", Boolean(duration.trim()))}><Input type="number" min="1" max="1440" step="1" value={duration} onChange={(e) => { setDuration(e.target.value); setDurationTouched(true); }} required /></Field>
                 <Field label="Module" action={aiButton("section", Boolean(section.trim()))}>
                   {newModule || (section.trim() && !modules.some((m) => m.toLowerCase() === section.trim().toLowerCase())) ? (
                     <span className="flex gap-2">
@@ -2017,19 +2162,22 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
 
             {step === "video" && (
               <div className="space-y-3">
-                <p className="text-sm text-zinc-600">Paste a YouTube link, record your video here, generate one with AI, write a text lesson, or write a live Python tutorial. You only need one.</p>
+                <p className="text-sm text-zinc-600">{uploadOn ? CHOOSE_FRAME.intro : "Paste a YouTube link, record your video here, generate one with AI, write a text lesson, or write a live Python tutorial. You only need one."}</p>
                 <div className="flex w-fit flex-wrap gap-1 rounded-xl bg-zinc-100 p-1 text-xs font-medium" role="tablist" aria-label="Lesson content type">
-                  <button type="button" role="tab" aria-selected={videoMode === "youtube"} onClick={() => setVideoMode("youtube")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "youtube" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Youtube className="h-3.5 w-3.5" />YouTube link</button>
-                  <button type="button" role="tab" aria-selected={videoMode === "edit"} onClick={() => setVideoMode("edit")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "edit" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Video className="h-3.5 w-3.5" />Record</button>
+                  <button type="button" role="tab" aria-selected={videoMode === "youtube"} onClick={() => pickTab("youtube")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "youtube" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Youtube className="h-3.5 w-3.5" />YouTube link</button>
+                  {uploadOn && (
+                    <button type="button" role="tab" aria-selected={videoMode === "upload"} onClick={() => pickTab("upload")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "upload" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Upload className="h-3.5 w-3.5" />{CHOOSE_FRAME.tab}</button>
+                  )}
+                  <button type="button" role="tab" aria-selected={videoMode === "edit"} onClick={() => pickTab("edit")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "edit" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Video className="h-3.5 w-3.5" />Record</button>
                   {aiVideoAllowed ? (
-                    <button type="button" role="tab" aria-selected={videoMode === "ai"} onClick={() => setVideoMode("ai")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "ai" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Sparkles className="h-3.5 w-3.5" />AI video</button>
+                    <button type="button" role="tab" aria-selected={videoMode === "ai"} onClick={() => pickTab("ai")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "ai" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Sparkles className="h-3.5 w-3.5" />AI video</button>
                   ) : (
                     <button type="button" role="tab" aria-selected={false} aria-disabled="true" disabled title="AI video lessons are coming soon" className="flex cursor-not-allowed items-center gap-1.5 rounded-lg px-3 py-1.5 text-zinc-400">
                       <Sparkles className="h-3.5 w-3.5" />AI video<span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">Coming soon</span>
                     </button>
                   )}
-                  <button type="button" role="tab" aria-selected={videoMode === "text"} onClick={() => setVideoMode("text")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "text" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><BookOpen className="h-3.5 w-3.5" />Text lesson</button>
-                  <button type="button" role="tab" aria-selected={videoMode === "code"} onClick={() => setVideoMode("code")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "code" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Terminal className="h-3.5 w-3.5" />Code tutorial</button>
+                  <button type="button" role="tab" aria-selected={videoMode === "text"} onClick={() => pickTab("text")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "text" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><BookOpen className="h-3.5 w-3.5" />Text lesson</button>
+                  <button type="button" role="tab" aria-selected={videoMode === "code"} onClick={() => pickTab("code")} className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5", videoMode === "code" ? "bg-white text-zinc-900 shadow-sm" : "text-zinc-600")}><Terminal className="h-3.5 w-3.5" />Code tutorial</button>
                 </div>
                 {videoMode === "youtube" && (
                   <Field label="YouTube URL or video ID (optional)">
@@ -2080,6 +2228,19 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onJobChange={setEditJobId}
                     onReadyToLink={() => setVideoMode("youtube")}
                     onVideoPosted={(videoId) => { setYoutubeId(videoId); setVideoMode("youtube"); }}
+                  />
+                )}
+                {videoMode === "upload" && uploadOn && (
+                  <UploadVideoTab
+                    frame={uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry })}
+                    limits={lectureVideo}
+                    now={Date.now()}
+                    draftMade={draftMade}
+                    lessonPublished={wasPublished}
+                    seconds={chosenSeconds}
+                    onFile={chooseFile}
+                    onRetry={retryFile}
+                    onReload={() => void onReloadCourse?.()}
                   />
                 )}
                 {format === "video" && (

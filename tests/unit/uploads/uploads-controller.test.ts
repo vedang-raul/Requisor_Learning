@@ -5,11 +5,12 @@
 // run on Jest's fake timers and count the live ones. fetch is a stand-in that writes down each
 // call and, as fetch does, rejects once its signal aborts. The runner is a stand-in too: the test
 // settles each upload and holds the hooks it was given; run-upload.test.ts covers the real one.
+import { createUpload as realCreateUpload } from "@/lib/uploads/run-upload";
 import type {
   CreateRefusal, CreateResult, Created, FetchFn, LessonStatus, PendingUpload, RunHooks, RunOutcome, RunUpload, StartJob,
-  UploadsDependencies,
+  StartResult, UploadsDependencies,
 } from "@/lib/uploads/types";
-import { createUploadsController, PROGRESS_MS, READ_LIMIT_MS } from "@/lib/uploads/uploads-controller";
+import { CREATE_LIMIT_MS, createUploadsController, PROGRESS_MS, READ_LIMIT_MS } from "@/lib/uploads/uploads-controller";
 import { POLL_MS } from "@/lib/uploads/uploads-store";
 
 const LESSON = "intro-course-lesson-1";
@@ -367,6 +368,47 @@ describe("the uploads controller", () => {
     await jest.advanceTimersByTimeAsync(60_000);
     expect([net.calls.length, jest.getTimerCount()]).toEqual([0, 0]);
     controller.dispose();
+  });
+
+  it("gives up on a create that doesn't answer within 20 seconds", async () => {
+    // The real create call, on a fetch that never answers, so only the time limit can end it.
+    const { controller, createUpload, sendUpload, net } = setUp({ answer: () => null });
+    createUpload.mockImplementationOnce(realCreateUpload);
+    const before = controller.getSnapshot();
+    const results: StartResult[] = [];
+    void controller.start(JOB).then((result) => results.push(result));
+    await settle();
+    expect(net.urls()).toEqual(["/api/media/uploads/"]);
+    const { signal } = createUpload.mock.calls[0][1];
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(19_999);
+    expect([signal.aborted, results]).toEqual([false, []]);
+    await jest.advanceTimersByTimeAsync(1);
+    // The abort ends the fetch, which run-upload answers as no answer: status 0 and its fixed words.
+    expect(signal.aborted).toBe(true);
+    expect(results).toEqual([{
+      ok: false, refusal: { httpStatus: 0, error: "The upload could not be started.", code: null, retryAfterMs: null, extra: {} },
+    }]);
+    expect(controller.getSnapshot()).toBe(before);
+    expect(sendUpload).not.toHaveBeenCalled();
+    expect([jest.getTimerCount(), CREATE_LIMIT_MS]).toEqual([0, 20_000]);
+    controller.dispose();
+
+    // A create that answers in time ends its limit, so the limit never aborts the upload that shares its signal.
+    const prompt = setUp();
+    await prompt.controller.start(JOB);
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(prompt.sends[0].hooks.signal.aborted).toBe(false);
+    prompt.controller.dispose();
+
+    // A create still out when the controller goes takes its limit with it.
+    const held = setUp();
+    held.createUpload.mockImplementationOnce(() => new Promise<CreateResult>(() => undefined));
+    void held.controller.start(JOB);
+    await settle();
+    expect(jest.getTimerCount()).toBe(1);
+    held.controller.dispose();
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it("runs an upload in the background and follows it to go-live", async () => {

@@ -18,6 +18,17 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   "This lesson was updated." above a YouTube video, reading or code lesson. Playback needs the media
   pipeline on (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right
   now. No database change.
+- **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
+  build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
+  Record. Choosing or dropping a video file checks its type, size and length in the browser,
+  saves a new lesson as a draft without closing the wizard, and starts the upload. The tab then
+  shows the upload's progress, its processing and the ready video, and the other steps stay
+  usable while it runs. Choosing a file for a lesson that already has a video first asks "Replace
+  the current video?", and a file or upload that is refused says what happened and what to do
+  next. While a lecture video uploads, closing or reloading the tab, or a link that loads a new
+  page, first brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone and
+  iPad Safari never show it). Logging out from the menu still stops the upload without asking.
+  With lecture video off, step 2's tabs and words are as before. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
@@ -38,44 +49,44 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   server started with `npm run dev:local`. While the pipeline is on, the app's content security
   policy also allows the two media buckets, for uploads and playback; otherwise it is unchanged.
   No database change.
-- **Lecture video uploads, server side** (only while `MEDIA_PIPELINE` is on; no screen uses them
-  yet): a tutor or admin who manages a lesson's course can upload a lecture video for it. The file
-  goes in parts straight to storage through short-lived signed links, each fixed to its part's
-  size, and only the person who started the upload can pick it up again after a dropped
-  connection, finish it or cancel it. Finishing checks every part and that the file is a video
-  container, then starts processing it for streaming. A video longer than 4 hours is refused, and
-  processing never runs past that limit; the files of a refused or cancelled video are deleted
-  from storage. A lesson's status route says whether its video is uploading, processing, ready or
-  failed, checking on a processing job when asked, and a failed video can be processed again.
-  When a replacement goes live, the video it displaces goes into the media audit log as removed.
-  An upload left unfinished for 3 days counts as gone, since storage discards it. The video's
-  file name is shown to the lesson's managers only (learners never see it), and is cleaned before
-  it is stored: any folder path, control characters, zero-width spaces and invisible direction
-  marks are removed, the Arabic letter mark (U+061C) among them, so these can't be used to make a
-  name look like another; tabs, line breaks and runs of spaces become one space; and it is cut to
-  200 characters. The zero-width non-joiner and joiner (U+200C and U+200D) stay, since Persian
-  and Indian-script names and emoji need them. A name left empty, or holding only those joiners
-  and spaces, is stored as no name. Every route checks who is asking before anything else and has
-  its own limit per minute. With the pipeline off they answer 503. In any production build
+- **Lecture video uploads, server side** (only while `MEDIA_PIPELINE` is on): a tutor or admin
+  who manages a lesson's course can upload a lecture video for it. The file goes in parts
+  straight to storage through short-lived signed links, each fixed to its part's size, and only
+  the person who started the upload can pick it up again after a dropped connection, finish it or
+  cancel it. Finishing checks every part and that the file is a video container, then starts
+  processing it for streaming. A video longer than 4 hours is refused, and processing never runs
+  past that limit; the files of a refused or cancelled video are deleted from storage. A lesson's
+  status route says whether its video is uploading, processing, ready or failed, checking on a
+  processing job when asked, and a failed video can be processed again. When a replacement goes
+  live, the video it displaces goes into the media audit log as removed. An upload left
+  unfinished for 3 days counts as gone, since storage discards it. The video's file name is shown
+  to the lesson's managers only (learners never see it), and is cleaned before it is stored: any
+  folder path, control characters, zero-width spaces and invisible direction marks are removed,
+  the Arabic letter mark (U+061C) among them, so these can't be used to make a name look like
+  another; tabs, line breaks and runs of spaces become one space; and it is cut to 200
+  characters. The zero-width non-joiner and joiner (U+200C and U+200D) stay, since Persian and
+  Indian-script names and emoji need them. A name left empty, or holding only those joiners and
+  spaces, is stored as no name. Every route checks who is asking before anything else and has its
+  own limit per minute. With the pipeline off they answer 503. In any production build
   (`NODE_ENV` production), the live site included, they answer 503 even with it on, until
   per-account limits on video processing exist; elsewhere they work only on a server started with
   `npm run dev:local`. No database change beyond the new tables listed below.
-- **Uploaded lecture video in courses** (groundwork: it acts only on lessons with an uploaded
-  video, and none can exist yet): course reads hide the older YouTube link of a lesson whose
-  uploaded video is live, and mark the video ready to play once it is. Course exports (the
-  Canvas package and the course file) leave the old link out too, so a re-import gets the
-  placeholder, and proposal preview links show no video for such a lesson for now. The AI
-  assistant counts a ready uploaded video as the lesson's video when it lists lessons or
-  publishes one, and a YouTube link it proposes, once confirmed, replaces the uploaded video.
-  Saving a course removes the uploaded video, live or still uploading, from lessons it deletes,
-  turns into a reading or code tutorial, or marks for removal. Only that course's lessons are
-  touched, a save that fails removes nothing, each live video removed goes into the media audit
-  log under the person saving, and the video files stay in storage. The course page and the
-  tutor's and the admin's lesson lists show the poster of a lesson's ready uploaded video as its
-  picture, unless the tutor gave the lesson its own; where the poster can't load (for example
-  while `MEDIA_PIPELINE` is off, and in any production build for now) they show the tile they
-  show today. For such a lesson the tutor's and the admin's lists stop saying "No video yet" or
-  "Needs video", and the admin's says "Uploaded video". No database change.
+- **Uploaded lecture video in courses** (only for lessons with an uploaded video, which a tutor
+  can add only while `MEDIA_PIPELINE` is on, and in no production build for now): course reads
+  hide the older YouTube link of a lesson whose uploaded video is live, and mark the video ready
+  to play once it is. Course exports (the Canvas package and the course file) leave the old link
+  out too, so a re-import gets the placeholder, and proposal preview links show no video for such
+  a lesson for now. The AI assistant counts a ready uploaded video as the lesson's video when it
+  lists lessons or publishes one, and a YouTube link it proposes, once confirmed, replaces the
+  uploaded video. Saving a course removes the uploaded video, live or still uploading, from
+  lessons it deletes, turns into a reading or code tutorial, or marks for removal. Only that
+  course's lessons are touched, a save that fails removes nothing, each live video removed goes
+  into the media audit log under the person saving, and the video files stay in storage. The
+  course page and the tutor's and the admin's lesson lists show the poster of a lesson's ready
+  uploaded video as its picture, unless the tutor gave the lesson its own; where the poster can't
+  load (for example while `MEDIA_PIPELINE` is off, and in any production build for now) they show
+  the tile they show today. For such a lesson the tutor's and the admin's lists stop saying "No
+  video yet" or "Needs video", and the admin's says "Uploaded video". No database change.
 
 Database: three new tables, `course_preview_links`, `lesson_quizzes` and
 `quiz_attempts` (additive; the app also creates them on first use). Nothing
@@ -91,7 +102,9 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 - **Course editor after a lesson save** (tutors): saving a lesson no longer reloads the whole
   course editor. The "added to the course" note now shows, a failed quiz or rubric save keeps the
   lesson form open with its message (unless that save moved the lesson to another module), and
-  course details you were typing are kept. No database change.
+  course details you were typing are kept. Once a new lesson's save goes through, its form also
+  shows it as saved: the lesson's title, its Draft or Published label, and for a published lesson
+  the "Move to drafts" and "Save changes" buttons. No database change.
 - **The assistant and draft lessons**: asked to find or explain a lesson, the assistant gave any
   tutor, on the published courses they can see, and a university admin, on the platform's
   courses, other tutors' draft and scheduled lessons, with their text, video transcript and

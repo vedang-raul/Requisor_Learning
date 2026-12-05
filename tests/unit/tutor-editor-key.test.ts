@@ -124,6 +124,8 @@ const bumpsIn = (source: ts.SourceFile): readonly string[] =>
 
 const BUMPS = [
   `reload: if (result && openCourseChanged(open, result.selected)) ${BUMP};`,
+  // U6 j's variant (plan task 3.2b2): the course changed in another tab, so Reload course remounts the editor.
+  `reloadCourse: if (await load(selected.slug)) ${BUMP};`,
   `<ImportCourseButton onImported>: ${BUMP};`,
   `<button onClick>: if (openCourseChanged(selected, item.course)) ${BUMP};`,
   `<CourseVisibilityBanner onChange>: if (await saveCourse({ ...selected, published })) ${BUMP};`,
@@ -189,7 +191,7 @@ const WIZARD_IDS = {
   made: [WIZARD_ID],
   id: ["id: wizardLessonId"],
   durationMin: ["durationMin: lessonMinutes(duration)"],
-  imported: ["lessonMinutes", "newLessonId"],
+  imported: ["draftLesson", "lessonMinutes", "newLessonId"],
 };
 
 const SAVED = "if (!saved) return;";
@@ -246,7 +248,11 @@ const DELETES = {
   state: 1,
   removal: [REMOVAL],
   deleteClicks: ["() => void removeLesson(lesson)"],
-  formIds: ["openNew: setFormLessonId(null)", "openEdit: setFormLessonId(null)", "closeForm: setFormLessonId(null)", "<LessonWizard onSave>: setFormLessonId(lesson.id)"],
+  formIds: [
+    "openNew: setFormLessonId(null)", "openEdit: setFormLessonId(null)", "closeForm: setFormLessonId(null)",
+    // The automatic save's lesson counts as the form's own too (plan task 3.2b2), so deleting it closes the wizard.
+    "saveWizardDraft: setFormLessonId(lesson.id)", "<LessonWizard onSave>: setFormLessonId(lesson.id)",
+  ],
   around: [SAVED, REFRESH],
 };
 
@@ -294,7 +300,7 @@ describe("the course editor through this tab's own saves", () => {
     expect(bumpsIn(mutated(PAGE, [["setItems(reconciled.items);", `setItems(reconciled.items); ${BUMP};`]]))).toEqual([`load: ${BUMP};`, ...BUMPS]);
     // A card, or the assistant's reload, bumps it only for the open course at another revision.
     expect(bumpsIn(mutated(PAGE, [[`if (openCourseChanged(selected, item.course)) ${BUMP};`, `${BUMP};`]])))
-      .toEqual([BUMPS[0], BUMPS[1], `<button onClick>: ${BUMP};`, BUMPS[3]]);
+      .toEqual([...BUMPS.slice(0, 3), `<button onClick>: ${BUMP};`, BUMPS[4]]);
     expect(bumpsIn(mutated(PAGE, [["if (result && openCourseChanged(open, result.selected))", "if (result)"]]))).toEqual([`reload: if (result) ${BUMP};`, ...BUMPS.slice(1)]);
     // After the await, the ref may already hold the reloaded course, which never reads as changed.
     expect(bumpsIn(mutated(PAGE, [["openCourseChanged(open, result.selected)", "openCourseChanged(openCourseRef.current, result.selected)"]])))
@@ -313,7 +319,13 @@ describe("the course editor through this tab's own saves", () => {
       .toEqual([listener, added, "return () => window.removeEventListener(DATA_CHANGED_EVENT, reload);"]);
     // The banner bumps it only once its save went through.
     expect(bumpsIn(mutated(PAGE, [[`if (await saveCourse({ ...selected, published })) ${BUMP};`, `await saveCourse({ ...selected, published }); ${BUMP};`]])))
-      .toEqual([...BUMPS.slice(0, 3), `<CourseVisibilityBanner onChange>: ${BUMP};`]);
+      .toEqual([...BUMPS.slice(0, 4), `<CourseVisibilityBanner onChange>: ${BUMP};`]);
+    // Reload course bumps it only once its load went through: a failed reload leaves the wizard open.
+    expect(bumpsIn(mutated(PAGE, [[`if (await load(selected.slug)) ${BUMP};`, `await load(selected.slug); ${BUMP};`]])))
+      .toEqual([BUMPS[0], `reloadCourse: ${BUMP};`, ...BUMPS.slice(2)]);
+    // The automatic save is one of this tab's own saves, so it never bumps it either.
+    expect(bumpsIn(mutated(PAGE, [["return \"saved\";", `${BUMP}; return "saved";`]])))
+      .toEqual([BUMPS[0], `saveDraftLesson: ${BUMP};`, ...BUMPS.slice(1)]);
   });
 
   it("saveCourse says whether the save went through, and load hands back what it loaded", () => {
@@ -327,8 +339,9 @@ describe("the course editor through this tab's own saves", () => {
 
   it("the wizard makes its lesson id once, when it opens", () => {
     expect(wizardIdSummary(parsePage(PAGE))).toEqual(WIZARD_IDS);
-    // Made at save, a retry after a failed quiz save would add a second lesson.
-    expect(wizardIdSummary(mutated(PAGE, [["id: wizardLessonId,", "id: lesson?.id ?? newLessonId(courseSlug, Date.now()),"]])))
+    // Made at save, a retry after a failed quiz save would add a second lesson. (buildLesson's own line:
+    // the automatic save's draft names wizardLessonId too, plan task 3.2b2.)
+    expect(wizardIdSummary(mutated(PAGE, [["return {\n      id: wizardLessonId,", "return {\n      id: lesson?.id ?? newLessonId(courseSlug, Date.now()),"]])))
       .toEqual({ ...WIZARD_IDS, id: ["id: lesson?.id ?? newLessonId(courseSlug, Date.now())"] });
     // Outside useState, it would be made again on every render.
     expect(wizardIdSummary(mutated(PAGE, [[WIZARD_ID, "const wizardLessonId = lesson?.id ?? newLessonId(courseSlug, Date.now());"]])))
@@ -355,7 +368,7 @@ describe("the course editor through this tab's own saves", () => {
     // The saved lesson noted only after afterSave, so a failed quiz save leaves it unnoted, or never noted.
     expect(deleteSummary(mutated(PAGE, [[`        ${NOTED}\n`, ""], [`        ${AFTER_SAVE}\n`, `        ${AFTER_SAVE}\n        ${NOTED}\n`]])))
       .toEqual({ ...DELETES, around: [AFTER_SAVE, expect.stringMatching(/^if \(isNew\) \{/)] });
-    expect(deleteSummary(mutated(PAGE, [[`${NOTED}\n        `, ""]]))).toEqual({ ...DELETES, formIds: DELETES.formIds.slice(0, 3), around: [] });
+    expect(deleteSummary(mutated(PAGE, [[`${NOTED}\n        `, ""]]))).toEqual({ ...DELETES, formIds: DELETES.formIds.slice(0, 4), around: [] });
   });
 
   it("an edit's save hands the open form what was saved, before afterSave", () => {

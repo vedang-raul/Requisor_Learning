@@ -3,11 +3,17 @@
 // Sizes use binary units labelled MB and GB, as the recorder writes them; a refused size rounds up
 // and a cap rounds down, and so do lengths, so a refused file never reads as within the cap. The
 // frames show only plurals; the singular forms ("1 hour", "1 minute", "about 1 minute left") are
-// derived wording, listed in 3.2b2's compositions.
+// derived wording, listed in 3.2b2's compositions. 3.2b2 adds U4's started line, U6 m's question, and
+// the words for a start the server refused with no card of its own, chosen by its status (3.2b2's
+// override 5), which the product owner may veto.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CreateRefusal } from "@/lib/uploads/types";
 import {
-  capLengthText, capSizeText, fileLine, limitsLine, openUploadsLines, progressLine, refusedSizeText, sizeText, tooBigLines,
-  tooLongLines, videoLengthText, CHOOSE_FRAME, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, NOT_VIDEO_CARD, NOT_SAVED_FRAME,
-  OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
+  capLengthText, capSizeText, fileLine, limitsLine, openUploadsLines, progressLine, refusedSizeText, sizeText, startedLine,
+  startRefusalLine, tooBigLines, tooLongLines, uploadedPercent, videoLengthText, CHOOSE_FRAME, COURSE_CHANGED_CARD,
+  DRAFT_FAILED_CARD, NOT_VIDEO_CARD, NOT_SAVED_FRAME, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REPLACE_QUESTION,
+  START_REFUSED, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 
@@ -175,5 +181,83 @@ describe("the Upload video tab's words", () => {
     const frames = [CHOOSE_FRAME, UPLOADING_FRAME, PROCESSING_FRAME, PROCESSING_FRAME.steps, READY_FRAME, NOT_VIDEO_CARD, NOT_SAVED_FRAME, DRAFT_FAILED_CARD, COURSE_CHANGED_CARD];
     expect(frames.every((frame) => Object.isFrozen(frame))).toBe(true);
     expect(CURLY_QUOTES.filter((quote) => JSON.stringify(frames).includes(quote))).toEqual([]);
+  });
+
+  it("writes U2's percent and U4's started line", () => {
+    // The progress bar reads the same floored percent as the progress line.
+    expect(uploadedPercent({ sizeBytes: 100 * MIB, uploadedBytes: 29 * MIB })).toBe(29);
+    expect(uploadedPercent({ sizeBytes: 1400 * MIB, uploadedBytes: 655.2 * MIB })).toBe(46);
+    expect(uploadedPercent({ sizeBytes: 300 * MIB, uploadedBytes: 0 })).toBe(0);
+    expect(uploadedPercent({ sizeBytes: 300 * MIB, uploadedBytes: 300 * MIB })).toBe(100);
+    // Whole minutes since the upload finished, and at least one, as the mock writes them ("Started 3
+    // minutes ago."), past an hour too: an hours form would be new wording the product owner hasn't seen.
+    expect(startedLine(STARTED, STARTED + 3 * 60_000)).toBe("Started 3 minutes ago.");
+    expect(startedLine(STARTED, STARTED + 3 * 60_000 + 59_999)).toBe("Started 3 minutes ago.");
+    expect(startedLine(STARTED, STARTED + 119_999)).toBe("Started 1 minute ago.");
+    expect(startedLine(STARTED, STARTED)).toBe("Started 1 minute ago.");
+    expect(startedLine(STARTED, STARTED - 5000)).toBe("Started 1 minute ago.");
+    expect(startedLine(STARTED, STARTED + 65 * 60_000)).toBe("Started 65 minutes ago.");
+    expect(startedLine(STARTED, STARTED + 120 * 60_000)).toBe("Started 120 minutes ago.");
+  });
+
+  it("asks U6 m's question in the mock's words", () => {
+    expect(REPLACE_QUESTION).toEqual({
+      title: "Replace the current video?",
+      message: "Learners switch to the new one when it's ready, even if you close the lesson without saving.",
+      cancel: "Keep the current video",
+      confirm: "Replace",
+    });
+    expect(Object.isFrozen(REPLACE_QUESTION)).toBe(true);
+  });
+
+  it("words a refused start by its status, never with a code or the bare words requireAccess sends", () => {
+    const refused = (httpStatus: number, error: string, code: string | null = null): CreateRefusal =>
+      ({ httpStatus, error, code, retryAfterMs: null, extra: {} });
+    const fixed = "The upload could not be started.";
+    const unavailable = "Lecture video is not available right now.";
+    const serverWords = ["Lecture video is not available on this server.", "Lecture video is switched off.", unavailable];
+    expect(START_REFUSED).toEqual({
+      signedOut: "You were signed out, so the upload didn't start. Sign in again in a new tab, then choose the file again.",
+      notAllowed: "Your account can't upload videos, so the upload didn't start. Ask your university's admin to check your access.",
+      noAnswer: "The upload couldn't reach the server, so it didn't start. Check your connection, then choose the file again.",
+      tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then choose the file again.",
+      lessonGone: "This lesson couldn't be found, so the upload didn't start. Reload the page, then try again.",
+      inProgress: "This lesson already has an unfinished upload, so this one didn't start. Let that upload finish, then try again.",
+      tooMany: "You already have too many unfinished uploads, so this one didn't start. Let one finish, or cancel or discard one, then try again.",
+      fileRefused: "The server couldn't take this file, so the upload didn't start. Choose another file.",
+      failed: "The upload couldn't start because of a problem on the server. Wait a minute, then choose the file again.",
+    });
+    expect(Object.isFrozen(START_REFUSED)).toBe(true);
+    // The session and role checks' answers (access.ts:36, :42) and the pending gate's 403 (middleware.ts).
+    expect(startRefusalLine(refused(401, "Unauthorized"))).toBe(START_REFUSED.signedOut);
+    expect(startRefusalLine(refused(403, "Forbidden"))).toBe(START_REFUSED.notAllowed);
+    expect(startRefusalLine(refused(403, "Your request to join is waiting for approval.", "pending_approval"))).toBe(START_REFUSED.notAllowed);
+    // No answer: a failed fetch, the create's time limit, a redirect, or no uploader to send it (a null refusal).
+    expect(startRefusalLine(refused(0, fixed))).toBe(START_REFUSED.noAnswer);
+    expect(startRefusalLine(null)).toBe(START_REFUSED.noAnswer);
+    expect(startRefusalLine(refused(429, "Too many requests. Please wait a moment before trying again."))).toBe(START_REFUSED.tooOften);
+    expect(startRefusalLine(refused(404, "No such lesson."))).toBe(START_REFUSED.lessonGone);
+    expect(startRefusalLine(refused(409, "This lesson already has an upload in progress.", "upload_exists"))).toBe(START_REFUSED.inProgress);
+    expect(startRefusalLine(refused(409, "You already have 3 uploads in progress. Finish or cancel one first.", "too_many_uploads"))).toBe(START_REFUSED.tooMany);
+    expect(startRefusalLine(refused(409, "Some other conflict."))).toBe(START_REFUSED.failed);
+    expect(startRefusalLine(refused(400, "The video must be a webm, mp4, mov or mkv file."))).toBe(START_REFUSED.fileRefused);
+    expect(startRefusalLine(refused(413, "The request is too large."))).toBe(START_REFUSED.fileRefused);
+    // The server's own words only where they were written for people: the dev guard's and the settings'
+    // 503s, and the failures' "not available right now" (route-gates.ts:72).
+    for (const status of [500, 502, 503]) {
+      expect(serverWords.map((words) => startRefusalLine(refused(status, words)))).toEqual(serverWords);
+    }
+    // Those words at another status, and any other 5xx, unreadable 200 or unknown answer, get the fixed words.
+    expect(startRefusalLine(refused(404, unavailable))).toBe(START_REFUSED.lessonGone);
+    expect(startRefusalLine(refused(500, fixed))).toBe(START_REFUSED.failed);
+    expect(startRefusalLine(refused(503, "Unauthorized"))).toBe(START_REFUSED.failed);
+    expect(startRefusalLine(refused(200, fixed))).toBe(START_REFUSED.failed);
+    expect(startRefusalLine(refused(405, "Method Not Allowed"))).toBe(START_REFUSED.failed);
+    // No line names a code, a status or the bare words, and the apostrophes are straight.
+    const lines = JSON.stringify(START_REFUSED);
+    expect(["_", "401", "403", "Unauthorized", "Forbidden", ...CURLY_QUOTES].filter((part) => lines.includes(part))).toEqual([]);
+    // The three are still the server's own lines, so a reworded server line can't slip past the allowlist.
+    const gates = readFileSync(join(__dirname, "..", "..", "..", "src", "lib", "server", "media", "route-gates.ts"), "utf8");
+    expect(serverWords.filter((words) => !gates.includes(`"${words}"`))).toEqual([]);
   });
 });

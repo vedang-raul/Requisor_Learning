@@ -2,8 +2,10 @@
 // 3.2b2 draws renders strings that are tested here: U1's limits line, U2's file and progress lines, U6 b's,
 // c's and f's lines, and the frames' fixed lines. Sizes use binary units labelled MB and GB, as the
 // recorder writes them. A refused size or length rounds up and a cap rounds down, so a refused file never
-// reads as within the cap. Apostrophes are straight, as the mock writes them.
+// reads as within the cap. Apostrophes are straight, as the mock writes them. 3.2b2 adds U4's started
+// line, U6 m's question, and the words for a start the server refused with no card of its own.
 import { formatClock } from "@/lib/courses/transcript";
+import type { CreateRefusal } from "@/lib/uploads/types";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 
 const MIB = 1024 ** 2;
@@ -72,19 +74,30 @@ export function fileLine(sizeBytes: number | null, seconds: number | null): stri
 export type UploadProgress = { readonly sizeBytes: number; readonly uploadedBytes: number; readonly startedAt: number };
 
 /**
- * U2: how far the upload has got. The percent is floored, so it reads 100% only when all is sent, and
- * worked out as bytes times 100 over the size, which is exact for whole bytes (the ratio times 100 reads
- * 29 of 100 as 28.999...). The time left comes from the speed so far (U2's note), to the nearest minute
- * and at least one, and shows only after 5 seconds and once bytes have gone up, when that speed means
- * something. Once every byte is sent it shows no time left: the run may still be finishing (the complete call).
+ * How far the upload has got, in whole percent, for the progress line and U2's progress bar. Floored,
+ * so it reads 100 only when all is sent, and worked out as bytes times 100 over the size, which is
+ * exact for whole bytes (the ratio times 100 reads 29 of 100 as 28.999...).
+ */
+export const uploadedPercent = ({ sizeBytes, uploadedBytes }: Pick<UploadProgress, "sizeBytes" | "uploadedBytes">): number =>
+  Math.floor((uploadedBytes * 100) / sizeBytes);
+
+/**
+ * U2: how far the upload has got, with uploadedPercent's percent. The time left comes from the speed so
+ * far (U2's note), to the nearest minute and at least one, and shows only after 5 seconds and once bytes
+ * have gone up, when that speed means something. Once every byte is sent it shows no time left: the run
+ * may still be finishing (the complete call).
  */
 export function progressLine({ sizeBytes, uploadedBytes, startedAt }: UploadProgress, now: number): string {
-  const line = `${Math.floor((uploadedBytes * 100) / sizeBytes)}%${DOT}${sizeText(uploadedBytes)} of ${sizeText(sizeBytes)}`;
+  const line = `${uploadedPercent({ sizeBytes, uploadedBytes })}%${DOT}${sizeText(uploadedBytes)} of ${sizeText(sizeBytes)}`;
   const elapsed = now - startedAt;
   if (elapsed < TIME_LEFT_AFTER_MS || uploadedBytes <= 0 || uploadedBytes >= sizeBytes) return line;
   const minutesLeft = Math.max(1, Math.round(((sizeBytes - uploadedBytes) * elapsed) / uploadedBytes / 60_000));
   return `${line}${DOT}about ${plural(minutesLeft, "minute")} left`;
 }
+
+/** U4: when processing started, from when this tab's upload finished, in whole minutes and at least one, as the mock writes it, past an hour too. */
+export const startedLine = (startedAt: number, now: number): string =>
+  `Started ${plural(Math.max(1, Math.floor((now - startedAt) / 60_000)), "minute")} ago.`;
 
 const hasTitle = (value: unknown): value is { readonly title: string } =>
   typeof value === "object" && value !== null && typeof (value as { readonly title?: unknown }).title === "string";
@@ -153,3 +166,62 @@ export const DRAFT_FAILED_CARD = Object.freeze({
 
 /** U6 j's variant: the draft's save found the course changed in another tab (the course save's 409). */
 export const COURSE_CHANGED_CARD = Object.freeze({ title: "This course was changed in another tab.", body: "Reload it, then choose the file again.", reload: "Reload course" });
+
+/** U6 m: asked before a file replaces a lesson's video, as the app's confirm box, Cancel first. */
+export const REPLACE_QUESTION = Object.freeze({
+  title: "Replace the current video?",
+  message: "Learners switch to the new one when it's ready, even if you close the lesson without saving.",
+  cancel: "Keep the current video",
+  confirm: "Replace",
+});
+
+/**
+ * A start the server refused with no card of its own, in the wizard's red line. Chosen by the answer's
+ * status, so a person never reads requireAccess's bare "Unauthorized" or "Forbidden", or a code. Each
+ * says what happened and what to do next (U6's rule). New words, which the product owner may veto.
+ */
+export const START_REFUSED = Object.freeze({
+  signedOut: "You were signed out, so the upload didn't start. Sign in again in a new tab, then choose the file again.",
+  notAllowed: "Your account can't upload videos, so the upload didn't start. Ask your university's admin to check your access.",
+  noAnswer: "The upload couldn't reach the server, so it didn't start. Check your connection, then choose the file again.",
+  tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then choose the file again.",
+  lessonGone: "This lesson couldn't be found, so the upload didn't start. Reload the page, then try again.",
+  inProgress: "This lesson already has an unfinished upload, so this one didn't start. Let that upload finish, then try again.",
+  tooMany: "You already have too many unfinished uploads, so this one didn't start. Let one finish, or cancel or discard one, then try again.",
+  fileRefused: "The server couldn't take this file, so the upload didn't start. Choose another file.",
+  failed: "The upload couldn't start because of a problem on the server. Wait a minute, then choose the file again.",
+});
+
+/**
+ * The server's own lines written for people, shown as they come: the dev guard's and the settings' 503s
+ * and the failures' "not available right now" (route-gates.ts). Any other text gets START_REFUSED's words.
+ */
+const SERVER_WORDS: ReadonlySet<string> = new Set([
+  "Lecture video is not available on this server.",
+  "Lecture video is switched off.",
+  "Lecture video is not available right now.",
+]);
+
+/** The red line for a refused start. A null refusal is a start the provider couldn't make at all. */
+export function startRefusalLine(refusal: CreateRefusal | null): string {
+  if (refusal === null || refusal.httpStatus === 0) return START_REFUSED.noAnswer;
+  const { httpStatus, error, code } = refusal;
+  if (httpStatus >= 500 && SERVER_WORDS.has(error)) return error;
+  switch (httpStatus) {
+    case 400:
+    case 413:
+      return START_REFUSED.fileRefused;
+    case 401:
+      return START_REFUSED.signedOut;
+    case 403:
+      return START_REFUSED.notAllowed;
+    case 404:
+      return START_REFUSED.lessonGone;
+    case 409:
+      return code === "too_many_uploads" ? START_REFUSED.tooMany : code === "upload_exists" ? START_REFUSED.inProgress : START_REFUSED.failed;
+    case 429:
+      return START_REFUSED.tooOften;
+    default:
+      return START_REFUSED.failed;
+  }
+}

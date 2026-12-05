@@ -1,8 +1,8 @@
 import { requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
 import { applyUploadsEvent, emptyUploads, lessonsToRead, nextReadAt } from "@/lib/uploads/uploads-store";
 import type {
-  Created, LessonRead, RunHooks, RunOutcome, RunUpload, StartJob, StartResult, UploadsController, UploadsDependencies, UploadsEvent,
-  UploadsState,
+  CreateResult, Created, LessonRead, RunHooks, RunOutcome, RunUpload, StartJob, StartResult, UploadsController, UploadsDependencies,
+  UploadsEvent, UploadsState,
 } from "@/lib/uploads/types";
 
 // The uploads provider's controller (plan task 3.2a, decision 9). It reads the lesson status for
@@ -20,6 +20,13 @@ export const READ_LIMIT_MS = 20_000;
  * times a second.
  */
 export const PROGRESS_MS = 250;
+/**
+ * How long the create call may go unanswered before start gives up (plan task 3.2b2, decision 5), so
+ * the Upload tab never waits for good. The limit aborts the start's own controller, which run-upload
+ * answers as no answer: status 0 and its fixed words. It ends when the create settles, so it never
+ * touches the upload that shares the controller.
+ */
+export const CREATE_LIMIT_MS = 20_000;
 
 // Frozen, as they are handed out to every caller.
 const NOT_STARTED: StartResult = Object.freeze({ ok: false, refusal: null });
@@ -66,6 +73,8 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   // Every read gets this signal; each start has its own controller, for its create and its upload.
   const life = new AbortController();
   const jobs = new Set<AbortController>();
+  // Each create's time limit, while its create is out.
+  const createLimits = new Set<ReturnType<typeof setTimeout>>();
   let state: UploadsState = emptyUploads();
   let runner: Promise<RunUpload> | null = null;
   let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -195,7 +204,15 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     if (run === null || disposed) return NOT_STARTED;
     const control = new AbortController();
     jobs.add(control);
-    const result = await run.createUpload(job, { fetch: fetchFn, signal: control.signal });
+    const limit = setTimeout(() => control.abort(), CREATE_LIMIT_MS);
+    createLimits.add(limit);
+    let result: CreateResult;
+    try {
+      result = await run.createUpload(job, { fetch: fetchFn, signal: control.signal });
+    } finally {
+      clearTimeout(limit);
+      createLimits.delete(limit);
+    }
     if (disposed) return NOT_STARTED;
     if (!result.ok) {
       jobs.delete(control);
@@ -220,6 +237,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     disposed = true;
     clearTimeout(scheduleTimer);
     for (const open of windows.values()) clearTimeout(open.timer);
+    for (const limit of createLimits) clearTimeout(limit);
     life.abort();
     for (const control of jobs) control.abort();
   }

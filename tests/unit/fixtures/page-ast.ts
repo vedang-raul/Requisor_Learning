@@ -46,3 +46,80 @@ export function writtenValue(attribute: ts.JsxAttribute, source: ts.SourceFile):
   if (value === undefined) return "";
   return ts.isJsxExpression(value) ? (value.expression === undefined ? "" : written(value.expression, source)) : written(value, source);
 }
+
+// Added for plan task 3.2b2's wiring checks, after tutor-editor-key.test.ts's own helpers of the same
+// names (that file keeps its copies), so the new tests can find a page function and read its lines.
+
+export type FunctionValue = ts.ArrowFunction | ts.FunctionExpression;
+export type FunctionLike = ts.FunctionDeclaration | FunctionValue;
+
+export const isFunctionValue = (node: ts.Node | undefined): node is FunctionValue =>
+  node !== undefined && (ts.isArrowFunction(node) || ts.isFunctionExpression(node));
+
+/** The function a const holds: const name = () => {}, or const name = useCallback(() => {}, deps). */
+export function functionOf(declaration: ts.VariableDeclaration): FunctionValue | undefined {
+  const value = declaration.initializer;
+  if (isFunctionValue(value)) return value;
+  const first = value !== undefined && ts.isCallExpression(value) ? value.arguments[0] : undefined;
+  return isFunctionValue(first) ? first : undefined;
+}
+
+/** The functions under root with this name, declared with function or held by a const. */
+export const functionsNamed = (root: ts.Node, source: ts.SourceFile, name: string): readonly FunctionLike[] => nodesOf(root).flatMap((node): FunctionLike[] => {
+  if (ts.isFunctionDeclaration(node)) return node.name?.text === name ? [node] : [];
+  if (!ts.isVariableDeclaration(node) || node.name.getText(source) !== name) return [];
+  const held = functionOf(node);
+  return held === undefined ? [] : [held];
+});
+
+/** The one function under root with this name; it throws unless there is exactly one. */
+export function functionNamed(root: ts.Node, source: ts.SourceFile, name: string): FunctionLike {
+  const found = functionsNamed(root, source, name);
+  if (found.length !== 1) throw new Error(`${name} is declared ${found.length} times, not once`);
+  return found[0];
+}
+
+/** A function's statements as written, or its one expression for an arrow without braces. */
+export function statementsOf(fn: FunctionLike, source: ts.SourceFile): readonly string[] {
+  if (fn.body === undefined) return [];
+  return ts.isBlock(fn.body) ? fn.body.statements.map((statement) => written(statement, source)) : [written(fn.body, source)];
+}
+
+/** A node's parents, nearest first. */
+export function ancestorsOf(node: ts.Node): readonly ts.Node[] {
+  const found: ts.Node[] = [];
+  for (let parent = node.parent; parent !== undefined; parent = parent.parent) found.push(parent);
+  return found;
+}
+
+/** Whether an identifier is where its binding is made, or a member, attribute or property of the same name. */
+function namesNoUse(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if (ts.isBindingElement(parent)) return parent.name === node || parent.propertyName === node;
+  if ((ts.isVariableDeclaration(parent) || ts.isFunctionDeclaration(parent) || ts.isParameter(parent)) && parent.name === node) return true;
+  return (ts.isJsxAttribute(parent) || ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent))
+    && parent.name === node;
+}
+
+/** Every use of a name under root, in source order. */
+export const usesOf = (root: ts.Node, name: string): readonly ts.Identifier[] =>
+  nodesOf(root).filter((node): node is ts.Identifier => ts.isIdentifier(node) && node.text === name && !namesNoUse(node));
+
+/** Where a node sits: the JSX attribute whose handler holds it, as <Tag attribute>, or the nearest named function. */
+export function ownerOf(node: ts.Node, source: ts.SourceFile): string {
+  for (const parent of ancestorsOf(node)) {
+    if (ts.isJsxAttribute(parent)) return `<${parent.parent.parent.tagName.getText(source)} ${parent.name.getText(source)}>`;
+    if (ts.isFunctionDeclaration(parent) && parent.name !== undefined) return parent.name.text;
+    if (ts.isVariableDeclaration(parent) && functionOf(parent) !== undefined) return parent.name.getText(source);
+  }
+  return "the module";
+}
+
+/** The values a file imports from a module, by name, in the order written. */
+export const importedNames = (source: ts.SourceFile, from: string): readonly string[] => source.statements
+  .filter(ts.isImportDeclaration)
+  .filter(({ moduleSpecifier, importClause }) => ts.isStringLiteral(moduleSpecifier) && moduleSpecifier.text === from && importClause?.isTypeOnly !== true)
+  .flatMap(({ importClause }) => {
+    const names = importClause?.namedBindings;
+    return names !== undefined && ts.isNamedImports(names) ? names.elements.filter((element) => !element.isTypeOnly).map((element) => element.name.text) : [];
+  });
