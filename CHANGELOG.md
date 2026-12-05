@@ -32,10 +32,12 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   playlists or keys; the server signs each quality's playlist once per signed link and reuses it
   until that link expires. Every session goes into the media audit log, and log lines never hold
   a link, a token or a key.
-  With the pipeline off the routes answer 503, and outside production they work only on a server
-  started with `npm run dev:local`. While the pipeline is on, the app's content security policy
-  also allows the two media buckets, for uploads and playback; otherwise it is unchanged. No
-  database change.
+  With the pipeline off the routes answer 503. In any production build (`NODE_ENV` production),
+  the live site included, they answer 503 even with it on, until per-account limits on video
+  processing exist, and the server log names `MEDIA_PIPELINE`; elsewhere they work only on a
+  server started with `npm run dev:local`. While the pipeline is on, the app's content security
+  policy also allows the two media buckets, for uploads and playback; otherwise it is unchanged.
+  No database change.
 - **Lecture video uploads, server side** (only while `MEDIA_PIPELINE` is on; no screen uses them
   yet): a tutor or admin who manages a lesson's course can upload a lecture video for it. The file
   goes in parts straight to storage through short-lived signed links, each fixed to its part's
@@ -53,10 +55,11 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   name look like another; tabs, line breaks and runs of spaces become one space; and it is cut to
   200 characters. The zero-width non-joiner and joiner (U+200C and U+200D) stay, since Persian
   and Indian-script names and emoji need them. A name left empty, or holding only those joiners
-  and spaces, is stored as no name. Every route checks who is asking before anything else and
-  has its own limit per minute; with the pipeline off they answer 503, and outside production
-  they work only on a server started with `npm run dev:local`. No database change beyond the new
-  tables listed below.
+  and spaces, is stored as no name. Every route checks who is asking before anything else and has
+  its own limit per minute. With the pipeline off they answer 503. In any production build
+  (`NODE_ENV` production), the live site included, they answer 503 even with it on, until
+  per-account limits on video processing exist; elsewhere they work only on a server started with
+  `npm run dev:local`. No database change beyond the new tables listed below.
 - **Uploaded lecture video in courses** (groundwork: it acts only on lessons with an uploaded
   video, and none can exist yet): course reads hide the older YouTube link of a lesson whose
   uploaded video is live, and mark the video ready to play once it is. Course exports (the
@@ -245,7 +248,7 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
   setting's default, `us-only` (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow
   off, because the browser's speech recognition may send what the tutor says to the browser maker's
   servers. The tutor can still turn it on with Voice. `MEDIA_RESIDENCY=off` starts it on, as
-  before; with lecture video off nothing changes. No database change.
+  before; with `MEDIA_PIPELINE` off nothing changes. No database change.
 - **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
   video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
   change.

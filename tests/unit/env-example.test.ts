@@ -481,6 +481,19 @@ describe(".env.example: what the block says, held to the code", () => {
     expect(allowed("localhost:3000", { NODE_ENV: "development" })).toBe(false);
   });
 
+  it("says lecture video must stay off in production for now, as the code refuses it (L11)", () => {
+    // The scope, the reason, the refusal and the log line, each found once in the block.
+    const phrases = [
+      'In production (NODE_ENV "production") lecture video must stay off for now',
+      "until per-account quotas on video processing exist",
+      '"on" is refused there like a bad setting (the media routes answer 503)',
+      "the server log names MEDIA_PIPELINE",
+    ];
+    expect(unsaid(PROSE, phrases)).toEqual([]);
+    expect(variablesFor({ ...TEST_SETTINGS_ENV, NODE_ENV: "production" })).toEqual(["MEDIA_PIPELINE"]);
+    expect(variablesFor({ ...TEST_SETTINGS_ENV, NODE_ENV: "development" })).toEqual([]);
+  });
+
   it("says to open localhost, since dev:local binds the 127.0.0.1 that Next prints", () => {
     const { args } = devLocalCommand({});
     const at = args.indexOf("--hostname");

@@ -107,6 +107,16 @@ describe("POST /api/media/uploads/: the checks before the body", () => {
       { event: "media_settings_invalid", route: "upload_create", variables: ["MEDIA_PLAYBACK_TOKEN_SECRET"] },
     ]);
   });
+
+  it("answers a generic 503 in production with the pipeline on, before any AWS call or statement (L11)", async () => {
+    const { s3 } = setUp();
+    useSettingsInProcessEnv({ NODE_ENV: "production" });
+    // The dev guard lets this host through only in production, so the settings are what refuse.
+    await expectRefusedEarly(await post(UPLOAD, { host: "lecture.test" }), 503, "Lecture video is not available right now.", s3);
+    expect(output.lines().map((line) => JSON.parse(line) as unknown)).toEqual([
+      { event: "media_settings_invalid", route: "upload_create", variables: ["MEDIA_PIPELINE"] },
+    ]);
+  });
 });
 
 describe("POST /api/media/uploads/: the body", () => {

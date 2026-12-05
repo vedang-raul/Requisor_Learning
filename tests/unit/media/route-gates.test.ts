@@ -125,6 +125,15 @@ describe("settingsOrRefusal", () => {
     expect(consoleLines().join("\n")).not.toMatch(/Not_A_Bucket|c2hvcnQ/);
   });
 
+  it("answers the generic 503 in production with the pipeline on, and logs only MEDIA_PIPELINE (L11)", async () => {
+    useSettingsInProcessEnv({ NODE_ENV: "production" });
+    const response = settingsOrRefusal("upload_complete") as Response;
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe(NO_STORE);
+    expect(await bodyOf(response)).toEqual({ error: "Lecture video is not available right now." });
+    expect(onlyLine()).toEqual({ event: "media_settings_invalid", route: "upload_complete", variables: ["MEDIA_PIPELINE"] });
+  });
+
   it("lets any other error through, since it is a fault rather than a setting", () => {
     const fault = new Error("not a settings problem");
     jest.spyOn(settingsModule, "getMediaSettings").mockImplementation(() => {

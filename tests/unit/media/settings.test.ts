@@ -148,6 +148,58 @@ describe("memoizing", () => {
   });
 });
 
+// Nothing caps how many transcodes one account starts yet (plan 2.13e), so production refuses the
+// pipeline until task L11's per-account quotas exist. L11's commit removes the refusal.
+describe("in production, until the per-account quotas exist (L11)", () => {
+  const PRODUCTION_REFUSAL = {
+    variable: "MEDIA_PIPELINE",
+    reason: "must stay off in production (NODE_ENV=production) until per-account quotas exist (task L11)",
+  };
+
+  it.each([
+    ["a dev label", withEnv({ NODE_ENV: "production" })],
+    ["the prod label", withEnv({ NODE_ENV: "production", MEDIA_ENV: "prod", MEDIA_KEY_PREFIX: undefined })],
+  ])("refuses the pipeline in production, naming MEDIA_PIPELINE alone: %s", (_label, env) => {
+    expect(problemsOf(env)).toEqual([PRODUCTION_REFUSAL]);
+  });
+
+  it("refuses it in production even after settings were kept", () => {
+    accepted(TEST_SETTINGS_ENV);
+    expect(refusal(withEnv({ NODE_ENV: "production" })).variables).toEqual(["MEDIA_PIPELINE"]);
+  });
+
+  it("keeps nothing from a refusal in production", () => {
+    expect(refusal(withEnv({ NODE_ENV: "production", MEDIA_KEY_PREFIX: "other/" })).variables).toEqual(["MEDIA_PIPELINE"]);
+    expect(accepted(TEST_SETTINGS_ENV).media.keyPrefix).toBe("dev-test/");
+  });
+
+  it("refuses it in production whatever else is wrong, naming nothing else", () => {
+    const env = withEnv({ NODE_ENV: "production", [TOKEN]: undefined, MEDIA_ORIGINALS_BUCKET: undefined });
+    expect(problemsOf(env)).toEqual([PRODUCTION_REFUSAL]);
+  });
+
+  // NODE_ENV is matched exactly, as the dev guard matches it: every other value meets its loopback rule.
+  it.each([
+    ["development", withEnv({ NODE_ENV: "development" })],
+    ["test", withEnv({ NODE_ENV: "test" })],
+    ["undefined", withEnv({ NODE_ENV: undefined })],
+    ["absent", withoutVariables(["NODE_ENV"])],
+    ["empty", withEnv({ NODE_ENV: "" })],
+    ["upper case", withEnv({ NODE_ENV: "Production" })],
+    ["padded before", withEnv({ NODE_ENV: " production" })],
+    ["padded after", withEnv({ NODE_ENV: "production " })],
+  ])("still switches on outside production: NODE_ENV %s", (_label, env) => {
+    expect(accepted(env).media).toEqual(TEST_MEDIA_CONFIG);
+  });
+
+  // The switch comes first, so a production server with the pipeline off logs nothing, as today.
+  it("stays off, quietly, in production when MEDIA_PIPELINE isn't on", () => {
+    const envs: readonly MediaEnv[] = [{ NODE_ENV: "production" }, withEnv({ NODE_ENV: "production", MEDIA_PIPELINE: "off" })];
+    expect(envs.map((env) => thrownBy(() => getMediaSettings(env)))).toEqual([undefined, undefined]);
+    expect(envs.map((env) => getMediaSettings(env))).toEqual([null, null]);
+  });
+});
+
 describe("MEDIA_PLAYBACK_TOKEN_SECRET", () => {
   it.each([["unset", undefined], ["empty", ""]])("is required: refused when %s", (_label, value) => {
     expect(problemsOf(withEnv({ [TOKEN]: value }))).toEqual([{ variable: TOKEN, reason: "is required" }]);

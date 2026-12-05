@@ -221,6 +221,16 @@ describe("without usable settings", () => {
     useSettingsInProcessEnv({ MEDIA_PIPELINE: "off" });
     expect(() => s3Sender()).toThrow(/MEDIA_PIPELINE=on/);
   });
+
+  // render-jobs.ts gets its MediaConvert client here, so no CreateJob can start in production.
+  it.each(ACCESSORS)("%s refuses in production, even once the clients were built (L11)", (_name, accessor) => {
+    mediaConvertClient();
+    useSettingsInProcessEnv({ NODE_ENV: "production" });
+    const error = thrownBy(accessor);
+    expect(error).toBeInstanceOf(MediaConfigError);
+    expect((error as MediaConfigError).variables).toEqual(["MEDIA_PIPELINE"]);
+    expect(createMediaConvertClient).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("expectedBucketOwner", () => {

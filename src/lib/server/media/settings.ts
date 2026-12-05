@@ -5,9 +5,10 @@ import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 
 /**
  * The app's media settings: the core's settings plus the two secrets only the app holds.
- * MEDIA_PIPELINE=on switches the media work on. Anything else leaves it off, and then nothing
- * else is read, so a server without the media settings still starts. There is no Region rule
- * here: loadMediaConfig already allows only US Regions (Phase 1 review, CF-9).
+ * MEDIA_PIPELINE=on switches the media work on, except in production, where getMediaSettings
+ * refuses it until task L11. Anything else leaves it off, and then nothing else is read, so a
+ * server without the media settings still starts. There is no Region rule here: loadMediaConfig
+ * already allows only US Regions (Phase 1 review, CF-9).
  */
 export type MediaSettings = {
   readonly media: MediaConfig;
@@ -28,6 +29,11 @@ const MIN_TOKEN_SECRET_BYTES = 32;
 // Sessions are signed with NEXTAUTH_SECRET, or SESSION_SECRET when that is unset
 // (src/lib/auth/auth.ts). Sharing one would let a token of one kind pass for the other.
 const SESSION_SECRETS = ["NEXTAUTH_SECRET", "SESSION_SECRET"] as const;
+// The refusal getMediaSettings gives in production until task L11; the check there says why.
+const PRODUCTION_REFUSAL: MediaConfigProblem = Object.freeze({
+  variable: "MEDIA_PIPELINE",
+  reason: "must stay off in production (NODE_ENV=production) until per-account quotas exist (task L11)",
+});
 
 const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
 const fail = (variable: string, reason: string): Parsed<never> => ({ ok: false, problems: [{ variable, reason }] });
@@ -87,14 +93,27 @@ let remembered: MediaSettings | undefined;
 
 /**
  * The media settings from `env` (process.env by default), or null unless MEDIA_PIPELINE is
- * exactly "on". The first settings read are kept for the life of the process, and later calls
- * return them whatever env they pass. A refusal is not kept, so the next call reads again.
- * Throws MediaConfigError naming every bad variable, never a value.
+ * exactly "on". In production (NODE_ENV exactly "production") it refuses "on" until task L11,
+ * whatever else env holds: it throws a MediaConfigError naming MEDIA_PIPELINE alone. Outside
+ * production the first settings read are kept for the life of the process, and a later call outside
+ * production with the switch on gets them back whatever else its env holds. A refusal is not kept,
+ * so the next call reads again. Outside production it throws a MediaConfigError naming every bad
+ * variable. No refusal repeats a value from env.
  */
 export function getMediaSettings(env: MediaEnv = process.env): MediaSettings | null {
   if (typeof env !== "object" || env === null) throw new TypeError("env must be an object of environment variables");
   // Checked on every call, before the kept settings, so switching the pipeline off always wins.
   if (!Object.hasOwn(env, "MEDIA_PIPELINE") || env.MEDIA_PIPELINE !== "on") return null;
+  // Production refuses "on" until task L11's per-account quotas exist, since nothing yet caps how
+  // many transcodes one account starts (plan 2.13e). A MediaConfigError rather than null, so the
+  // routes log why they answer 503. Checked on every call, before the kept settings, as the switch
+  // is: kept settings can't let production through, and a refusal keeps nothing. NODE_ENV is
+  // matched exactly, as the dev guard matches it, so every other value meets the guard's loopback
+  // rule instead. No setting lifts this: L11's commit deletes it, and whoever does that checks the
+  // other gates before production too: task L7 (the exact open-upload count under a lock that
+  // upload-steps.ts:19-26 asks for, and a timeout for submitted renders), the Stage C gates
+  // (ARCHITECTURE.md 14.12) and task S2b (the processing job a replaced upload leaves running).
+  if (env.NODE_ENV === "production") throw new MediaConfigError([PRODUCTION_REFUSAL]);
   remembered ??= loadSettings(env);
   return remembered;
 }
