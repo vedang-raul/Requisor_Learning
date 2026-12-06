@@ -1,7 +1,7 @@
 // The recorder page (plan task 3.6). Its server part reads the residency rule on each request, after
 // connection(), and hands the teleprompter's voice default to its client part, which reads the
-// lesson's title and session id from the address as before. A stand-in VideoRecorder records what
-// it is given, so the recorder itself never loads here.
+// lesson's title and session id from the address as before, and the lesson's id (plan task 3.3a). A
+// stand-in VideoRecorder records what it is given, so the recorder itself never loads here.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as React from "react";
@@ -57,6 +57,16 @@ describe("the recorder page", () => {
     expect(await propsForOneRequest()).toMatchObject({ lessonTitle: "Pricing bread", sessionId: "rec-123" });
     mockSearch = new URLSearchParams();
     expect(await propsForOneRequest()).toMatchObject({ lessonTitle: "", sessionId: "" });
+  });
+
+  it("passes lesson on as lessonId, and empty text when it is absent", async () => {
+    // The lesson tab's link names the wizard's lesson, for the take to upload into (plan task 3.3a, decision 4).
+    mockSearch = new URLSearchParams({ rid: "rec-123", title: "Pricing bread", lesson: "intro-course-1733400000000" });
+    expect(await propsForOneRequest()).toMatchObject({ lessonTitle: "Pricing bread", sessionId: "rec-123", lessonId: "intro-course-1733400000000" });
+    // A link with none, such as one from an unsaved AI-draft course, gives "": the recorder then says at once that a take
+    // can't be added. Never null, and never another parameter's value.
+    mockSearch = new URLSearchParams({ rid: "rec-123", title: "Pricing bread", lessonId: "intro-course-1733400000000" });
+    expect((await propsForOneRequest()).lessonId).toBe("");
   });
 
   it("reads the residency after connection(), so each request sees its own setting", async () => {

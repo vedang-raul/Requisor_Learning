@@ -3,6 +3,7 @@
 // wizard asks lessonVideoSave once per render and every line that needs the answer reads it, so the rules
 // are tested here; tutor-lesson-video-wiring.test.ts pins the page's lines. Lessons are built as course
 // reads give them and statuses as the uploads provider keeps them, all made up: nothing calls the network.
+// Plan task 3.3a: with lecture video on, the Record tab saves as the Upload tab does.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PictureLesson } from "@/lib/courses/lesson-list-video";
@@ -58,7 +59,8 @@ const DOCUMENT: Content = { ...EMPTY, bodyFileUrl: FILE_URL };
 const STARTER: Content = { ...EMPTY, starterCode: "  print(1)  ", language: "javascript" };
 
 const input = (over: Partial<LessonVideoInput> = {}): LessonVideoInput => ({
-  tab: "upload", uploadOn: true, saved: null, entry: null, answeredSince: 0, detectedId: null, onItsWay: false, content: EMPTY, ...over,
+  tab: "upload", uploadOn: true, allowUploads: true, saved: null, entry: null, answeredSince: 0, detectedId: null, onItsWay: false, content: EMPTY,
+  ...over,
 });
 const save = (over: Partial<LessonVideoInput> = {}) => lessonVideoSave(input(over));
 /** A case as its failure names it. */
@@ -287,23 +289,48 @@ describe("what a lesson save sends for its video", () => {
       .toMatchObject({ row: { label: "Video or text content", waiting: false }, refusal: TODAY_REFUSAL });
   });
 
-  it("the Record and AI video tabs save as the link tab until 3.3", () => {
+  it("the Record tab saves as the Upload tab with lecture video on and as the link tab with it off; AI video saves as the link tab", () => {
     const cases = [null, YOUTUBE, READING, UPLOADED].flatMap((lesson) => [null, LIVE, PROCESSING].flatMap((entry) => [null, TYPED_ID].flatMap((detectedId) =>
       [false, true].flatMap((onItsWay) => [false, true].map((uploadOn) => ({ saved: lesson, entry, detectedId, onItsWay, uploadOn }))))));
     for (const given of cases) {
       const link = save({ ...given, tab: "youtube" });
+      const record = save({ ...given, tab: "edit" });
       expect(link.choice).toBe("link");
-      expect([save({ ...given, tab: "edit" }), save({ ...given, tab: "ai" })]).toEqual([link, link]);
+      // With lecture video on, Record makes the first recording (plan task 3.3a), so it saves as the Upload tab does:
+      // the lesson keeps its saved video until the take is live. With it off, as the link tab, as before.
+      const wanted = given.uploadOn ? save({ ...given, tab: "upload" }) : link;
+      expect([named(input({ ...given, tab: "edit" })), record.choice, record]).toEqual([named(input({ ...given, tab: "edit" })), given.uploadOn ? "upload" : "link", wanted]);
+      // AI video fills the link, so it saves as the link tab whatever lecture video says.
+      expect([named(input({ ...given, tab: "ai" })), save({ ...given, tab: "ai" })]).toEqual([named(input({ ...given, tab: "ai" })), link]);
     }
     // With lecture video off, where it never shows, the Upload tab saves as the link tab too.
     expect(save({ tab: "upload", uploadOn: false }).choice).toBe("link");
     for (const given of cases.filter(({ uploadOn }) => !uploadOn)) expect(save({ ...given, tab: "upload" })).toEqual(save({ ...given, tab: "youtube" }));
   });
 
+  it("in a course that can't take uploads yet (an unsaved AI draft), the Record tab saves as the link tab, as before 3.3a", () => {
+    // Its Record tab still teaches the YouTube path (the recorder's link names no lesson), so a link and a transcript
+    // typed in the link tab are saved from Record too. The Upload tab keeps 3.2c's rule there: it says uploads are off.
+    const cases = [null, YOUTUBE, READING, UPLOADED].flatMap((lesson) => [null, LIVE, PROCESSING].flatMap((entry) => [null, TYPED_ID].flatMap((detectedId) =>
+      [false, true].map((onItsWay) => ({ saved: lesson, entry, detectedId, onItsWay, uploadOn: true, allowUploads: false })))));
+    for (const given of cases) {
+      const record = save({ ...given, tab: "edit" });
+      expect([named(input({ ...given, tab: "edit" })), record.choice, record])
+        .toEqual([named(input({ ...given, tab: "edit" })), "link", save({ ...given, tab: "youtube" })]);
+    }
+    expect(save({ tab: "edit", allowUploads: false, saved: YOUTUBE, entry: PROCESSING, detectedId: TYPED_ID }).transcript).toBe("send");
+    expect(save({ tab: "upload", allowUploads: false, saved: YOUTUBE, entry: PROCESSING, detectedId: TYPED_ID }).choice).toBe("upload");
+  });
+
   it("the transcript is sent from the link tab, kept from the Upload tab before go-live, and cleared once an upload is ready", () => {
-    // Sent from the link tab, with or without a link: its box shows before one is typed (page.tsx:2190-2205).
-    expect((["youtube", "edit", "ai"] as const).flatMap((tab) => [null, TYPED_ID].map((detectedId) => save({ tab, saved: YOUTUBE, detectedId }).transcript)))
-      .toEqual(["send", "send", "send", "send", "send", "send"]);
+    // Sent from the link tab, with or without a link: its box shows before one is typed (page.tsx:2190-2205). AI video
+    // fills that box with its script, so it sends it too.
+    expect((["youtube", "ai"] as const).flatMap((tab) => [null, TYPED_ID].map((detectedId) => save({ tab, saved: YOUTUBE, detectedId }).transcript)))
+      .toEqual(["send", "send", "send", "send"]);
+    // Record has no transcript box: with lecture video on, before go-live, its save keeps the saved transcript, as the
+    // Upload tab's does (3.3a); with it off, it sends the box's text, as before.
+    expect([true, false].map((uploadOn) => save({ tab: "edit", uploadOn, saved: YOUTUBE, entry: PROCESSING, detectedId: TYPED_ID }).transcript))
+      .toEqual(["keep", "send"]);
     // Kept from the Upload tab before go-live, which has no box: the save keeps the saved video, so its
     // transcript too, and a transcript typed for a link the tab dropped isn't saved.
     expect([null, YOUTUBE, PLACEHOLDER].map((lesson) => save({ saved: lesson, entry: PROCESSING, detectedId: TYPED_ID }).transcript)).toEqual(["keep", "keep", "keep"]);

@@ -162,6 +162,8 @@ export type LessonBrief = {
   title: string; description: string; courseTitle: string; section: string; lessonMinutes: number | null;
   /** The wizard's note for the AI (drafted from step 1 unless the tutor wrote their own). */
   notes?: string;
+  /** The lesson as saved has a YouTube video, so a take asks U6 m first (plan task 3.3a). It only decides whether to ask. */
+  savedYoutube?: boolean;
 };
 export type ScriptBrief = { title: string; description: string; courseTitle: string; section: string; notes: string; minutes: number };
 

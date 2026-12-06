@@ -3,8 +3,9 @@
 // which writes down each add and remove, and the uploads are 3.2a's real store driven by hand.
 // Whether a browser then shows its dialog is the browser's own business (Chrome asks only once the
 // page has had a click or a key press, and iOS Safari never asks), so the tests check what the
-// warning asks of the window and of the event.
-import { anyUploadSending, warnBeforeLeaving, warnWhileSending } from "@/lib/uploads/leave-warning";
+// warning asks of the window and of the event. Plan task 3.3a adds warnWhile, which the recorder holds
+// from Stop until its take is uploaded.
+import { anyUploadSending, warnBeforeLeaving, warnWhile, warnWhileSending } from "@/lib/uploads/leave-warning";
 import type { RunOutcome } from "@/lib/uploads/types";
 import {
   ASSET, ENDS, finished, makeLeaveTarget, makeUploadSource, OTHER_ASSET, progressed, started, THIRD_ASSET, type LeaveTargetByHand,
@@ -167,6 +168,54 @@ describe("warnWhileSending", () => {
     first.apply(finished(ASSET, { kind: "uploaded" }));
     expect(page.listenerCount()).toBe(1);
     second.apply(finished(ASSET, { kind: "uploaded" }));
+    expect(page.listenerCount()).toBe(0);
+  });
+});
+
+describe("warnWhile", () => {
+  it("warnWhile holds a listener of its own until its stop, and the stop counts once", () => {
+    const page = makeLeaveTarget();
+    const first = warnWhile(page.target);
+    const second = warnWhile(page.target);
+    // A listener each: the DOM drops a second add of the same function, so with one shared listener the window would
+    // hold one, and either stop would take the other's warning away too.
+    expect(page.calls()).toEqual(["add beforeunload", "add beforeunload"]);
+    expect(page.listenerCount()).toBe(2);
+    // Each warns: both call preventDefault on the one event, and returnValue reads true.
+    const both = page.leave();
+    expect(both.preventDefault).toHaveBeenCalledTimes(2);
+    expect(both.returnValue).toBe(true);
+    // One stop takes away only its own listener; the other still warns.
+    expect(first()).toBeUndefined();
+    expect(page.listenerCount()).toBe(1);
+    const one = page.leave();
+    expect(one.preventDefault).toHaveBeenCalledTimes(1);
+    expect(one.returnValue).toBe(true);
+    // A second call of the same stop removes nothing more.
+    first();
+    expect(page.calls()).toEqual(["add beforeunload", "add beforeunload", "remove beforeunload"]);
+    second();
+    second();
+    expect(page.calls()).toEqual(["add beforeunload", "add beforeunload", "remove beforeunload", "remove beforeunload"]);
+    expect(page.listenerCount()).toBe(0);
+    expect(page.leave().preventDefault).not.toHaveBeenCalled();
+    // No window, as in node: nothing is added, and the stop does nothing, however often it is called.
+    const none = warnWhile(null);
+    expect([none(), none()]).toEqual([undefined, undefined]);
+  });
+
+  it("keeps apart from warnWhileSending's listener on the same window", () => {
+    // While the take sends, the provider's warning is on as well (decision 6): neither one's removal takes the other's away.
+    const page = makeLeaveTarget();
+    const source = makeUploadSource();
+    warnWhileSending(source, page.target);
+    const stop = warnWhile(page.target);
+    source.apply(started(ASSET));
+    expect(page.listenerCount()).toBe(2);
+    source.apply(finished(ASSET, { kind: "uploaded" }));
+    expect(page.listenerCount()).toBe(1);
+    expect(page.leave().returnValue).toBe(true);
+    stop();
     expect(page.listenerCount()).toBe(0);
   });
 });

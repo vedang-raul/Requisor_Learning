@@ -6,13 +6,15 @@
 // stopped upload (U6 d, U6 e) until a read since shows the server has moved on, and how a refused one
 // ended (U6 h, U6 l and the composed cards), whose pick replaces it. 3.2d2 draws a failed video (U6 g), one
 // found too long while processing (U6 b), a Try again's render until a read since (U4), U6 k's card, U4's
-// Remove for the upload's owner only, and asks U6 m only when learners would switch.
+// Remove for the upload's owner only, and asks U6 m only when learners would switch. 3.3a counts the tutor's own take
+// uploading from the recorder tab as on its way, and splits lessonHasVideo into its saved and status halves.
 import type { StopReason } from "@/lib/media/upload-answers";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, LiveVideo, PendingUpload, UploadEntry, UploadsState } from "@/lib/uploads/types";
+import type { Lesson } from "@/lib/types";
 import {
-  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, renderSinceOf, replacesOf, uploadTabFrame, uploadUnderWay,
-  uploadsOf, videoTabFor, type FrameInput, type UploadCard,
+  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, renderSinceOf, replacesOf, savedYoutubeVideo, statusHasVideo,
+  uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor, type FrameInput, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 
 const T = Date.UTC(2026, 11, 5, 12, 0, 0);
@@ -321,6 +323,37 @@ describe("the Upload video tab's frame", () => {
     expect([uploadUnderWay(withCard), uploadUnderWay(cardOverProcessing)]).toEqual([true, true]);
   });
 
+  it("uploadUnderWay counts the tutor's own take uploading from the recorder tab", () => {
+    // The take uploads through the recorder tab's own provider (plan task 3.3a, decision 2), so this tab holds no entry
+    // for it: the lesson's status read is all it has. The board's note: a pending take from the recorder's window counts.
+    const BASE_UNDER = { allowUploads: true, savedLesson: true, entries: [], lesson: read(statusOf(null)), renderSince: null };
+    const under = (over: Partial<FrameInput>) => uploadUnderWay({ ...BASE_UNDER, ...over });
+    const take = (over: Partial<PendingUpload> = {}): LessonEntry =>
+      read(statusOf(pending({ source: "recording", fileName: "pricing-bread-recording.webm", status: "uploading", uploadedBytes: 1200, ...over })));
+    for (const status of ["awaiting_upload", "uploading"] as const) {
+      expect([status, under({ lesson: take({ status }) })]).toEqual([status, true]);
+      // The Upload tab still draws U1 for it (3.2d's S2): only the publish row counts it.
+      expect([status, frame({ lesson: take({ status }) })]).toEqual([status, CHOOSE]);
+    }
+    // Not another tutor's take, which the product owner's Q10 ruling reads as missing, nor one past its 3 days; the tab draws
+    // U1 for both too. Nor a file still taking parts (unchanged), a take that failed, was rejected or is quarantined, or any
+    // take with uploads off.
+    const others: ReadonlyArray<readonly [string, LessonEntry]> = [
+      ["another tutor's", take({ mine: false })],
+      ["expired, uploading", take({ expired: true })],
+      ["expired, awaiting_upload", take({ status: "awaiting_upload", expired: true })],
+    ];
+    expect(others.map(([name, lesson]) => [name, under({ lesson }), frame({ lesson })])).toEqual(others.map(([name]) => [name, false, CHOOSE]));
+    const notOnItsWay: ReadonlyArray<readonly [string, LessonEntry]> = [
+      ["a file's", take({ source: "file", fileName: "lecture.mp4" })],
+      ["failed", take({ status: "failed" })],
+      ["rejected", take({ status: "rejected" })],
+      ["quarantined", take({ status: "quarantined" })],
+    ];
+    expect(notOnItsWay.map(([name, lesson]) => [name, under({ lesson })])).toEqual(notOnItsWay.map(([name]) => [name, false]));
+    expect(under({ allowUploads: false, lesson: take() })).toBe(false);
+  });
+
   it("filledDuration fills from the video unless the tutor typed", () => {
     // To the nearest minute, from 1 to 1440.
     expect(filledDuration("20", false, 2538)).toBe("42");
@@ -475,5 +508,39 @@ describe("the Upload video tab's frame", () => {
     // A saved YouTube video still counts beside any of them, as a live one does.
     expect(lessonHasVideo(youtube, statusOf(FAILED))).toBe(true);
     expect(lessonHasVideo(placeholder, statusOf(FAILED, live()))).toBe(true);
+  });
+
+  it("savedYoutubeVideo and statusHasVideo are lessonHasVideo's two halves", () => {
+    // Split for the recorder (plan task 3.3a, decision 3): the lesson tab hands it the saved half through the brief, and the
+    // recorder reads the status half from its own reads. Each half's answers are pinned, then lessonHasVideo against both.
+    const saves: ReadonlyArray<readonly [string, Pick<Lesson, "format" | "youtubeId"> | null, boolean]> = [
+      ["never saved", null, false],
+      ["YouTube", { format: "video", youtubeId: "dQw4w9WgXcQ" }, true],
+      ["YouTube, no format", { format: undefined, youtubeId: "dQw4w9WgXcQ" }, true],
+      ["placeholder", { format: "video", youtubeId: "REPLACE_ME" }, false],
+      ["no id", { format: "video", youtubeId: "" }, false],
+      ["reading", { format: "reading", youtubeId: "dQw4w9WgXcQ" }, false],
+      ["code", { format: "code-tutorial", youtubeId: "dQw4w9WgXcQ" }, false],
+    ];
+    const statuses: ReadonlyArray<readonly [string, LessonStatus | null, boolean]> = [
+      ["no read", null, false],
+      ["nothing", statusOf(null), false],
+      ["live, ready", statusOf(null, live()), true],
+      ["live, processing", statusOf(null, live({ status: "processing" })), true],
+      ["awaiting_upload", statusOf(pending({ status: "awaiting_upload" })), false],
+      ["uploading", statusOf(pending({ status: "uploading" })), false],
+      ["uploaded", statusOf(pending({ status: "uploaded" })), true],
+      ["processing", statusOf(pending({ status: "processing" })), true],
+      ["failed", statusOf(FAILED), false],
+      ["rejected", statusOf(TOO_LONG), false],
+      ["expired", statusOf(pending({ status: "uploading", expired: true })), false],
+      ["failed beside live", statusOf(FAILED, live()), true],
+    ];
+    expect(saves.map(([name, saved]) => [name, savedYoutubeVideo(saved)])).toEqual(saves.map(([name, , has]) => [name, has]));
+    expect(statuses.map(([name, status]) => [name, statusHasVideo(status)])).toEqual(statuses.map(([name, , has]) => [name, has]));
+    const rows = saves.flatMap(([savedName, saved, savedHas]) => statuses.map(([statusName, status, statusHas]) =>
+      [`${savedName} / ${statusName}`, lessonHasVideo(saved, status), saved !== null && (savedHas || statusHas)] as const));
+    expect(rows.filter(([, has, wanted]) => has !== wanted)).toEqual([]);
+    expect(rows).toHaveLength(84);
   });
 });

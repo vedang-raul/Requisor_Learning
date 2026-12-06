@@ -41,7 +41,14 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   video counts as the lesson's video when publishing; while a lesson's first video is still on
   its way, the publish step shows "Video (still processing)" and asks for the lesson to be saved
   as a draft until it is ready. A video upload counts as activity, so you stay signed in until it
-  finishes. With lecture video off, step 2 and the publish step look and save as before. No
+  finishes. With lecture video on, the recorder adds a take to the lesson itself: after Stop,
+  "Use this take for the lesson" uploads it from the recorder's tab, first asking "Replace the
+  current video?" when the lesson already has one, and shows how far the upload has got until it
+  is uploaded. Opening the recorder for a new lesson saves the lesson as a draft. While a take
+  isn't uploaded, closing or reloading the recorder's tab brings up the browser's own "Leave
+  site?" warning. The Record tab no longer lists the YouTube steps, and the lesson's tab no
+  longer gets a copy of the take to tidy up or trim; trimming a take comes back with the editor.
+  With lecture video off, step 2, the recorder and the publish step look and save as before. No
   database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
@@ -294,9 +301,9 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
   processing exist): under the residency setting's default, `us-only` (`MEDIA_RESIDENCY`), the
   lesson wizard's Record tab no longer offers to tidy a recording up (Auphonic, or its demo), and
   the app no longer posts videos to YouTube or connects a YouTube channel, for recordings and AI
-  videos alike. The server refuses both, not only the screen. Tutors can still download a
-  recording, trim it and add titles in the browser, upload it to YouTube themselves and paste the
-  link, and disconnect a channel. `MEDIA_RESIDENCY=off` brings both back. No database change.
+  videos alike. The server refuses both, not only the screen. Tutors can still download a copy of
+  a recording, upload it to YouTube themselves and paste the link, and disconnect a channel.
+  `MEDIA_RESIDENCY=off` brings both back. No database change.
 - **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
   video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
   change.

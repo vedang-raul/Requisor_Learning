@@ -49,8 +49,8 @@ import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
 import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
 import {
-  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, renderSinceOf, replacesOf, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor,
-  type UploadCard,
+  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, renderSinceOf, replacesOf, savedYoutubeVideo, uploadTabFrame, uploadUnderWay, uploadsOf,
+  videoTabFor, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 import { CHOOSE_FRAME, DISCARD_REFUSED, REPLACE_QUESTION, tryAgainLine } from "@/lib/uploads/upload-words";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
@@ -1738,7 +1738,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // check, the gate, the tracker, the refusal, step 2's publish row, the transcript and the tab all read it.
   const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });
   const video = lessonVideoSave({
-    tab: videoMode, uploadOn, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, onItsWay: videoOnItsWay,
+    tab: videoMode, uploadOn, allowUploads, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, onItsWay: videoOnItsWay,
     answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage }
   });
   // Steps 2 and 5 read the lesson's status while they show, step 5 for its publish row; a new lesson's reads
@@ -1992,6 +1992,16 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       setDraftMade(true);
     }
     return outcome;
+  }
+  // Opening the recorder (plan task 3.3a, decision 9): its tab opens at once from the link, as a window opened after a
+  // wait is blocked as a pop-up, while a never-saved lesson is saved as a draft for the take; the save buttons wait
+  // meanwhile. A pick or a save already out makes the lesson itself. The recorder finds the lesson through its own
+  // reads, so a save that failed shows there as a lesson that can't be found.
+  async function openRecorder() {
+    if (!needsDraft || !uploadOn || !allowUploads || preparing || saving) return;
+    setPreparing(true);
+    await saveDraft(null);
+    if (openRef.current) setPreparing(false);
   }
   // U6 m's question, as the app's confirm box, Cancel first. Replace video asks it before its picker opens (plan
   // task 3.2d2), and any other pick asks it only when learners would switch from a video (S1), so once per pick.
@@ -2294,10 +2304,13 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     courseTitle={courseTitle}
                     aiNote={aiHint}
                     courseSlug={courseSlug}
+                    lessonId={uploadOn && allowUploads ? wizardLessonId : undefined}
+                    savedYoutube={savedYoutubeVideo(savedLesson)}
+                    onOpen={() => void openRecorder()}
                     jobId={editJobId}
                     onJobChange={setEditJobId}
-                    onReadyToLink={() => setVideoMode("youtube")}
-                    onVideoPosted={(videoId) => { setYoutubeId(videoId); setVideoMode("youtube"); }}
+                    onReadyToLink={() => pickTab("youtube")}
+                    onVideoPosted={(videoId) => { setYoutubeId(videoId); pickTab("youtube"); }}
                   />
                 )}
                 {videoMode === "upload" && uploadOn && (

@@ -16,6 +16,9 @@ import { Teleprompter, VideoRecorder } from "@/components/tutor/video-recorder";
 jest.mock("@/components/tutor/video-edit-studio", () => ({ VideoEditStudio: () => null }));
 jest.mock("@/components/tutor/video-editor", () => ({ VideoEditor: () => null }));
 jest.mock("@/components/ui/confirm-dialog", () => ({ askConfirm: jest.fn() }));
+// The recorder imports the uploads provider, whose module imports the app's store. No test here renders the
+// provider, so the store's untested lines stay out of the report too.
+jest.mock("@/lib/store", () => ({ useStore: () => ({ state: { user: null }, hydrated: false }) }));
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -96,7 +99,7 @@ describe("VideoRecorder", () => {
   // MediaRecorder, so node can't reach them: the tsc check and the source check below stand in.
   it("the recorder's first screen takes the default and shows no teleprompter yet", () => {
     stubListeningBrowser();
-    const props: Parameters<typeof VideoRecorder>[0] = { lessonTitle: "Pricing bread", sessionId: "", voiceFollowByDefault: false };
+    const props: Parameters<typeof VideoRecorder>[0] = { lessonTitle: "Pricing bread", sessionId: "", lessonId: "", voiceFollowByDefault: false };
     const markup = renderToStaticMarkup(createElement(VideoRecorder, props));
     expect(markup).toContain("Record your lesson");
     expect(buttonTag(markup, "Voice")).toBeUndefined();
@@ -108,7 +111,7 @@ describe("VideoRecorder", () => {
     // @ts-expect-error voiceFollowByDefault is required: the page decides, so no teleprompter guesses
     const prompter: Parameters<typeof Teleprompter>[0] = { win: {} as Window, script: SCRIPT, phase: "ready", seconds: 0, onStart: noop, onTogglePause: noop, onStop: noop };
     // @ts-expect-error voiceFollowByDefault is required: the recorder passes the page's default on
-    const recorder: Parameters<typeof VideoRecorder>[0] = { lessonTitle: "", sessionId: "" };
+    const recorder: Parameters<typeof VideoRecorder>[0] = { lessonTitle: "", sessionId: "", lessonId: "" };
     expect([prompter, recorder]).toHaveLength(2);
   });
 

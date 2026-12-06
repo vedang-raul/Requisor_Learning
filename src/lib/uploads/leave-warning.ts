@@ -8,8 +8,10 @@ import type { UploadsController, UploadsState } from "@/lib/uploads/types";
 // back to a full page load (after a new deploy, or when its RSC fetch fails or isn't answered with
 // a 200 flight response): the warning then shows for that move too. Browsers show their own words
 // and ignore a page's, so this module holds no text. A beforeunload listener can keep a page out
-// of some browsers' back and forward cache, so the warning is on the window only while an upload
-// sends. It imports only types, so it adds these few lines to the shell chunk and nothing more.
+// of some browsers' back and forward cache, so the provider's warning is on the window only while
+// an upload sends. Plan task 3.3a adds warnWhile, which the recorder holds from Stop until its take
+// is uploaded, as the take lives only in its tab until then. It imports only types, so it adds these
+// few lines to the shell chunk and nothing more.
 
 /** The parts of a beforeunload event the warning sets. The browser's event fits it, and so does a plain Event. */
 export type LeaveEvent = { preventDefault(): void; returnValue: unknown };
@@ -64,5 +66,24 @@ export function warnWhileSending(
     unsubscribe();
     if (held) target.removeEventListener("beforeunload", listener);
     held = false;
+  };
+}
+
+/**
+ * Keeps the warning on target until the stop it returns is called: the recorder's, from Stop until its
+ * take is uploaded (plan task 3.3a, decision 6).
+ * - A listener of its own, as warnWhileSending's are, so neither one's removal takes the other's away.
+ * - The stop counts once: a second call removes nothing.
+ * - With no target, as in node, it adds nothing, and its stop does nothing.
+ */
+export function warnWhile(target: LeaveTarget | null): () => void {
+  if (target === null) return () => undefined;
+  const listener = (event: Event): void => warnBeforeLeaving(event);
+  target.addEventListener("beforeunload", listener);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    target.removeEventListener("beforeunload", listener);
   };
 }

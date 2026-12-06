@@ -1,0 +1,112 @@
+// The recorder's words for a take with lecture video on (plan task 3.3a), from the approved recorder mock
+// (requisor-lecture-video-1119b: R1 and its two variants, R2 and its cards, R3, the first screen and R1's notes),
+// with the named compositions C-R3 and C-R4 for what the mock doesn't draw. Apostrophes are straight, as the
+// mock writes them; the two characters past ASCII are written in the source as escapes.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CreateRefusal } from "@/lib/uploads/types";
+import { ENDED_CARD, START_REFUSED } from "@/lib/uploads/upload-words";
+import {
+  DOT, lessonLine, takeStartRefusalLine, uploadedTo, uploadingTo, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD,
+  TAKE_START_REFUSED, TAKE_TRY_AGAIN,
+} from "@/lib/uploads/take-words";
+
+const MIDDLE_DOT = String.fromCharCode(0x00b7);
+const ELLIPSIS = String.fromCharCode(0x2026);
+const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "uploads", "take-words.ts");
+
+const refusal = (httpStatus: number, error: string, code: string | null = null, extra: Record<string, unknown> = {}): CreateRefusal =>
+  ({ httpStatus, error, code, retryAfterMs: null, extra });
+
+/** Every string the module hands out, so one check covers them all. */
+const allWords = (): readonly string[] => [
+  ...Object.values(TAKE_FRAME), ...Object.values(TAKE_CONFLICT_CARD), ...Object.values(TAKE_REPLACED_CARD), ...Object.values(TAKE_ENDED_CARD),
+  ...Object.values(TAKE_START_REFUSED), TAKE_TRY_AGAIN, DOT, lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"),
+];
+
+describe("the recorder's words for a take", () => {
+  it("R1, R2, R3, the first screen and the recorder's cards in the approved words", () => {
+    expect(TAKE_FRAME).toEqual({
+      // R1 (recorder.html:332-356).
+      yourRecording: "Your recording",
+      putInLesson: "Put it in your lesson",
+      use: "Use this take for the lesson",
+      uploadsFromTab: "It uploads from this tab, so keep the tab open until it finishes.",
+      back: "Back to the lesson",
+      recordAgain: "Record again",
+      downloadCopy: "Download a copy",
+      onlyHere: "Your recording only exists in this tab until it's uploaded.",
+      // The first screen (:369, :373), the long recording (:428) and the lesson that can't be found (:401).
+      firstScreen: "The recording stays in this tab until you use it for the lesson or download a copy.",
+      longRecording: "This is a long recording: stop and use it for the lesson soon. Until then, it is kept in your browser's memory.",
+      findingLesson: `Getting the lesson ready${ELLIPSIS}`,
+      noLesson: "This lesson isn't saved yet, so a take can't be added to it. You can still record and download a copy.",
+      // R2 (:460) and R3 (:598, :603, :606).
+      keepOpen: "Keep this tab open until the upload finishes. Closing it stops the upload, and the recording is lost.",
+      preparing: "It's being prepared for learners now. You can close this tab: the video appears in the lesson once it's ready.",
+      closeTab: "Close this tab",
+      closeYourself: "If this tab doesn't close, close it yourself.",
+    });
+    // "<lesson> DOT <course>" (:342), "Uploading to <lesson>" (:453) and "Uploaded to <lesson>." (:597).
+    expect(DOT).toBe(` ${MIDDLE_DOT} `);
+    expect(lessonLine("Supply chains basics", "Operations 101")).toBe(`Supply chains basics ${MIDDLE_DOT} Operations 101`);
+    expect(uploadingTo("Supply chains basics")).toBe("Uploading to Supply chains basics");
+    expect(uploadedTo("Supply chains basics")).toBe("Uploaded to Supply chains basics.");
+    // R2's cards (:510-563).
+    expect(TAKE_CONFLICT_CARD).toEqual({
+      title: "This lesson got another video while you recorded.", question: "Use this take instead?", use: "Use this take", keep: "Keep the other one",
+    });
+    expect(TAKE_REPLACED_CARD).toEqual({ title: "A newer video was added to this lesson, so this take wasn't used." });
+    // C-R4: 3.2d1's C6 first line, accepted with Q9, then R4's second sentence (:672); and R2's Try again (:557).
+    expect(TAKE_ENDED_CARD).toEqual({ title: ENDED_CARD.title, body: "Your recording is still here: keep this tab open until it's uploaded, or download a copy." });
+    expect(TAKE_ENDED_CARD.title).toBe("The upload stopped because of a problem.");
+    expect(TAKE_TRY_AGAIN).toBe("Try again");
+    // Frozen, so no caller can change the words another reads; straight apostrophes only.
+    expect([TAKE_FRAME, TAKE_CONFLICT_CARD, TAKE_REPLACED_CARD, TAKE_ENDED_CARD, TAKE_START_REFUSED].map((words) => Object.isFrozen(words))).toEqual([true, true, true, true, true]);
+    expect(allWords().filter((words) => /[\u2018\u2019\u201c\u201d]/.test(words))).toEqual([]);
+  });
+
+  it("a refused start reads the Upload tab's line with the take's next step", () => {
+    // C-R3: the Upload tab's red-line words, where a take's next step differs from choosing the file again.
+    const noAnswer = "The upload couldn't reach the server, so it didn't start. Check your connection, then try again.";
+    const fileRefused = "The server couldn't take this file, so the upload didn't start. You can still download a copy.";
+    const failed = "The upload couldn't start because of a problem on the server. Wait a minute, then try again.";
+    const cases: ReadonlyArray<readonly [string, CreateRefusal | null, string]> = [
+      ["no refusal", null, noAnswer],
+      ["status 0", refusal(0, ""), noAnswer],
+      ["400", refusal(400, "Bad request"), fileRefused],
+      ["401", refusal(401, "Unauthorized"), "You were signed out, so the upload didn't start. Sign in again in a new tab, then try again."],
+      ["403", refusal(403, "Forbidden"), START_REFUSED.notAllowed],
+      ["404", refusal(404, "Not found"), "This lesson couldn't be found, so the upload didn't start. You can still download a copy."],
+      ["413", refusal(413, "Payload too large"), fileRefused],
+      ["429", refusal(429, "Too many requests"), "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again."],
+      ["409, another code", refusal(409, "Conflict", "wrong_state"), failed],
+      ["upload_exists, bad extra", refusal(409, "Conflict", "upload_exists", { assetId: "not-a-uuid" }), START_REFUSED.inProgress],
+      ["too_many_uploads, bad lessons", refusal(409, "Conflict", "too_many_uploads", { lessons: "three" }), START_REFUSED.tooMany],
+      ["503, not available here", refusal(503, "Lecture video is not available on this server."), "Lecture video is not available on this server."],
+      ["503, switched off", refusal(503, "Lecture video is switched off."), "Lecture video is switched off."],
+      ["503, not right now", refusal(503, "Lecture video is not available right now."), "Lecture video is not available right now."],
+      ["503, other text", refusal(503, "Service Unavailable"), failed],
+      ["500", refusal(500, "Internal Server Error"), failed],
+      ["502", refusal(502, ""), failed],
+      // A server line is shown as sent only from the server's own fault statuses.
+      ["400 with a server line", refusal(400, "Lecture video is switched off."), fileRefused],
+    ];
+    expect(cases.map(([name, given]) => [name, takeStartRefusalLine(given)])).toEqual(cases.map(([name, , line]) => [name, line]));
+    expect(TAKE_START_REFUSED).toEqual({
+      signedOut: "You were signed out, so the upload didn't start. Sign in again in a new tab, then try again.",
+      noAnswer, tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again.",
+      lessonGone: "This lesson couldn't be found, so the upload didn't start. You can still download a copy.", fileRefused, failed,
+    });
+  });
+
+  it("the file holds U+00B7 and U+2026 only as escapes", () => {
+    const bytes = readFileSync(WORDS_FILE);
+    expect([...bytes].filter((byte) => byte > 127 || byte === 13)).toEqual([]);
+    const text = bytes.toString("latin1");
+    expect([text.split("\\u00b7").length - 1, text.split("\\u2026").length - 1]).toEqual([1, 1]);
+    // While the strings hold the characters themselves.
+    const beyond = (line: string): readonly number[] => [...line].map((character) => character.codePointAt(0) ?? 0).filter((code) => code > 127);
+    expect([beyond(DOT), beyond(TAKE_FRAME.findingLesson)]).toEqual([[0xb7], [0x2026]]);
+  });
+});

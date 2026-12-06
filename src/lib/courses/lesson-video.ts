@@ -14,7 +14,10 @@ import { isPlaceholder, PLACEHOLDER_VIDEO } from "@/lib/utils";
 
 /** The wizard's step-2 tabs, as the page's VideoMode names them. */
 export type VideoTab = "youtube" | "upload" | "edit" | "ai" | "text" | "code";
-/** The kind of save the tab makes. Record and AI video fill the link until 3.3, so they make link saves. */
+/**
+ * The kind of save the tab makes. AI video fills the link, so it makes link saves; with lecture video on, Record makes
+ * upload saves, as the Upload tab does, since its take uploads into the lesson (plan task 3.3a).
+ */
 export type VideoChoice = "link" | "upload" | "text" | "code";
 /** What a save does with the transcript: sends the box's text, keeps the saved one, or clears it. */
 export type TranscriptRule = "send" | "keep" | "clear";
@@ -35,6 +38,11 @@ export type LessonVideoInput = {
   readonly tab: VideoTab;
   /** Lecture video is on and the uploads provider is ready: the wizard's uploadOn. */
   readonly uploadOn: boolean;
+  /**
+   * The course can take uploads: false in a course that is still an unsaved AI draft, whose Record tab still
+   * teaches the YouTube path (the wizard's allowUploads).
+   */
+  readonly allowUploads: boolean;
   /** The lesson as saved, as the course read gave it or the wizard saved it, or null for one never saved. */
   readonly saved: PictureLesson | null;
   /** The lesson as the uploads provider last read it: a read that answered 200 or 404 sets sentAt, and a 404 sets missing. */
@@ -91,10 +99,15 @@ const WORDS = LESSON_VIDEO_WORDS;
 
 const isTextFormat = (format: Lesson["format"]): format is "reading" | "code-tutorial" => format === "reading" || format === "code-tutorial";
 
-/** The kind of save the tab makes; the Upload tab only with lecture video on, where it shows. */
-function choiceOf(tab: VideoTab, uploadOn: boolean): VideoChoice {
+/**
+ * The kind of save the tab makes. The Upload tab makes upload saves with lecture video on; the Record tab only
+ * when the course can take uploads too, since an unsaved AI draft's Record tab still sends the tutor to the link
+ * tab, and a link typed there is saved from Record as before.
+ */
+function choiceOf(tab: VideoTab, uploadOn: boolean, allowUploads: boolean): VideoChoice {
   if (tab === "text" || tab === "code") return tab;
-  return tab === "upload" && uploadOn ? "upload" : "link";
+  if (tab === "upload") return uploadOn ? "upload" : "link";
+  return tab === "edit" && uploadOn && allowUploads ? "upload" : "link";
 }
 
 /**
@@ -200,7 +213,7 @@ function keptContent(uploadOn: boolean, saved: PictureLesson | null, ready: Save
 
 /** What a save from the wizard sends for the lesson's video, and what the gate, the row and the tab read from it. */
 export function lessonVideoSave(input: LessonVideoInput): LessonVideoSave {
-  const choice = choiceOf(input.tab, input.uploadOn);
+  const choice = choiceOf(input.tab, input.uploadOn, input.allowUploads);
   const ready = readyUpload(input);
   const head = formatAndId(choice, input.saved, ready, input.detectedId);
   const lesson: VideoFields = { ...head, ...fieldsFor(head.format, input.content) };

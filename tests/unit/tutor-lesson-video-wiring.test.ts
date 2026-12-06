@@ -26,7 +26,7 @@ const declared = (root: ts.Node, source: Source, name: string): readonly string[
 
 const WAS_PUBLISHED = "const wasPublished = savedLesson !== null && savedLesson.published !== false;";
 const ON_ITS_WAY = "const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });";
-const VIDEO = "const video = lessonVideoSave({ tab: videoMode, uploadOn, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, "
+const VIDEO = "const video = lessonVideoSave({ tab: videoMode, uploadOn, allowUploads, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, "
   + "onItsWay: videoOnItsWay, answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage } });";
 const SAVED_AT = "const [savedAt, setSavedAt] = useState<number | null>(null);";
 
@@ -130,6 +130,9 @@ describe("what a lesson save sends for its video, in the lesson wizard", () => {
     // Without the followed render, a Try again on a failed first video would leave the row unmet until the next read.
     expect(answerSummary(mutated(PAGE, [["lesson: lessonEntry, renderSince });", "lesson: lessonEntry, renderSince: null });"]])).after)
       .toEqual([ON_ITS_WAY.replace("renderSince })", "renderSince: null })"), VIDEO]);
+    // Without the course's say, an unsaved AI draft's Record tab would make an upload save and drop a link typed in
+    // the link tab (3.3a's review, R3).
+    expect(answerSummary(mutated(PAGE, [["uploadOn, allowUploads, saved", "uploadOn, saved"]])).after).toEqual([ON_ITS_WAY, VIDEO.replace("allowUploads, ", "")]);
   });
 
   it("the save sets aside a read sent before the wizard opened or last saved", () => {

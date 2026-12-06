@@ -11,21 +11,35 @@ import { lessonBrief } from "@/lib/courses/lesson-brief";
 import { cn } from "@/lib/utils";
 import { askConfirm } from "@/components/ui/confirm-dialog";
 import { useSessionHold } from "@/lib/session/session-holds";
+import { browserLeaveTarget, useUploads } from "@/components/layout/uploads-provider";
+import { useLectureVideo } from "@/components/tutor/lecture-video-context";
+import { firstScreenNote, TakePanel } from "@/components/tutor/take-panel";
+import { warnWhile } from "@/lib/uploads/leave-warning";
+import { startTake } from "@/lib/uploads/start-take";
+import {
+  freshSince, lessonFind, takeAfter, takeAsksFirst, takeAtRisk, takeFrame, takePressed, takeReplaces, takeUpload, watchingLesson, NO_TAKE, type TakeState,
+} from "@/lib/uploads/take-frame";
+import { DOT, TAKE_FRAME } from "@/lib/uploads/take-words";
+import { lessonEntryOf } from "@/lib/uploads/upload-tab-frame";
+import { REPLACE_QUESTION } from "@/lib/uploads/upload-words";
 
 /**
  * Lesson recording. The wizard's Record tab (RecordStudio) opens the recorder
  * (VideoRecorder, at /app/tutor/record/) in its own browser tab, where it takes
  * over the whole screen: a tutor records camera only, or their screen with the
- * camera in a corner bubble, then downloads the video, uploads it to YouTube
- * and pastes the link (lessons play from YouTube; the app does not host video).
+ * camera in a corner bubble. With lecture video on, "Use this take for the
+ * lesson" then uploads the take into the lesson from this tab, through the
+ * tab's own uploads provider (plan task 3.3a; TakePanel draws it). With it off,
+ * the tutor downloads the video, uploads it to YouTube and pastes the link.
  *
  * An optional teleprompter scrolls the tutor's script near the top of the
  * screen, close to the camera. When recording the screen it can instead float
  * in a small always-on-top window (see Teleprompter below).
  *
- * The recording is made and kept in the tutor's browser. Nothing is uploaded
- * unless they choose the optional tidy-up, which sends it to the editing
- * service (see VideoEditStudio).
+ * The recording is made and kept in the tutor's browser until it is used for
+ * the lesson or downloaded. With lecture video off, nothing is uploaded unless
+ * they choose the optional tidy-up, which sends it to the editing service (see
+ * VideoEditStudio).
  */
 
 type Mode = "camera" | "screen";
@@ -363,14 +377,22 @@ export function Teleprompter({
 }
 
 export function VideoRecorder({
-  lessonTitle, sessionId, voiceFollowByDefault,
+  lessonTitle, sessionId, lessonId, voiceFollowByDefault,
 }: {
   lessonTitle: string;
   /** Ties this recorder tab to the wizard tab that opened it, so the recording can be handed back. */
   sessionId: string;
+  /** The lesson the take is for, from the link: "" when it names none (plan task 3.3a). Read only with lecture video on. */
+  lessonId: string;
   /** Whether the teleprompter starts with voice follow on, as the page decided on the server. */
   voiceFollowByDefault: boolean;
 }) {
+  // Lecture video as the tutor layout read it (S3), and this tab's own uploads provider, which the take uploads
+  // through (S1). Both hooks run on every render, so the hooks' order never changes.
+  const lectureVideo = useLectureVideo();
+  const uploads = useUploads();
+  // Taken out once, as the uploads object is new on every progress event and the lesson's watch mustn't restart with each.
+  const watchLesson = uploads?.watchLesson ?? null;
   const [mode, setMode] = useState<Mode>("camera");
   const [phase, setPhase] = useState<Phase>("idle");
   const [seconds, setSeconds] = useState(0);
@@ -384,6 +406,16 @@ export function VideoRecorder({
   const [scriptNotes, setScriptNotes] = useState("");
   const [writing, setWriting] = useState(false);
   const [scriptError, setScriptError] = useState<string | null>(null);
+  // The take with lecture video on (plan task 3.3a): when the lesson's first watch began, for the 10-second find; when
+  // the take was stopped, so Use this take decides from a read sent since (S12); the take's upload, card and red line;
+  // a press out; and whether the lesson as saved has a YouTube video, from the wizard's brief (S4).
+  const [watchedAt, setWatchedAt] = useState<number | null>(null);
+  const [stoppedAt, setStoppedAt] = useState<number | null>(null);
+  const [takeState, setTakeState] = useState<TakeState>(NO_TAKE);
+  const [starting, setStarting] = useState(false);
+  const [briefYoutube, setBriefYoutube] = useState(false);
+  // Set on every mount, as Strict Mode mounts twice in development; a press that answers after the tab closed changes nothing.
+  const mountedRef = useRef(false);
   useEffect(() => {
     let found: LessonBrief | null = null;
     try {
@@ -391,6 +423,8 @@ export function VideoRecorder({
       if (saved) found = JSON.parse(saved) as LessonBrief;
     } catch { /* no brief: fall back to the title alone */ }
     setBrief(found);
+    // It only decides whether a take asks U6 m first: the brief carries no authority.
+    setBriefYoutube(found?.savedYoutube === true);
     setScriptMinutes(defaultScriptMinutes(found?.lessonMinutes));
     // Start the note from the lesson wizard's AI note, or a rough brief of step 1.
     const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -497,6 +531,33 @@ export function VideoRecorder({
 
   // The take lives only in this tab's memory, so recording and pausing keep the session alive (plan 3.4).
   useSessionHold(phase === "recording" || phase === "paused");
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  // The lesson as this tab's provider last read it (decision 4): found by a read that answered 200, read until then and
+  // again from Stop, so a found lesson isn't read while its take records. The 10-second find runs from the first watch.
+  const now = Date.now();
+  const lessonEntry = uploads === null ? null : lessonEntryOf(uploads.state, lessonId);
+  const find = lessonFind(lessonId, lessonEntry, watchedAt, now);
+  const watching = watchingLesson({ lectureVideoOn: lectureVideo !== null, lessonId, afterStop: stoppedAt !== null, found: find.kind === "found" });
+  useEffect(() => {
+    if (!watching || watchLesson === null) return undefined;
+    setWatchedAt((current) => current ?? Date.now());
+    return watchLesson(lessonId);
+  }, [watching, watchLesson, lessonId]);
+  // From Stop until the take is uploaded, closing or reloading this tab asks first (decision 6). A listener of its own,
+  // beside the provider's while the take sends; its stop is kept for Back to the lesson's own question (3.3c).
+  const takeEntry = uploads === null ? null : takeUpload(uploads.state, takeState.assetId);
+  const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null, upload: takeEntry });
+  const stopWarningRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!atRisk) return undefined;
+    const stop = warnWhile(browserLeaveTarget());
+    stopWarningRef.current = stop;
+    return stop;
+  }, [atRisk]);
 
   function track(stream: MediaStream) {
     cleanupRef.current.push(() => stream.getTracks().forEach((t) => t.stop()));
@@ -617,8 +678,11 @@ export function VideoRecorder({
       if (blob.size === 0) { setError("Nothing was recorded. Please try again."); setPhase("idle"); return; }
       const file = new File([blob], name, { type });
       setRecording({ file, url: URL.createObjectURL(blob), seconds: secondsRef.current });
-      // Give the lesson's tab a copy, for the optional tidy-up there.
-      if (sessionId && typeof BroadcastChannel !== "undefined") {
+      // Use this take decides only from a read sent from now on (S12).
+      setStoppedAt(Date.now());
+      // Give the lesson's tab a copy, for the optional tidy-up there. With lecture video on, the take uploads from this
+      // tab instead, so no File crosses the channel (R1's note).
+      if (lectureVideo === null && sessionId && typeof BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel(RECORDER_CHANNEL);
         channel.postMessage({ rid: sessionId, file, seconds: secondsRef.current } satisfies RecorderMessage);
         channel.close();
@@ -646,11 +710,32 @@ export function VideoRecorder({
   }
 
   async function recordAgain() {
+    // Not while a press is out: its upload would carry on for a take the tutor discarded.
+    if (starting) return;
     if (!(await askConfirm("Discard this recording and start again? Download it first if you want to keep it.", { confirmLabel: "Discard", danger: true }))) return;
     setRecording(null);
     setError(null);
+    setTakeState(NO_TAKE);
+    setStoppedAt(null);
     setPhase("idle");
   }
+
+  // U6 m's question, as the app's confirm box, Cancel first, asked here in the recorder's tab (recorder.html:431).
+  const askToReplace = () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel });
+  // Use this take for the lesson, or a card's button that starts again (decision 7): one press at a time, clearing the
+  // last card and red line first. A recorder closed meanwhile is told nothing.
+  async function sendTake(replaces: string | null, ask: (() => Promise<boolean>) | null) {
+    if (uploads === null || recording === null || starting) return;
+    setTakeState(takePressed);
+    setStarting(true);
+    const outcome = await startTake(recording, { lessonId, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });
+    if (outcome.kind === "closed") return;
+    setStarting(false);
+    setTakeState((current) => takeAfter(current, outcome));
+  }
+  // The question and what the take replaces come only from a read sent since Stop (S12), which the button waits for.
+  const lessonStatus = find.kind === "found" ? find.status : null;
+  const putTake = () => void sendTake(takeReplaces(lessonStatus), takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);
 
   const live = phase === "ready" || phase === "recording" || phase === "paused";
   const hasScript = script.trim().length > 0;
@@ -665,10 +750,11 @@ export function VideoRecorder({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h1 className="text-lg font-semibold">Record your lesson</h1>
-                <p className="text-sm text-zinc-600">{lessonTitle ? <>For <strong>{lessonTitle}</strong>. </> : null}The recording stays on your computer until you download it.</p>
+                <p className="text-sm text-zinc-600">{lessonTitle ? <>For <strong>{lessonTitle}</strong>. </> : null}{lectureVideo === null ? "The recording stays on your computer until you download it." : TAKE_FRAME.firstScreen}</p>
               </div>
               <button type="button" onClick={closeTab} aria-label="Close the recorder" className="focus-ring rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100"><X className="h-4 w-4" /></button>
             </div>
+            {lectureVideo !== null && firstScreenNote(find)}
             <div role="radiogroup" aria-label="What to record" className="grid gap-2 sm:grid-cols-2">
               {([
                 { key: "camera", icon: Camera, title: "Camera", hint: "You, talking to the camera", enabled: true },
@@ -773,7 +859,7 @@ export function VideoRecorder({
               {mode === "screen"
                 ? <>Switch to the window you&apos;re presenting and come back here to stop. The floating window {prompterOnTop || !prompter ? "stays on top in Chrome and Edge" : "is a normal window in this browser, so keep it in front"}; share a window or tab, not your entire screen, or it will be recorded too.</>
                 : phase === "ready" ? "Check the picture and your microphone, then start when you're ready." : hasScript ? "Your script only shows here. It is not part of the recording." : "Recording your camera and microphone."}
-              {seconds >= LONG_RECORDING_SECONDS && <span className="text-amber-300"> This is a long recording: stop and download it soon, it is kept in your browser&apos;s memory until you do.</span>}
+              {seconds >= LONG_RECORDING_SECONDS && <span className="text-amber-300"> {lectureVideo === null ? "This is a long recording: stop and download it soon, it is kept in your browser's memory until you do." : TAKE_FRAME.longRecording}</span>}
             </p>
           </div>
         </>
@@ -787,7 +873,17 @@ export function VideoRecorder({
         prompter.document.body
       )}
 
-      {phase === "review" && recording && (
+      {phase === "review" && recording && lectureVideo !== null && (
+        <TakePanel
+          frame={takeFrame({ card: takeState.card, upload: takeEntry, find, starting, fresh: freshSince(lessonEntry, stoppedAt), linkTitle: lessonTitle })}
+          take={{ url: recording.url, fileName: recording.file.name, line: clock(recording.seconds) + DOT + formatBytes(recording.file.size) }}
+          now={now} refusal={takeState.refusal}
+          onUse={putTake} onUseInstead={(otherAssetId) => void sendTake(otherAssetId, null)} onKeepOther={() => setTakeState(NO_TAKE)}
+          onTryAgain={(assetId) => void sendTake(assetId, null)} onBack={closeTab} onRecordAgain={recordAgain} onClose={closeTab}
+        />
+      )}
+
+      {phase === "review" && recording && lectureVideo === null && (
         <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
           <div className="w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl">
             <p className="text-sm font-semibold">Your recording <span className="font-normal text-zinc-500">· {clock(recording.seconds)} · {formatBytes(recording.file.size)}</span></p>
@@ -816,9 +912,14 @@ export function VideoRecorder({
   );
 }
 
-/** The wizard's Record tab: opens the recorder in its own tab, and offers the optional tidy-up for what comes back. */
+/**
+ * The wizard's Record tab: opens the recorder in its own tab, and offers the optional tidy-up for what comes back. With
+ * lecture video on, the wizard hands it the lesson's id: the link names the lesson, opening it tells the wizard, and the
+ * YouTube steps go, as the take uploads from the recorder's tab (plan task 3.3a).
+ */
 export function RecordStudio({
   lessonTitle, courseSlug, jobId, onJobChange, onReadyToLink, onVideoPosted, lessonDescription = "", lessonSection = "", lessonMinutes = null, courseTitle = "", aiNote = "",
+  lessonId, savedYoutube, onOpen,
 }: {
   lessonTitle: string;
   courseSlug: string;
@@ -834,6 +935,12 @@ export function RecordStudio({
   onJobChange: (id: number | null) => void;
   onReadyToLink: () => void;
   onVideoPosted: (videoId: string) => void;
+  /** The wizard's lesson id, with lecture video on and uploads allowed: the recorder uploads its take into it. */
+  lessonId?: string;
+  /** The lesson as saved has a YouTube video, so the recorder asks U6 m before a take replaces it. */
+  savedYoutube?: boolean;
+  /** Called as the recorder opens from its link, so the wizard can save a never-saved lesson as a draft meanwhile. */
+  onOpen?: () => void;
 }) {
   // Links this tab to the recorder tab it opens.
   const [sessionId] = useState(() => Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -868,12 +975,14 @@ export function RecordStudio({
 
   // The recorder opens in another tab; leave it the lesson's details (same browser only, nothing is sent anywhere).
   useEffect(() => {
-    const brief: LessonBrief = { title: lessonTitle.trim(), description: lessonDescription.trim(), courseTitle: courseTitle.trim(), section: lessonSection.trim(), lessonMinutes, notes: aiNote.trim() };
+    const brief: LessonBrief = { title: lessonTitle.trim(), description: lessonDescription.trim(), courseTitle: courseTitle.trim(), section: lessonSection.trim(), lessonMinutes, notes: aiNote.trim(), savedYoutube: savedYoutube === true };
     try { window.localStorage.setItem(lessonBriefKey(sessionId), JSON.stringify(brief)); } catch { /* storage unavailable: the recorder falls back to the title */ }
-  }, [sessionId, lessonTitle, lessonDescription, lessonSection, lessonMinutes, courseTitle, aiNote]);
+  }, [sessionId, lessonTitle, lessonDescription, lessonSection, lessonMinutes, courseTitle, aiNote, savedYoutube]);
   useEffect(() => () => { try { window.localStorage.removeItem(lessonBriefKey(sessionId)); } catch { /* nothing to clear */ } }, [sessionId]);
 
-  const recorderHref = `/app/tutor/record/?rid=${sessionId}&title=${encodeURIComponent(lessonTitle.trim().slice(0, 120))}`;
+  // With lecture video on, the link names the lesson, for the recorder to find and upload its take into.
+  const lessonParam = lessonId === undefined ? "" : `&lesson=${encodeURIComponent(lessonId)}`;
+  const recorderHref = `/app/tutor/record/?rid=${sessionId}&title=${encodeURIComponent(lessonTitle.trim().slice(0, 120))}${lessonParam}`;
 
   if (tidy) {
     return (
@@ -900,17 +1009,21 @@ export function RecordStudio({
           You can add a teleprompter script there too, or have AI draft one from this lesson&apos;s title and description.
         </p>
         <a
-          href={recorderHref} target="_blank" rel="opener"
+          href={recorderHref} target="_blank" rel="opener" onClick={onOpen}
           className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90"
         >
           <Camera className="h-4 w-4" />{received ? "Record again" : "Open the recorder"}<ExternalLink className="h-3.5 w-3.5 opacity-80" />
         </a>
-        <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-600">
-          <li>Record, then download the video from the recorder.</li>
-          <li>Upload it to your YouTube channel (public or unlisted).</li>
-          <li>Come back here and paste its YouTube link.</li>
-        </ol>
-        <Button type="button" size="sm" variant="outline" onClick={onReadyToLink}><Youtube className="h-4 w-4" />Paste the YouTube link</Button>
+        {lessonId === undefined && (
+          <>
+            <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-600">
+              <li>Record, then download the video from the recorder.</li>
+              <li>Upload it to your YouTube channel (public or unlisted).</li>
+              <li>Come back here and paste its YouTube link.</li>
+            </ol>
+            <Button type="button" size="sm" variant="outline" onClick={onReadyToLink}><Youtube className="h-4 w-4" />Paste the YouTube link</Button>
+          </>
+        )}
       </div>
 
       {received && (

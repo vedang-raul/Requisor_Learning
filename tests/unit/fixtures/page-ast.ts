@@ -123,3 +123,22 @@ export const importedNames = (source: ts.SourceFile, from: string): readonly str
     const names = importClause?.namedBindings;
     return names !== undefined && ts.isNamedImports(names) ? names.elements.filter((element) => !element.isTypeOnly).map((element) => element.name.text) : [];
   });
+
+// Added for plan task 3.3a's wiring checks, after tutor-upload-tab-wiring.test.ts's own guardOf (that file keeps its
+// copy), so the recorder's and the Record tab's tests can read the condition an element shows under.
+
+/** The condition of the nearest && or ?: between a node and the container, as written; !(...) for a ?:'s else; null for none. */
+export function guardOf(node: ts.Node, container: ts.Node, source: ts.SourceFile): string | null {
+  let child: ts.Node = node;
+  for (const parent of ancestorsOf(node)) {
+    if (parent === container) return null;
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && child === parent.right) {
+      return written(parent.left, source);
+    }
+    if (ts.isConditionalExpression(parent) && child !== parent.condition) {
+      return child === parent.whenTrue ? written(parent.condition, source) : `!(${written(parent.condition, source)})`;
+    }
+    child = parent;
+  }
+  return null;
+}

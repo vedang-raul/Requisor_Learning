@@ -510,9 +510,10 @@ describe("the Upload video tab in the lesson wizard", () => {
   it("the automatic save is one wizard function, used only for a never-saved lesson", () => {
     const page = parsePage(PAGE);
     expect(bodyOf(page, "LessonWizard", "saveDraft")).toEqual(SAVE_DRAFT);
-    expect(usesIn(page, "saveDraft")).toEqual(["prepareUpload: needsDraft ? saveDraft : null"]);
+    // The pick and the recorder's opener (plan task 3.3a), each only for a never-saved lesson.
+    expect(usesIn(page, "saveDraft")).toEqual(["openRecorder: saveDraft(null)", "prepareUpload: needsDraft ? saveDraft : null"]);
     // Handed on for every lesson, it would save a saved lesson's step 1 over it as a draft.
-    expect(usesIn(mutated(PAGE, [["saveDraft: needsDraft ? saveDraft : null,", "saveDraft,"]]), "saveDraft")).toEqual(["prepareUpload: saveDraft"]);
+    expect(usesIn(mutated(PAGE, [["saveDraft: needsDraft ? saveDraft : null,", "saveDraft,"]]), "saveDraft")).toEqual(["openRecorder: saveDraft(null)", "prepareUpload: saveDraft"]);
     // A save that answers after the wizard closed changes nothing on it.
     expect(bodyOf(mutated(PAGE, [["if (outcome === \"saved\" && openRef.current) {", "if (outcome === \"saved\") {"]]), "LessonWizard", "saveDraft")[4])
       .toBe("if (outcome === \"saved\") { setSavedHere(draft); setDraftMade(true); }");

@@ -7,7 +7,9 @@
 // the composed cards), and names the upload an end card's pick replaces. 3.2d2 draws a failed video (U6 g),
 // one found too long while processing (U6 b), a Try again's render until a read since (U4) and U6 k's card,
 // says who may Remove an upload in U4 (C23), and asks U6 m only when learners would switch (S1). A pending
-// upload still taking parts falls through to U1 until 3.2d3 draws it.
+// upload still taking parts falls through to U1 until 3.2d3 draws it. 3.3a counts the tutor's own take uploading
+// from the recorder tab as on its way for the publish row, though this tab still draws U1 for it, and splits
+// lessonHasVideo into its saved and status halves for the recorder.
 import type { AssetStatus } from "@/lib/media/types";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, PendingUpload, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
@@ -202,15 +204,26 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
 }
 
 /**
- * Whether a video is on its way, for U7's publish row: the tab would show U2 or U4. The tab's own state
- * (a card, a pick preparing, a save) hides no upload, so the frame is read without it.
+ * The tutor's own take still taking parts from the recorder's tab (plan task 3.3a, decision 2): a pending recording,
+ * theirs, awaiting_upload or uploading, and not past its 3 days. Another tutor's reads as missing (the product
+ * owner's Q10 ruling), and the recorder's tab holds the take's entry, so this tab knows it only from the status read.
+ */
+function recordingOnItsWay(status: LessonStatus | null): boolean {
+  const pending = status?.pending ?? null;
+  return pending !== null && pending.source === "recording" && pending.mine && UNFINISHED.has(pending.status) && !pending.expired;
+}
+
+/**
+ * Whether a video is on its way, for U7's publish row: the tab would show U2 or U4, or the tutor's own take is
+ * uploading from the recorder's tab (3.3a), which the tab draws as U1 all the same. The tab's own state (a card, a
+ * pick preparing, a save) hides no upload, so the frame is read without it.
  */
 export function uploadUnderWay(input: Pick<FrameInput, "allowUploads" | "savedLesson" | "entries" | "lesson" | "renderSince">): boolean {
   // This tab's refused or canceled upload draws only its own end card, or nothing: whether the lesson has a
   // video on its way is the answer beneath it, such as the upload that replaced this tab's from elsewhere.
   const entries = input.entries.filter((entry) => entry.state !== "refused" && entry.state !== "canceled");
   const { kind } = uploadTabFrame({ ...input, entries, card: null, preparing: false, saving: false });
-  return kind === "uploading" || kind === "processing";
+  return kind === "uploading" || kind === "processing" || (input.allowUploads && recordingOnItsWay(input.lesson?.status ?? null));
 }
 
 export type StepState = "done" | "active" | "todo";
@@ -276,15 +289,26 @@ export function renderSinceOf(state: UploadsState, lessonId: string): number | n
   return render !== null && render.lessonId === lessonId ? render.requestedAt : null;
 }
 
+/** The saved half of lessonHasVideo: a saved video lesson with a YouTube link (learners see none on a text or code lesson). */
+export function savedYoutubeVideo(saved: Pick<Lesson, "format" | "youtubeId"> | null): boolean {
+  return saved !== null && isVideoFormat(saved.format) && !isPlaceholder(saved.youtubeId);
+}
+
 /**
- * Whether a pick would replace a video learners would switch from, so U6 m asks first (S1): a saved video lesson
- * with a YouTube link (learners see none on a text or code lesson), any live video, or a pending upload that is
- * uploaded or processing, which goes live once ready. Not one still taking parts, for which U6 k asks instead,
- * nor a failed, rejected or expired one, which never goes live. A never-saved lesson never asks.
+ * The status half of lessonHasVideo: any live video, or a pending upload that is uploaded or processing, which goes
+ * live once ready. Not one still taking parts, for which U6 k asks instead, nor a failed, rejected or expired one,
+ * which never goes live.
  */
-export function lessonHasVideo(saved: Pick<Lesson, "format" | "youtubeId"> | null, status: LessonStatus | null): boolean {
-  if (saved === null) return false;
-  if (isVideoFormat(saved.format) && !isPlaceholder(saved.youtubeId)) return true;
+export function statusHasVideo(status: LessonStatus | null): boolean {
   const pending = status?.pending ?? null;
   return (status?.live ?? null) !== null || pending?.status === "uploaded" || pending?.status === "processing";
+}
+
+/**
+ * Whether a pick would replace a video learners would switch from, so U6 m asks first (S1): either half. A
+ * never-saved lesson never asks. Split in two for the recorder (plan task 3.3a, decision 3), which gets the saved
+ * half from the lesson tab's brief and reads the status half itself.
+ */
+export function lessonHasVideo(saved: Pick<Lesson, "format" | "youtubeId"> | null, status: LessonStatus | null): boolean {
+  return saved !== null && (savedYoutubeVideo(saved) || statusHasVideo(status));
 }
