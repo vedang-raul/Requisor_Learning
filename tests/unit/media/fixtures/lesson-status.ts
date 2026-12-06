@@ -1,10 +1,12 @@
-// The lesson status route's tests (build 2.6b; pre-flight C41 to C43; E1's E3): its read of the
-// lesson's media rows, the request and its path parameters. The pending upload is the reconcile
-// fixtures' asset, render and job, so a test hands this read and the reconcile's statements to
-// fixtures/reconcile.ts' setUp as one database, through its answers field. The live video is
-// another asset, unless newVersionRow makes the reconcile fixtures' asset live with a new version.
+// The lesson status route's tests (build 2.6b; pre-flight C41 to C43; E1's E3; task 5.2s): its read
+// of the lesson's media rows and of the live video's captions, the request and its path
+// parameters. The pending upload is the reconcile fixtures' asset, render and job, so a test hands
+// this read and the reconcile's statements to fixtures/reconcile.ts' setUp as one database,
+// through its answers field. The live video is another asset, unless newVersionRow makes the
+// reconcile fixtures' asset live with a new version.
 import { createHash } from "node:crypto";
 import type { KeptSpan } from "@/lib/media/clips";
+import { CAPTION_SQL } from "./captions";
 import { OTHER_RENDER_ID } from "./hls-playlists";
 import { getRequest } from "./playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, steps, type Run } from "./reconcile";
@@ -16,6 +18,8 @@ export { LESSON };
 export const STATE = "SELECT l.title, c.title AS course_title";
 /** go-live's statement that clears a pending upload whose go-live checks failed (C43). */
 export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
+/** listCaptions' statement, which the status read runs for a ready live video's captions (task 5.2s). */
+export const CAPTIONS = CAPTION_SQL.list;
 
 /** The default live video's original, apart from the pending upload's. */
 export const LIVE_SOURCE_KEY = `dev-test/assets/${LIVE_ASSET}/source.webm`;
@@ -52,14 +56,15 @@ export const NO_PENDING: Row = Object.freeze({
 });
 
 /**
- * The status read's row: the lesson's live video is a ready recording of its own, with no new
- * version, and its pending upload's newest render is submitted with its claim free, so a read
- * reconciles it.
+ * The status read's row: the lesson's live video is a ready recording of its own on its first
+ * version, a transcode, with no new version, and its pending upload's newest render is submitted
+ * with its claim free, so a read reconciles it.
  */
 export const stateRow = (changes: Row = {}): Row => Object.freeze({
   title: "Week 1", course_title: "Intro",
   live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 754_000,
-  live_id: LIVE_ASSET, live_source_key: LIVE_SOURCE_KEY, live_current_render_id: OTHER_RENDER, ...NO_NEW_VERSION,
+  live_id: LIVE_ASSET, live_source_key: LIVE_SOURCE_KEY, live_current_render_id: OTHER_RENDER, live_current_kind: "transcode",
+  ...NO_NEW_VERSION,
   pending_id: ASSET_ID, pending_status: "processing", pending_source: "file", pending_file_name: "lecture.mp4",
   pending_size_bytes: "6442450944", pending_created_at: CREATED, pending_owner_user_id: OWNER, pending_source_key: SOURCE_KEY,
   pending_expired: false, uploaded_bytes: "6442450944",
@@ -113,9 +118,10 @@ export const statusRequest = (lessonId: string = LESSON, host?: string): Request
 export const paramsFor = (lessonId: string = LESSON): { readonly params: Promise<{ lessonId: string }> } =>
   ({ params: Promise.resolve({ lessonId }) });
 
-/** The run's steps, with the status read and go-live's refusal named as well as the reconcile's statements. */
+/** The run's steps, with the status read, the caption list and go-live's refusal named as well as the reconcile's statements. */
 export const routeSteps = (run: Run): readonly string[] => steps(run).map((step) => {
   if (step.startsWith(STATE)) return "STATE";
+  if (step.startsWith(CAPTIONS)) return "CAPTIONS";
   return step.startsWith(REFUSE) ? "REFUSE" : step;
 });
 

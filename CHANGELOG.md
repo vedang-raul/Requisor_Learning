@@ -119,6 +119,11 @@ two on `media_renders`, one on `lesson_media`) and a check on `media_audit` that
 given for every refused attach and for nothing else (additive; the app also creates them on
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
+Database: a new table for lecture video's captions, `media_captions`: one row per video and
+language, with a unique file id and a check on the caption count (additive; the app also
+creates it on first use, and `npm run db:migrate` creates it too). Only the caption upload
+route writes to it, and no screen calls that route yet. Nothing existing changes.
+
 ### Fixed
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording or paused, no open tab signs you out for inactivity, and your sign-in

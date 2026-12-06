@@ -26,7 +26,7 @@ import { initialPlayerState, playerReducer, viewOf, type PlayerAction, type Play
 import { PLAYER_WORDS } from "@/lib/player/player-words";
 import type { ClockReading } from "@/lib/player/renewal";
 import {
-  DUE, NEW_VERSION, NOT_YET_DUE, OPENED, POSTER, SECOND, STOPPED_INSTANCE, VERSION,
+  CAPTIONS, DUE, NEW_VERSION, NOT_YET_DUE, OPENED, POSTER, SECOND, STOPPED_INSTANCE, VERSION,
   after, answer, idle, okAt, refusal, refused, renewing, report, rereading, run, watching,
 } from "./fixtures/player-state-fixtures";
 
@@ -453,10 +453,10 @@ describe("UploadedVideo", () => {
     expect(boundaryOf(renderOnce().tree).key).toBe("1");
   });
 
-  it("passes the poster with ?v= and the lesson title", () => {
-    const state = idle();
+  it("passes the poster with ?v=, the lesson title and the session's captions", () => {
+    const state = run(initialPlayerState(), answer(1, okAt(OPENED, { captions: CAPTIONS })), report({ kind: "ready" }));
     mount(state);
-    expect(playerOf(renderOnce().tree)).toStrictEqual({ playback: state.playback, link: expect.any(Object), poster: POSTER_NOW, title: TITLE });
+    expect(playerOf(renderOnce().tree)).toStrictEqual({ playback: state.playback, link: expect.any(Object), poster: POSTER_NOW, title: TITLE, captions: CAPTIONS });
     // Without a poster, none: the video shows black until it plays.
     mount(run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));
     expect(playerOf(renderOnce().tree).poster).toBeUndefined();

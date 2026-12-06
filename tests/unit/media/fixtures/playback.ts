@@ -11,6 +11,7 @@ import type { Who } from "@/lib/server/media/authorization";
 import { issuePlaybackToken, type IssuedPlaybackToken, type PlaybackGrant } from "@/lib/server/media/playback-token";
 import { getMediaSettings, resetMediaSettingsForTests, type MediaSettings } from "@/lib/server/media/settings";
 import { learner, watchRow } from "./authorization";
+import { CAPTION_SQL } from "./captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, readPlaylist } from "./hls-playlists";
 import { LESSON, poolAnswers, type Answers, type FakeClient, type Row } from "./repository";
 import { TEST_WRAP_SECRET, useSettingsInProcessEnv } from "./settings";
@@ -34,7 +35,10 @@ export const MEDIA_PLAYLISTS: Readonly<Record<string, string>> = Object.freeze(
   Object.fromEntries(RENDITIONS.map((name) => [name, readPlaylist(name)])),
 );
 
-/** A row of getLiveMedia's query for the lesson's live asset and its current render. */
+/**
+ * A row of getLiveMedia's query for the lesson's live asset and its current render: a first
+ * transcode unless a test makes it an edit's render (render_kind "edit").
+ */
 export const liveRow = (changes: Row = {}): Row => ({
   asset_id: ASSET_ID,
   render_id: RENDER_ID,
@@ -43,6 +47,7 @@ export const liveRow = (changes: Row = {}): Row => ({
   renditions: [...RENDITIONS],
   content_key_wrapped: WRAPPED_KEY,
   poster_key: POSTER_KEY,
+  render_kind: "transcode",
   ...changes,
 });
 
@@ -53,6 +58,8 @@ export const SQL = Object.freeze({
   limit: "INSERT INTO ai_rate_limits",
   retry: "SELECT GREATEST(1, CEIL(",
   audit: "INSERT INTO media_audit",
+  /** listCaptions' statement, which the session runs for the live video's caption tracks (task 5.1c). */
+  captions: CAPTION_SQL.list,
 });
 
 export type PoolSetup = {
@@ -62,16 +69,19 @@ export type PoolSetup = {
   readonly live?: Row | null;
   /** Whether the shared limiter finds the person over the route's limit. */
   readonly limited?: boolean;
+  /** listCaptions' rows, in the order the statement gives them; none unless a test lists some. */
+  readonly captions?: readonly Row[];
 };
 
 /** Makes the shared pool answer the routes' statements; any other statement gets no rows. */
-export function answerPool({ watch = watchRow(), live = liveRow(), limited = false }: PoolSetup = {}): FakeClient {
+export function answerPool({ watch = watchRow(), live = liveRow(), limited = false, captions = [] }: PoolSetup = {}): FakeClient {
   const answers: Answers = [
     [SQL.watch, watch === null ? [] : [watch]],
     [SQL.live, live === null ? [] : [live]],
     [SQL.limit, limited ? [] : [{ allowed: true, retry_ms: 0 }]],
     [SQL.retry, [{ retry_ms: 42_000 }]],
     [SQL.audit, []],
+    [SQL.captions, captions],
   ];
   return poolAnswers(answers);
 }

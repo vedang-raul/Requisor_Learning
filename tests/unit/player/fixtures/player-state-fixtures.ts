@@ -5,8 +5,9 @@
 // the playback its hls.js instance was started with: report() leaves that to run, which names the
 // playback of the state the report reaches, and reportFrom names one outright. Task 4.2.12b moved
 // security review F2's skewed clocks here from player-state.test.ts, to keep it under 800 lines.
+// Task 5.1d gave sessions their caption tracks, none unless a test lists some.
 import type { Playback, PlayerReport } from "@/lib/player/hls-controller";
-import type { PlaybackSession, SessionResult } from "@/lib/player/playback-session";
+import type { PlaybackSession, SessionCaption, SessionResult } from "@/lib/player/playback-session";
 import { initialPlayerState, playerReducer, type PlayerAction, type PlayerState } from "@/lib/player/player-state";
 import type { ClockReading } from "@/lib/player/renewal";
 import { PLAYLIST_SRC } from "./fake-hls";
@@ -33,11 +34,18 @@ export const THIRD_VERSION = "00112233445566ab";
 export const POSTER = "/api/media/lessons/lesson-1/poster/";
 // The master playlist under a later session's token.
 export const RENEWED_SRC = "/api/media/play/eyJ2IjoyfQ.c2lnbmF0dXJl/master.m3u8";
+/** Two caption tracks as readPlaybackSession lets them through: each at the caption route, with a ?v=. */
+export const CAPTIONS: readonly SessionCaption[] = Object.freeze([
+  Object.freeze({ language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef" }),
+  Object.freeze({ language: "fr", label: "French", src: "/api/media/lessons/lesson-1/captions/fr/?v=fedcba9876543210" }),
+]);
 
 export type SessionSettings = {
   readonly src?: string;
   readonly version?: string;
   readonly poster?: string | null;
+  /** Its caption tracks; none unless a test lists some. */
+  readonly captions?: readonly SessionCaption[];
   /** When the server issued it, on the server's clock. */
   readonly issued?: number;
   /** How long its token lasts, in seconds. */
@@ -45,8 +53,10 @@ export type SessionSettings = {
 };
 
 /** A session as readPlaybackSession lets it through, with expiresAt written as the route writes it. */
-export const session = ({ src = PLAYLIST_SRC, version = VERSION, poster = POSTER, issued = SERVER_NOW, lasts = 600 }: SessionSettings = {}): PlaybackSession =>
-  Object.freeze({ src, poster, version, expiresAt: new Date(issued + lasts * SECOND).toISOString() });
+export const session = ({
+  src = PLAYLIST_SRC, version = VERSION, poster = POSTER, captions = [], issued = SERVER_NOW, lasts = 600,
+}: SessionSettings = {}): PlaybackSession =>
+  Object.freeze({ src, poster, captions, version, expiresAt: new Date(issued + lasts * SECOND).toISOString() });
 
 export const ok = (answered: PlaybackSession, serverNow: number | null): SessionResult => ({ kind: "ok", session: answered, serverNow });
 /** The route's answer at the reading given, from a server whose clock agrees with the learner's. */

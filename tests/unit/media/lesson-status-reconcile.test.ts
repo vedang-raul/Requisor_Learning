@@ -30,7 +30,7 @@ import {
 } from "./fixtures/reconcile";
 import { COURSE, LIVE_ASSET, OLD_ASSET, OWNER, resetPool, type Answers, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment, type CannedResponse } from "./fixtures/s3";
-import { restoreSettingsVariables } from "./fixtures/settings";
+import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
 const mockClientOptions: ClientOptionsHolder = { current: {} };
 jest.mock("@/lib/media/s3-client", () => {
@@ -48,6 +48,10 @@ jest.mock("@/lib/media/jobs", () => {
 isolateAwsEnvironment();
 restoreSettingsVariables();
 useRouteEnvironment();
+// Captions off, after useRouteEnvironment's settings and before any request reads them, so no read
+// here lists captions and the exact step lists below hold, a settings reset mid-test included.
+// lesson-status-captions.test.ts covers the list after a reconcile (task 5.2s).
+beforeEach(() => useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" }));
 const output = captureConsole();
 
 beforeEach(() => {
@@ -62,7 +66,10 @@ const CHECK = [SQL.markChecked, SQL.limit, GET_JOB];
 const FAIL_STEPS = ["BEGIN", SQL.lock, SQL.moveRender, SQL.moveAsset, "COMMIT"];
 const GO_LIVE_START = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, SQL.checks, SQL.ownerRow];
 const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
-const OLD_LIVE = { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null };
+const OLD_LIVE = {
+  status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
+  captions: null, captionLengthMs: null,
+};
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
   stateRow({ pending_status: "failed", render_status: "error", render_error_code: code, render_claimable: false });
@@ -123,7 +130,10 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
     const response = await get();
     expect(await response.json()).toEqual({
       lesson: LESSON_PART,
-      live: { status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null },
+      live: {
+        status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null,
+        captions: null, captionLengthMs: null,
+      },
       pending: null,
     });
     expect(routeSteps(run)).toEqual([
@@ -162,7 +172,8 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
 
   it("E3: checks the live video's new version when due and, on COMPLETE, flips it live", async () => {
     const flipped = newVersionRow({
-      live_duration_ms: NEW_LENGTH, live_current_render_id: RENDER_ID, live_render_status: "complete", live_render_claimable: false,
+      live_duration_ms: NEW_LENGTH, live_current_render_id: RENDER_ID, live_current_kind: "edit", live_render_status: "complete",
+      live_render_claimable: false,
     });
     const run = setUp(mockClientOptions, [completeJob(NEW_LENGTH), ...outputReplies()], {
       lessonRow: LIVE_ROW, answers: [...READY, [STATE, reads(newVersionRow(), flipped)]],
@@ -170,7 +181,10 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
     const response = await get();
     expect(await response.json()).toEqual({
       lesson: LESSON_PART,
-      live: { status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null },
+      live: {
+        status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null,
+        captions: null, captionLengthMs: null,
+      },
       pending: null,
     });
     expect(routeSteps(run)).toEqual([

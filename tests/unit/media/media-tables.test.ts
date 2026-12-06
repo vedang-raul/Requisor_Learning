@@ -6,6 +6,7 @@ import {
   ASSET_TRANSITIONS, INITIAL_ASSET_STATUS, INITIAL_RENDER_STATUS, RENDER_TRANSITIONS, TERMINAL_RENDER_STATUSES, type Transition,
 } from "@/lib/media/state";
 import { ASSIGNMENT_NDA_TABLES, MEDIA_TABLES } from "@/lib/server/feature-tables";
+import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX } from "@/lib/server/media/fields";
 
 // Every fresh copy of the db module hands out the client the case set up, so a catalog loaded
 // inside jest.isolateModules talks to it too. Nothing here reaches a database.
@@ -133,6 +134,18 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     `detail VARCHAR(40) NULL CHECK (detail IS NULL OR detail IN (${quoted(REFUSAL_DETAILS)}))`,
     AUDIT_DETAIL_CHECK,
   ],
+  media_captions: [
+    "asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE",
+    "language VARCHAR(16) NOT NULL",
+    "label VARCHAR(40) NOT NULL",
+    "source VARCHAR(16) NOT NULL CHECK (source IN ('upload','transcribe'))",
+    "file_id UUID NOT NULL UNIQUE",
+    "cue_count INT NOT NULL CHECK (cue_count BETWEEN 1 AND 20000)",
+    "uploaded_by INT NULL REFERENCES users(id) ON DELETE SET NULL",
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+    "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+    "PRIMARY KEY (asset_id, language)",
+  ],
   lesson_media: [
     "lesson_id VARCHAR(120) PRIMARY KEY",
     "course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE",
@@ -174,6 +187,7 @@ describe("MEDIA_TABLES", () => {
       "CREATE INDEX IF NOT EXISTS media_renders_asset_idx ON media_renders",
       "CREATE UNIQUE INDEX IF NOT EXISTS media_renders_one_active_idx ON media_renders",
       "CREATE TABLE IF NOT EXISTS media_audit",
+      "CREATE TABLE IF NOT EXISTS media_captions",
       "CREATE TABLE IF NOT EXISTS lesson_media",
       "CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON lesson_media",
     ]);
@@ -187,7 +201,7 @@ describe("MEDIA_TABLES", () => {
   });
 
   it("drops, truncates and alters nothing: every statement creates", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(9);
+    expect(MEDIA_STATEMENTS).toHaveLength(10);
     expect(MEDIA_STATEMENTS.filter((statement) => !statement.startsWith("CREATE "))).toEqual([]);
     expect(MEDIA_TABLES).not.toMatch(/\b(?:DROP|TRUNCATE|ALTER)\b/i);
     expect(MEDIA_TABLES).not.toContain("$$");
@@ -195,12 +209,12 @@ describe("MEDIA_TABLES", () => {
 
   it("creates every table and index only if it does not exist yet", () => {
     const creates = [...MEDIA_TABLES.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?(\w+)\s+(IF\s+NOT\s+EXISTS\s)?/gi)];
-    expect(creates).toHaveLength(9);
+    expect(creates).toHaveLength(10);
     expect(creates.filter(([, kind, guard]) => !/^(?:TABLE|INDEX)$/i.test(kind) || !guard).map(([text]) => text)).toEqual([]);
   });
 
   it("is in scripts/migrate.js too, statement for statement, once each, in order, after users and courses", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(9);
+    expect(MEDIA_STATEMENTS).toHaveLength(10);
     // Both files hold their SQL in template literals, so these would end or interpolate it.
     expect(MEDIA_TABLES).not.toMatch(/`|\$\{/);
     const migrate = migrateSql();
@@ -214,6 +228,11 @@ describe("MEDIA_TABLES", () => {
 
   it("deletes a course's lesson_media rows with the course", () => {
     expect(column("lesson_media", "course_slug")).toBe("course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE");
+  });
+
+  it("deletes an asset's caption rows with the asset and keeps them when the uploader goes", () => {
+    expect(column("media_captions", "asset_id")).toBe("asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE");
+    expect(column("media_captions", "uploaded_by")).toBe("uploaded_by INT NULL REFERENCES users(id) ON DELETE SET NULL");
   });
 
   it("makes both pointers UNIQUE and writes their CHECK with <>, which lets a row with both empty pass", () => {
@@ -255,6 +274,11 @@ describe("MEDIA_TABLES", () => {
     expect(containers).toEqual(["mkv", "mov", "mp4", "webm"]);
     expect(containers.filter((value) => !isContainer(value))).toEqual([]);
     expect(column("media_upload_parts", "part_number")).toContain(`CHECK (part_number BETWEEN 1 AND ${S3_MAX_PARTS})`);
+  });
+
+  it("accepts only the cue counts and caption names the caption checks accept", () => {
+    expect(column("media_captions", "cue_count")).toContain(`CHECK (cue_count BETWEEN 1 AND ${CAPTION_CUES_MAX})`);
+    expect(column("media_captions", "label")).toBe(`label VARCHAR(${CAPTION_LABEL_MAX}) NOT NULL`);
   });
 });
 

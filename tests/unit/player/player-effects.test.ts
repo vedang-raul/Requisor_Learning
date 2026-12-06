@@ -83,6 +83,7 @@ const CLOCK: RenewalClock = renewalClock("2026-12-03T17:10:00.000Z", SERVER_NOW,
 const SESSION: PlaybackSession = {
   src: PLAYLIST_SRC,
   poster: "/api/media/lessons/lesson-1/poster/",
+  captions: [],
   expiresAt: "2026-12-03T17:10:00.000Z",
   version: "0123456789abcdef",
 };

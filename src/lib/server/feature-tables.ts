@@ -103,6 +103,13 @@ export const UNIVERSITY_THEME_TABLES = `
  *   attach_refused rows only, and always there, as audit.ts does; neither side can be NULL.
  * - pg returns BIGINT and BIGSERIAL values as strings: readers convert them with Number and
  *   check Number.isSafeInteger.
+ * - media_captions lists an asset's caption files, one per language; the text itself is in the
+ *   delivery bucket under captionKey. It has no render id, status or Transcribe job name:
+ *   automatic captions will keep their jobs in a table of their own, and source already allows
+ *   'transcribe', so no ALTER is ever needed. file_id doubles as the caption's revision: every
+ *   save writes a new UNIQUE UUID, so a check for a stale edit needs no later column, which
+ *   MEDIA_TABLES could not add anyway. ON DELETE CASCADE covers a hard delete only. No path
+ *   deletes a ready asset yet; the Stage C sweep that will must delete its caption objects too.
  * No backtick and no dollar-brace here: scripts/migrate.js holds the same statements in a
  * template literal.
  */
@@ -163,6 +170,18 @@ export const MEDIA_TABLES = `
       lesson_id VARCHAR(120) NULL,
       detail VARCHAR(40) NULL CHECK (detail IS NULL OR detail IN ('lesson_not_in_course','university_mismatch','no_owner','owner_not_allowed')),
       CHECK ((action = 'attach_refused') = (detail IS NOT NULL))
+    );
+    CREATE TABLE IF NOT EXISTS media_captions (
+      asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+      language VARCHAR(16) NOT NULL,
+      label VARCHAR(40) NOT NULL,
+      source VARCHAR(16) NOT NULL CHECK (source IN ('upload','transcribe')),
+      file_id UUID NOT NULL UNIQUE,
+      cue_count INT NOT NULL CHECK (cue_count BETWEEN 1 AND 20000),
+      uploaded_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (asset_id, language)
     );
     CREATE TABLE IF NOT EXISTS lesson_media (
       lesson_id VARCHAR(120) PRIMARY KEY,

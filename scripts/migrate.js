@@ -907,6 +907,20 @@ p.query(`
     detail VARCHAR(40) NULL CHECK (detail IS NULL OR detail IN ('lesson_not_in_course','university_mismatch','no_owner','owner_not_allowed')),
     CHECK ((action = 'attach_refused') = (detail IS NOT NULL))
   );
+  -- An asset's caption files, one per language; the text is in the delivery
+  -- bucket. file_id is new on every save, so it doubles as the revision.
+  CREATE TABLE IF NOT EXISTS media_captions (
+    asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE,
+    language VARCHAR(16) NOT NULL,
+    label VARCHAR(40) NOT NULL,
+    source VARCHAR(16) NOT NULL CHECK (source IN ('upload','transcribe')),
+    file_id UUID NOT NULL UNIQUE,
+    cue_count INT NOT NULL CHECK (cue_count BETWEEN 1 AND 20000),
+    uploaded_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (asset_id, language)
+  );
   -- A lesson's video: the live one learners get, and the upload it waits for.
   CREATE TABLE IF NOT EXISTS lesson_media (
     lesson_id VARCHAR(120) PRIMARY KEY,

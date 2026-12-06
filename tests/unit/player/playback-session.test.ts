@@ -1,16 +1,23 @@
 // Asking for a lesson's playback session (plan tasks 4.2.4 and 4.2.13). The module takes fetch as
 // an argument, so these tests hand it a stand-in that writes down each call and answers with Node's
-// own Response objects. The route's answer is built as route.ts:52-58 builds it, with the server's own
+// own Response objects. The route's answer is built as route.ts:61-68 builds it, with the server's own
 // link and token helpers, so a change to those helpers fails here too. route.ts itself isn't run:
 // its field names and its toISOString call are copied below, so a change there still passes here.
 // Only a check in the route's own test could catch that. Task 4.2.13b added a time limit, which is
-// a setTimeout, so its tests run on Jest's fake timers.
+// a setTimeout, so its tests run on Jest's fake timers. Task 5.1d keeps the route's caption tracks,
+// and pins the caption rules the player copies to fields.ts's own, which a test may load.
 import { createSecretKey } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   readPlaybackSession, requestPlaybackSession, sessionPath, type FetchFn, type PlaybackSession, type SessionResult,
 } from "@/lib/player/playback-session";
-import { MASTER_PLAYLIST, mediaVersion, playlistPath, posterPath } from "@/lib/server/media/playback-links";
+import { CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, isCaptionLanguage } from "@/lib/server/media/fields";
+import {
+  MASTER_PLAYLIST, captionPath, captionVersion, mediaEdit, mediaVersion, playlistPath, posterPath,
+} from "@/lib/server/media/playback-links";
 import { issuePlaybackToken } from "@/lib/server/media/playback-token";
+import { CAPTION_FILE, fileIdOf } from "../media/fixtures/captions";
 
 const LESSON = "intro-course-lesson-1";
 const ASSET_ID = "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607";
@@ -25,19 +32,36 @@ const { token, claims } = issuePlaybackToken(
   NOW,
 );
 
-/** The route's answer, as route.ts:52-58 builds it. */
+/** The route's answer, as route.ts:61-68 builds it. The player reads no edit yet (E1's client half). */
 const ROUTE_ANSWER = Object.freeze({
   src: playlistPath(token, MASTER_PLAYLIST),
   poster: posterPath(LESSON),
   captions: [],
   expiresAt: new Date(claims.exp).toISOString(),
   version: mediaVersion(ASSET_ID),
+  edit: mediaEdit(RENDER_ID),
 });
 
 /** What the player takes from that answer. */
 const SESSION: PlaybackSession = {
-  src: ROUTE_ANSWER.src, poster: ROUTE_ANSWER.poster, expiresAt: ROUTE_ANSWER.expiresAt, version: ROUTE_ANSWER.version,
+  src: ROUTE_ANSWER.src, poster: ROUTE_ANSWER.poster, captions: [], expiresAt: ROUTE_ANSWER.expiresAt, version: ROUTE_ANSWER.version,
 };
+
+// A caption track's ?v=, as the route makes it for the fixture's file and the live render.
+const CAPTION_V = captionVersion(CAPTION_FILE, RENDER_ID);
+// An emoji outside the Basic Multilingual Plane: one character, two UTF-16 units. Built from its
+// code, so this file stays ASCII.
+const EMOJI = String.fromCodePoint(0x1f600);
+// The longest name media_captions.label takes: as many characters as fields.ts allows, the last an
+// emoji, so one UTF-16 unit more.
+const LONGEST_LABEL = `${"a".repeat(CAPTION_LABEL_MAX - 1)}${EMOJI}`;
+
+/** A caption track as the route lists it (route.ts:83-85): at the caption route, with a version of its file and the render. */
+const trackOf = (language: string, label: string, fileId: string = CAPTION_FILE) =>
+  ({ language, label, src: captionPath(LESSON, language, captionVersion(fileId, RENDER_ID)) });
+
+/** The caption route's path for a language, written by hand, as for a tag captionPath refuses. */
+const pathByHand = (language: string): string => `/api/media/lessons/${LESSON}/captions/${language}/?v=${CAPTION_V}`;
 
 type Body = Readonly<Record<string, unknown>>;
 
@@ -105,6 +129,7 @@ describe("readPlaybackSession", () => {
     expect(readPlaybackSession(ROUTE_ANSWER)).toEqual({
       src: ROUTE_ANSWER.src,
       poster: "/api/media/lessons/intro-course-lesson-1/poster/",
+      captions: [],
       expiresAt: "2026-11-20T12:10:00.000Z",
       version: ROUTE_ANSWER.version,
     });
@@ -197,7 +222,7 @@ describe("readPlaybackSession", () => {
     expect(readPlaybackSession(answerWithout("expiresAt"))).toBeNull();
   });
 
-  // Date.parse reads all three, but the route writes only toISOString's form (route.ts:56). A time
+  // Date.parse reads all three, but the route writes only toISOString's form (route.ts:65). A time
   // without a zone would be read as the learner's local time, and 30 February rolls over into March.
   it("refuses an expiresAt the route would not write: no zone, another form, or a day that rolls over", () => {
     const bad = ["2026-11-20T12:10:00", "Fri, 20 Nov 2026 12:10:00 GMT", "2026-02-30T12:00:00.000Z"];
@@ -211,18 +236,157 @@ describe("readPlaybackSession", () => {
     expect(readPlaybackSession(answerWithout("captions"))).toBeNull();
   });
 
-  // From Phase 5 the route sends captions, perhaps before the player shows them.
-  it("accepts captions with entries and drops them", () => {
-    expect(readPlaybackSession(answerWith("captions", [{ srclang: "en", src: "/captions/en.vtt" }]))).toEqual(SESSION);
-  });
-
   it("refuses JSON that is not an object", () => {
     const bad = [null, [], "session", 42, true];
     expect(bad.map((body) => [body, readPlaybackSession(body)])).toEqual(allRefused(bad));
   });
 
-  it("keeps only the session's four fields: nothing else in the answer rides along", () => {
+  // The edit included: the route sends it, and the player reads none yet (E1's client half).
+  it("keeps only the session's five fields: nothing else in the answer rides along", () => {
     expect(readPlaybackSession({ ...ROUTE_ANSWER, assetId: ASSET_ID, renderId: RENDER_ID })).toEqual(SESSION);
+  });
+});
+
+// Task 5.1d. A captions list that isn't exactly what the route sends costs the captions, never the
+// video: the session comes back with none, so a drift between the server and the player still plays.
+describe("readPlaybackSession's captions", () => {
+  /** What readEach gives when each list costs the captions and nothing else. */
+  const allDropped = (lists: readonly unknown[]): readonly unknown[] => lists.map((list) => [list, { ...SESSION, captions: [] }]);
+  // A good track the bad entry comes beside, so a reader that dropped only the bad entry fails too.
+  const GERMAN = trackOf("de", "Deutsch", fileIdOf(1));
+  const besideGerman = (entries: readonly unknown[]): readonly unknown[] => entries.map((entry) => [GERMAN, entry]);
+  const EN = trackOf("en", "English");
+  /** EN with each src given, each beside GERMAN. */
+  const withSrcs = (srcs: readonly unknown[]): readonly unknown[] => besideGerman(srcs.map((src) => ({ ...EN, src })));
+
+  it("keeps the route's captions, in order", () => {
+    // listCaptions orders by language, but the reader keeps the order the route sends.
+    const list = [
+      trackOf("zh-Hant-TW", "Chinese (Taiwan)", fileIdOf(1)),
+      trackOf("en", LONGEST_LABEL),
+      trackOf("es-419", "Spanish (Latin America)", fileIdOf(2)),
+      trackOf("de", "Deutsch", fileIdOf(3)),
+    ];
+    const session = readPlaybackSession(answerWith("captions", list));
+    expect(session).toEqual({ ...SESSION, captions: list });
+    // Each entry a new object: nothing the answer holds is handed on.
+    expect(session?.captions.map((caption, index) => caption === list[index])).toEqual([false, false, false, false]);
+  });
+
+  it("keeps an entry's language, label and src, and leaves out any other key it holds", () => {
+    const answer = answerWith("captions", [{ ...EN, fileId: CAPTION_FILE, default: true }]);
+    expect(readPlaybackSession(answer)).toEqual({ ...SESSION, captions: [EN] });
+  });
+
+  // fields.test.ts's lists. The good tags' paths come from captionPath, which refuses the others,
+  // so theirs are written by hand, and a tag that isn't text gets en's path. Whatever the server's
+  // rule says of a tag, the player's copy must say too.
+  it("keeps a caption exactly when the server's isCaptionLanguage takes its language", () => {
+    const good = ["en", "fil", "en-US", "pt-BR", "zh-Hans", "zh-Hant-TW", "es-419"];
+    const bad = [
+      "EN", "en-us", "zh-hans", "en_US", "english", "e", "en-USA", "en-US-x", "", " en", "en ", "en\n", "abcd", "zh-Han",
+      "zh-Hanss", "en-U", "es-41", "es-4190", "en-US-GB", "zh-Hans-Hant",
+    ];
+    const notText = [7, null, ["en"], { toString: () => "en" }];
+    expect([good.every(isCaptionLanguage), [...bad, ...notText].some(isCaptionLanguage)]).toEqual([true, false]);
+    const entries = [
+      ...good.map((language) => trackOf(language, "Captions")),
+      ...bad.map((language) => ({ language, label: "Captions", src: pathByHand(language) })),
+      ...notText.map((language) => ({ language, label: "Captions", src: EN.src })),
+    ];
+    expect(entries.map((entry) => [entry.language, readPlaybackSession(answerWith("captions", [entry]))]))
+      .toEqual(entries.map((entry) => [entry.language, { ...SESSION, captions: isCaptionLanguage(entry.language) ? [entry] : [] }]));
+  });
+
+  // The tags above can't see a change to fields.ts's rule outside them, after which the player would
+  // drop every list holding the new kind of tag. So the copy is held to the rule's own text as well.
+  it("copies fields.ts's caption language rule word for word", () => {
+    const ruleIn = (file: string, declaration: RegExp): string | undefined =>
+      declaration.exec(readFileSync(join(__dirname, "..", "..", "..", file), "utf8"))?.[1];
+    const server = ruleIn("src/lib/server/media/fields.ts", /^const CAPTION_LANGUAGE = \/(.+)\/;$/m);
+    const player = ruleIn("src/lib/player/playback-session.ts", /^const CAPTION_LANGUAGE = "(.+)";$/m);
+    expect(player).toEqual(expect.any(String));
+    expect(server).toBe(`^${player}$`);
+  });
+
+  it("keeps as many languages as the server allows, and drops the captions, not the session, for one more", () => {
+    // Two-letter tags of their own, aa, ab, ac and on, each with a file of its own.
+    const tracks = Array.from({ length: CAPTION_LANGUAGES_MAX + 1 }, (_, index) =>
+      trackOf(`a${String.fromCharCode(0x61 + index)}`, `Track ${index + 1}`, fileIdOf(index + 1)));
+    const allowed = tracks.slice(0, CAPTION_LANGUAGES_MAX);
+    expect(readPlaybackSession(answerWith("captions", allowed))).toEqual({ ...SESSION, captions: allowed });
+    expect(readEach("captions", [tracks])).toEqual(allDropped([tracks]));
+  });
+
+  it("drops the captions, not the session, for a language listed twice", () => {
+    const twice = [[GERMAN, EN, trackOf("de", "German", fileIdOf(2))]];
+    expect(readEach("captions", twice)).toEqual(allDropped(twice));
+  });
+
+  it("drops the captions, not the session, for an entry that is not an object", () => {
+    const lists = besideGerman([null, EN.src, [EN.language, EN.label, EN.src]]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  // fields.ts counts a name's characters with Array.from, as media_captions.label's VARCHAR(40) does.
+  // The shortest name it takes is one character, as fields.test.ts's "E" is: here the first of
+  // Chinese's own name, U+4E2D, built from its code. An array holding a name isn't text, though
+  // Array.from would count it as one character.
+  it("keeps a name from one character to the server's longest, an emoji as one, and drops the captions for a longer, empty or non-text name", () => {
+    expect([Array.from(LONGEST_LABEL).length, LONGEST_LABEL.length]).toEqual([CAPTION_LABEL_MAX, CAPTION_LABEL_MAX + 1]);
+    const longest = trackOf("en", LONGEST_LABEL);
+    const shortest = trackOf("zh", String.fromCodePoint(0x4e2d));
+    expect([longest, shortest].map((track) => readPlaybackSession(answerWith("captions", [track]))))
+      .toEqual([longest, shortest].map((track) => ({ ...SESSION, captions: [track] })));
+    const lists = besideGerman([`a${LONGEST_LABEL}`, "", 42, ["English"]].map((label) => ({ ...longest, label })));
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  it("drops the captions, not the session, for a src on another host", () => {
+    const lists = withSrcs([`https://cdn.example${EN.src}`, `//cdn.example${EN.src}`]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  it("drops the captions, not the session, for a src with another query, a fragment, or a version not 16 lowercase hex characters", () => {
+    const path = `/api/media/lessons/${LESSON}/captions/en/`;
+    expect(`${path}?v=${CAPTION_V}`).toBe(EN.src);
+    const lists = withSrcs([
+      `${path}?v=${CAPTION_V}&x=1`, `${path}?v=${CAPTION_V}#t=10`, path, `${path}?x=${CAPTION_V}`,
+      `${path}?v=0123456789abcde`, `${path}?v=0123456789abcdef0`, `${path}?v=0123456789abcdeg`, `${path}?v=0123456789ABCDEF`,
+    ]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  // A URL parser reads %2e as a dot, so %2e%2e and .%2e are dot segments too. fields.ts reads a
+  // lesson id in either case, so capitals pass, but no _, which the token's class takes.
+  it("drops the captions, not the session, for a src whose lesson id is not one", () => {
+    const at = (lessonId: string): string => `/api/media/lessons/${lessonId}/captions/en/?v=${CAPTION_V}`;
+    const edges = ["abc", "a".repeat(120), "Intro-Lesson-1"];
+    expect(edges.map((lessonId) => readPlaybackSession(answerWith("captions", [{ ...EN, src: at(lessonId) }]))?.captions))
+      .toEqual(edges.map((lessonId) => [{ ...EN, src: captionPath(lessonId, "en", CAPTION_V) }]));
+    const lists = withSrcs([
+      at(".."), at("%2e%2e"), at(".%2e"), at("ab"), at("a".repeat(121)), at("abc.def"), at("abc?x"), at("abc_def"),
+    ]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  // An array holding the path isn't text, though a regex reads it as the path.
+  it("drops the captions, not the session, for a src with no slash before ?v=, another route's path, or a src that is not text", () => {
+    const lists = withSrcs([
+      `/api/media/lessons/${LESSON}/captions/en?v=${CAPTION_V}`, posterPath(LESSON), playlistPath(token, MASTER_PLAYLIST),
+      42, null, [EN.src],
+    ]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
+  });
+
+  // The language in the path is the whole segment, and it must be the entry's own.
+  it("drops the captions, not the session, for a src whose language is not its entry's", () => {
+    const lists = besideGerman([
+      { language: "fr", label: "French", src: EN.src },
+      { language: "en", label: "English", src: captionPath(LESSON, "en-US", CAPTION_V) },
+      { language: "en", label: "English", src: pathByHand("en-us") },
+    ]);
+    expect(readEach("captions", lists)).toEqual(allDropped(lists));
   });
 });
 

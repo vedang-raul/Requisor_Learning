@@ -1,21 +1,30 @@
-// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 to C43; E1's E3):
-// the lesson's video as its managers see it, and the server's index of it for every browser: the
-// lesson's titles, its live video with any new version an edit is making, and its pending upload.
-// Dev gets no job events, so a read also brings one render up to date when the reader marks it due
-// (2.6a): the pending upload's newest render, else the live video's new version. It reads again
-// when that changed something. A reconcile that fails is logged by the error's name and the stored
-// state is answered, so polling goes on while AWS is down.
+// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 to C43; E1's E3;
+// task 5.2s): the lesson's video as its managers see it, and the server's index of it for every
+// browser: the lesson's titles, its live video with any new version an edit is making and its
+// captions, and its pending upload. Dev gets no job events, so a read also brings one render up to
+// date when the reader marks it due (2.6a): the pending upload's newest render, else the live
+// video's new version. It reads again when that changed something. A reconcile that fails is
+// logged by the error's name and the stored state is answered, so polling goes on while AWS is
+// down. Then, from the state answered, a ready live video's caption files are listed, each with
+// the revision the caption editor's PUT sends back, with the length an upload is cut at. Both are
+// null while captions are off, for a video that isn't ready or has no current render, and when the
+// list fails, which is logged the same way, so a damaged caption row never stops the polling
+// either. The length alone is null while an edit is live, since the PUT takes no upload then.
 import { requireAccess } from "@/lib/server/access";
 import { canManageLessonMedia } from "@/lib/server/media/authorization";
+import { listCaptions } from "@/lib/server/media/caption-records";
+import { captionBoundMs } from "@/lib/server/media/caption-text";
 import { isLessonId } from "@/lib/server/media/fields";
 import {
   getLessonMediaState, type LessonMediaState, type LiveVideoState, type PendingUploadState,
 } from "@/lib/server/media/lesson-media";
+import { captionVersion } from "@/lib/server/media/playback-links";
 import { reconcileRender, type ReconcileTarget } from "@/lib/server/media/reconcile";
 import { RENDER_ERROR_MESSAGES, type RenderErrorCode } from "@/lib/server/media/repository";
 import {
   NO_STORE, devGuardRefusal, errorNameOf, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf,
 } from "@/lib/server/media/route-gates";
+import type { MediaSettings } from "@/lib/server/media/settings";
 import { createRateLimiter } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
@@ -33,8 +42,35 @@ type PendingBody = Pick<
   PendingUploadState, "assetId" | "status" | "renderStatus" | "source" | "fileName" | "sizeBytes" | "uploadedBytes" | "createdAt" | "expired"
 > & { readonly error: string | null; readonly mine: boolean };
 
+/** One of the live video's caption files as its managers see it (5.2s): never its file id, source or uploader. */
+type CaptionEntry = {
+  readonly language: string;
+  readonly label: string;
+  readonly cueCount: number;
+  readonly updatedAt: string;
+  /**
+   * captionVersion of the file and the current render, as the learner's track carries it: what the
+   * editor's PUT sends back. The caption GET serves the text with no revision, so the editor takes
+   * this from a status read made before it reads the text, keeps it until its own save's 200 answers
+   * the next, and never takes it from a later poll: one read after the text would let a save made
+   * in between be overwritten with no 409.
+   */
+  readonly revision: string;
+};
+
+/**
+ * The live video's caption files, in language order, and the length in ms an upload is cut at
+ * (captionBoundMs, as the PUT has it), null on an edit's render, where the PUT takes none. Both are
+ * null while captions are off, for a video that isn't ready or has no current render, and when the
+ * list fails. An empty list is a captions area with none in it. Captions don't switch off while
+ * the server runs (getMediaSettings keeps the settings it first reads), so a null after a list for
+ * the same live assetId, still ready, means only that this read couldn't list them: the browser
+ * keeps the last list and any open editor.
+ */
+type CaptionPart = { readonly captions: readonly CaptionEntry[] | null; readonly captionLengthMs: number | null };
+
 /** The live video as the browser sees it: never the new version's render, its job, the due flags or the original (C42). */
-type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion">;
+type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion"> & CaptionPart;
 
 type StatusBody = {
   readonly lesson: LessonMediaState["lesson"];
@@ -64,7 +100,8 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   if (limited !== null) return limited;
   const state = await currentState(lessonId);
   if (state === null) return refusal(404, NO_SUCH_LESSON);
-  return Response.json(statusBody(state, access.userId), { headers: { "Cache-Control": NO_STORE } });
+  const captions = await captionPart(settings, state.live);
+  return Response.json(statusBody(state, access.userId, captions), { headers: { "Cache-Control": NO_STORE } });
 }
 
 /** The stored state, read again after the reconcile moved a render on. */
@@ -107,25 +144,51 @@ async function reconciled(target: ReconcileTarget): Promise<boolean> {
   }
 }
 
+const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null });
+
+// The live video's caption files (5.2s), once any reconcile is done: only for a ready video with a
+// current render while captions are on, and otherwise no query runs. Each revision is built from
+// the current render, the one the PUT builds it from through getLiveMedia, never the newest
+// render, which is an edit's while one renders. The length comes from the same column and the
+// same function as the PUT's bound. A list that fails, as a damaged row makes it, is logged by
+// the error's name alone, with no id.
+async function captionPart(settings: MediaSettings, live: LiveVideoState | null): Promise<CaptionPart> {
+  if (settings.media.captions === "off" || live === null || live.status !== "ready" || live.currentRenderId === null) return NO_CAPTION_PART;
+  const renderId = live.currentRenderId;
+  try {
+    const records = await listCaptions(live.assetId);
+    return {
+      captions: records.map(({ language, label, cueCount, updatedAt, fileId }) => ({
+        language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId),
+      })),
+      captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
+    };
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_captions_list_failed", route: ROUTE, error: errorNameOf(error) }));
+    return NO_CAPTION_PART;
+  }
+}
+
 // Own keys only, so a stored code such as "constructor" finds no message.
 const isErrorCode = (code: string | null): code is RenderErrorCode => code !== null && Object.hasOwn(RENDER_ERROR_MESSAGES, code);
 
 // Each field named, so nothing the reader adds later reaches the browser by accident.
-function statusBody(state: LessonMediaState, userId: number): StatusBody {
+function statusBody(state: LessonMediaState, userId: number, captions: CaptionPart): StatusBody {
   const { lesson, live, pending } = state;
   return {
     lesson: { title: lesson.title, courseTitle: lesson.courseTitle },
-    live: live === null ? null : liveBody(live),
+    live: live === null ? null : liveBody(live, captions),
     pending: pending === null ? null : pendingBody(pending, userId),
   };
 }
 
 // No error text for an edit: the browser words a failed new version itself.
-function liveBody(live: LiveVideoState): LiveBody {
+function liveBody(live: LiveVideoState, { captions, captionLengthMs }: CaptionPart): LiveBody {
   const { status, source, fileName, durationMs, assetId, newVersion } = live;
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
+    captions, captionLengthMs,
   };
 }
 

@@ -50,6 +50,16 @@ describe("the upload routes' names", () => {
     expect(isMediaRoute(route)).toBe(true);
   });
 
+  // Task 5.1c's caption route: its GET, PUT and DELETE each log under a name of their own.
+  it("knows the caption routes' names", () => {
+    const names = ["caption_read", "caption_save", "caption_delete"] as const;
+    expect(names.filter((route) => !isMediaRoute(route))).toEqual([]);
+    for (const route of names) routeFailure(route, new Error("x"));
+    expect(consoleLines().map((line) => JSON.parse(line) as unknown)).toEqual(
+      names.map((route) => ({ event: "media_route_failed", route, error: "Error" })),
+    );
+  });
+
   it.each([["upload"], ["UPLOAD_CREATE"], [""], ["toString"], ["constructor"], ["__proto__"], [null], [7], [undefined], [{}]])(
     "knows no route named %p",
     (value) => {
@@ -98,10 +108,15 @@ describe("refusal: the fields a refusal may carry", () => {
     expect(await bodyOf(refusal(409, "No.", { code }))).toEqual({ error: "No.", code });
   });
 
+  // Task 5.2s adds the caption editor's: the language's file changed after the editor read it.
+  it("carries the caption code stale alone", async () => {
+    expect(await bodyOf(refusal(409, "No.", { code: "stale" }))).toEqual({ error: "No.", code: "stale" });
+  });
+
   it("lists every code it knows when it refuses one", () => {
     expect(() => refusal(409, "No.", loose<RefusalExtra>({ code: "conflict" }))).toThrow(new TypeError(
       "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
-        + "edit_not_available, not_pending, not_retryable or render_in_progress",
+        + "edit_not_available, not_pending, not_retryable, render_in_progress or stale",
     ));
   });
 

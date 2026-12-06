@@ -1,12 +1,15 @@
 // What the playback routes hand out and check (plan task 2.9; build 2.9, amendments 2, 3 and 5):
-// the URLs of a token's playlists and key and of a lesson's poster, the version and edit values a
-// session carries (E1 added edit), whether the live video is still the one a token was issued for,
-// and which poster key may be signed.
+// the URLs of a token's playlists and key, of a lesson's poster and of its caption tracks, the
+// version, edit and caption version values a session carries (E1 added edit, task 5.1c the
+// captions), whether the live video is still the one a token was issued for, and which poster key
+// may be signed.
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import {
-  MASTER_PLAYLIST, isPlaylistName, keyPath, mediaEdit, mediaVersion, playlistPath, posterPath, servedPosterKey, servesGrant,
+  MASTER_PLAYLIST, captionPath, captionVersion, isPlaylistName, keyPath, mediaEdit, mediaVersion, playlistPath, posterPath, servedPosterKey,
+  servesGrant,
 } from "@/lib/server/media/playback-links";
 import type { PlaybackClaims } from "@/lib/server/media/playback-token";
+import { CAPTION_FILE, OLD_CAPTION_FILE } from "./fixtures/captions";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
 import { isRefusalOf, loose, thrownBy } from "./fixtures/errors";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
@@ -23,6 +26,7 @@ const live = (changes: Partial<LiveMedia> = {}): LiveMedia => ({
   renditions: [],
   contentKeyWrapped: new Uint8Array(45),
   posterKey: `${RENDER_PREFIX}posters/poster.0000000.jpg`,
+  edited: false,
   ...changes,
 });
 
@@ -129,6 +133,66 @@ describe("mediaEdit", () => {
   it.each(["", "not-a-uuid", RENDER_ID.toUpperCase(), null])("refuses the render id %p", (renderId) => {
     expect(isRefusalOf(thrownBy(() => mediaEdit(loose<string>(renderId))), "renderId")).toBe(true);
   });
+});
+
+// Task 5.1c: a caption track's ?v=, so the browser loads new cues for a new file or another render.
+describe("captionVersion", () => {
+  // The agreed values, worked out once apart from this code (Python's hashlib), as mediaEdit's was.
+  it("is the first 16 hex digits of sha256(\"media-caption:\" + fileId + \":\" + renderId)", () => {
+    expect(captionVersion(CAPTION_FILE, RENDER_ID)).toBe("485a6aa404ad2be0");
+  });
+
+  it("changes with a new file, and with another render of the same video", () => {
+    expect(captionVersion(OLD_CAPTION_FILE, RENDER_ID)).toBe("75e1d40d9d7dae8b");
+    expect(captionVersion(CAPTION_FILE, OTHER_RENDER_ID)).toBe("0b7415d67eb0cf4d");
+  });
+
+  it("takes the file's id first, and is neither the version's nor the edit's hash", () => {
+    const version = captionVersion(CAPTION_FILE, RENDER_ID);
+    expect(captionVersion(RENDER_ID, CAPTION_FILE)).not.toBe(version);
+    expect([mediaVersion(CAPTION_FILE), mediaEdit(RENDER_ID)]).not.toContain(version);
+  });
+
+  it("never shows either id or a piece of it", () => {
+    const version = captionVersion(CAPTION_FILE, RENDER_ID);
+    const pieces = [...CAPTION_FILE.split("-"), ...RENDER_ID.split("-")].filter((piece) => piece.length >= 4);
+    expect(pieces.some((piece) => version.includes(piece))).toBe(false);
+  });
+
+  it.each(["", "not-a-uuid", CAPTION_FILE.toUpperCase(), null])("refuses the file id %p", (fileId) => {
+    expect(isRefusalOf(thrownBy(() => captionVersion(loose<string>(fileId), RENDER_ID)), "fileId")).toBe(true);
+  });
+
+  it.each(["", "not-a-uuid", RENDER_ID.toUpperCase(), null])("refuses the render id %p", (renderId) => {
+    expect(isRefusalOf(thrownBy(() => captionVersion(CAPTION_FILE, loose<string>(renderId))), "renderId")).toBe(true);
+  });
+});
+
+describe("captionPath", () => {
+  const VERSION = "485a6aa404ad2be0";
+
+  it("is the lesson's caption route for the language, with the trailing slash the app's routes use, then the version", () => {
+    expect(captionPath(LESSON, "en", VERSION)).toBe(`/api/media/lessons/${LESSON}/captions/en/?v=${VERSION}`);
+  });
+
+  it.each(["pt-BR", "zh-Hant-TW", "es-419", "fil"])("takes the language %s as it is", (language) => {
+    expect(captionPath(LESSON, language, VERSION)).toBe(`/api/media/lessons/${LESSON}/captions/${language}/?v=${VERSION}`);
+  });
+
+  it.each(["", "a/b", "../x", 5])("refuses the lesson id %p", (lessonId) => {
+    expect(isRefusalOf(thrownBy(() => captionPath(loose<string>(lessonId), "en", VERSION)), "lessonId")).toBe(true);
+  });
+
+  it.each(["", "EN", "en-us", "en_US", "en/../x", "en?v=1", null])("refuses the language %p", (language) => {
+    expect(isRefusalOf(thrownBy(() => captionPath(LESSON, loose<string>(language), VERSION)), "language")).toBe(true);
+  });
+
+  it.each(["", VERSION.slice(1), `${VERSION}0`, VERSION.toUpperCase(), `${VERSION.slice(1)}g`, `${VERSION}&x=1`, null, 5])(
+    "refuses the version %p",
+    (version) => {
+      expect(isRefusalOf(thrownBy(() => captionPath(LESSON, "en", loose<string>(version))), "version")).toBe(true);
+    },
+  );
 });
 
 describe("servesGrant", () => {

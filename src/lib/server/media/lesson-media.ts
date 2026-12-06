@@ -1,7 +1,8 @@
 // What a lesson's media rows say (plan task 2.3, amendment 9): the status route's view of a lesson
-// (2.6), with any new version an edit is making of its live video (E1's E3), the live video for
-// playback (2.9), and the rows a course save removes (2.7). Each reads a lesson_media row only for
-// the lesson's current course, since a lesson id can be re-used. None opens a transaction:
+// (2.6), with any new version an edit is making of its live video (E1's E3) and the live video's
+// current render, which its caption list is built for (task 5.2s), the live video for playback
+// (2.9), and the rows a course save removes (2.7). Each reads a lesson_media row only for the
+// lesson's current course, since a lesson id can be re-used. None opens a transaction:
 // cleanLessonMedia runs inside the course save's, on the client it is given.
 import { keptMsOf, readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
@@ -42,6 +43,12 @@ export type LiveVideoState = {
   readonly queuedTooLong: boolean;
   /** The asset's original, as the reconcile's target names it; with a current render, no output over the cap deletes it (E1g). */
   readonly sourceKey: string;
+  // What the status read builds the caption list from (task 5.2s). Server-only too: the route
+  // answers the revisions built from the render's id, never the id.
+  /** The asset's current render, the one learners play; null with none. Never the newest render, which is an edit's while one renders. */
+  readonly currentRenderId: string | null;
+  /** Whether the current render is an edit's, by that render's own kind: caption files are in the original's time. */
+  readonly edited: boolean;
 };
 
 /** The lesson's pending upload, with its newest render. */
@@ -88,6 +95,11 @@ export type LiveMedia = {
   /** The render's content key, wrapped for its own id (decision 18). A copy, so pg's buffer is never shared. */
   readonly contentKeyWrapped: Uint8Array;
   readonly posterKey: string | null;
+  /**
+   * Whether the current render is an edit's (E1). Caption files are in the original's time and
+   * nothing re-times them yet, so the caption routes serve and take none for an edit (task 5.1c).
+   */
+  readonly edited: boolean;
 };
 
 /** A lesson_media row a course save removed, with the live video it held. */
@@ -96,10 +108,12 @@ export type RemovedLessonMedia = { readonly lessonId: string; readonly assetId: 
 type Row = Readonly<Record<string, unknown>>;
 
 // Two LATERALs, each the newest render of one asset, as media_renders_asset_idx serves them: the
-// pending upload's (r) and the live video's (lr), with the claim's own rules for each.
+// pending upload's (r) and the live video's (lr), with the claim's own rules for each. The live
+// video's current render (cr) is joined by its id for its kind, which lr can't give: a second edit
+// rendering on top of a live edit is newer than it. The kind is under an alias, as in LIVE_SQL.
 const STATE_SQL = `SELECT l.title, c.title AS course_title,
     la.status AS live_status, la.source AS live_source, la.file_name AS live_file_name, la.duration_ms AS live_duration_ms,
-    la.id AS live_id, la.source_key AS live_source_key, la.current_render_id AS live_current_render_id,
+    la.id AS live_id, la.source_key AS live_source_key, la.current_render_id AS live_current_render_id, cr.kind AS live_current_kind,
     lr.id AS live_render_id, lr.kind AS live_render_kind, lr.status AS live_render_status, lr.job_id AS live_render_job_id,
     lr.created_at AS live_render_created_at, lr.edit AS live_render_edit,
     (lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable,
@@ -115,6 +129,7 @@ const STATE_SQL = `SELECT l.title, c.title AS course_title,
   FROM course_lessons l JOIN courses c ON c.slug = l.course_slug
   LEFT JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug
   LEFT JOIN media_assets la ON la.id = lm.asset_id
+  LEFT JOIN media_renders cr ON cr.id = la.current_render_id AND cr.asset_id = la.id
   LEFT JOIN media_assets pa ON pa.id = lm.pending_asset_id
   LEFT JOIN LATERAL (SELECT id, status, error_code, job_id, checked_at, created_at FROM media_renders WHERE asset_id = pa.id
     ORDER BY created_at DESC, id DESC LIMIT 1) r ON TRUE
@@ -123,8 +138,9 @@ const STATE_SQL = `SELECT l.title, c.title AS course_title,
   WHERE l.id = $1`;
 // Only a ready, undeleted asset that belongs where the course does, on its current complete render.
 // The pending asset is never joined: a video still rendering plays for no one.
+// The render's kind under an alias, since media_assets has a kind column of its own (video or audio).
 const LIVE_SQL = `SELECT a.id AS asset_id, r.id AS render_id, r.master_playlist, r.media_playlists, r.renditions,
-    r.content_key_wrapped, r.poster_key
+    r.content_key_wrapped, r.poster_key, r.kind AS render_kind
   FROM course_lessons l JOIN courses c ON c.slug = l.course_slug
   JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug
   JOIN media_assets a ON a.id = lm.asset_id
@@ -137,7 +153,10 @@ const CLEAN_SQL = `DELETE FROM lesson_media WHERE course_slug = $1 AND lesson_id
 const WRAPPED_KEY_BYTES = 45; // content-keys.ts: version, nonce, ciphertext and tag
 const ASSET_STATUS_RULE = "must be an asset status";
 const RENDER_STATUS_RULE = "must be a render status";
+const RENDER_KIND_RULE = "must be transcode or edit";
 const SOURCE_RULE = "must be file or recording";
+
+const isRenderKind = (value: unknown): value is "transcode" | "edit" => value === "transcode" || value === "edit";
 
 // The edit's stored cut list, { kept: [...] }, as the core reads a request's spans. A list the
 // core refuses is a damaged row: the edit route stores only lists that pass.
@@ -175,6 +194,10 @@ function readLive(row: Row): LiveVideoState | null {
     claimable: row.live_render_claimable === true,
     queuedTooLong: row.live_render_queued_too_long === true,
     sourceKey: textOf("live_source_key", row.live_source_key),
+    currentRenderId,
+    // No current render reads as no edit. A damaged kind is refused rather than read as a
+    // transcode, which would offer an upload cut at an edit's length.
+    edited: row.live_current_kind !== null && checked("live_current_kind", row.live_current_kind, isRenderKind, RENDER_KIND_RULE) === "edit",
   });
 }
 
@@ -251,6 +274,8 @@ export async function getLiveMedia(lessonId: string, client: QueryClient = db): 
     renditions: readRenditions(row.renditions),
     contentKeyWrapped: readWrappedKey(row.content_key_wrapped),
     posterKey: textOrNull("poster_key", row.poster_key),
+    // A damaged kind is refused rather than read as a transcode, which would serve original-time cues.
+    edited: checked("render_kind", row.render_kind, isRenderKind, RENDER_KIND_RULE) === "edit",
   });
 }
 

@@ -7,7 +7,9 @@ import type { MediaConfig } from "./types";
 // What ingest reads from a render's folder in the delivery bucket (plan task 2.6): its playlists,
 // the poster to store and whether its audio extract exists. Callers pass keys derived from the
 // job's own Destinations (lectureV1Outputs; CF-8, K6c), never paths from an event or GetJob, and
-// each key is held to the settings' folder for one render before anything is sent.
+// each key is held to the settings' folder for one render before anything is sent. captions.ts
+// keeps caption files in the same bucket, so it shares the checks of the settings, the client and
+// a ranged reply that are exported here.
 
 /** A playlist's text, or missing when the job never wrote it. */
 export type DeliveryText = { readonly kind: "text"; readonly text: string } | { readonly kind: "missing" };
@@ -70,17 +72,17 @@ const isWhole = (value: unknown, min: number, max: number): value is number =>
   Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
 
 // S3's error names arrive as the error's name, the same from the SDK and from a test's fake.
-const isNamed = (error: unknown, ...names: readonly string[]): boolean =>
+export const isNamed = (error: unknown, ...names: readonly string[]): boolean =>
   isObject(error) && typeof error.name === "string" && names.includes(error.name);
 
-function deliveryBucketOf(cfg: unknown): string {
+export function deliveryBucketOf(cfg: unknown): string {
   if (!isObject(cfg)) throw new TypeError(`cfg ${SETTINGS_RULE}`);
   const bucket = cfg.deliveryBucket;
   if (!isBucketName(bucket)) throw new TypeError(`deliveryBucket ${BUCKET_RULE}`);
   return bucket;
 }
 
-function senderOf(s3: unknown): S3Sender {
+export function senderOf(s3: unknown): S3Sender {
   if (!isObject(s3) || typeof s3.send !== "function") throw new TypeError("s3 must be an S3 client with a send method");
   return s3 as unknown as S3Sender;
 }
@@ -98,7 +100,7 @@ function renderKeyOf(cfg: MediaConfig, value: unknown, path: RegExp, rule: strin
 
 // The bytes of the ranged GetObject reply. A reply that holds more than 1 MiB is refused unread,
 // and its stream closed so it frees its socket, so a long object never comes into memory.
-async function bytesOf(reply: unknown): Promise<Uint8Array> {
+export async function bytesOf(reply: unknown): Promise<Uint8Array> {
   const fields = isObject(reply) ? reply : {};
   const body = fields.Body;
   if (!isObject(body) || typeof body.transformToByteArray !== "function") {
@@ -119,7 +121,7 @@ async function bytesOf(reply: unknown): Promise<Uint8Array> {
 
 // Fatal decoding, so a stray byte is refused rather than replaced. A leading byte order mark is
 // dropped, so a mark alone reads as empty.
-function utf8Of(bytes: Uint8Array): string {
+export function utf8Of(bytes: Uint8Array): string {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {

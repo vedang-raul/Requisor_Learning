@@ -43,7 +43,12 @@ const started = jest.mocked(startHlsPlayer);
 type Props = ComponentProps<typeof HlsPlayer>;
 const PLAYBACK: Playback = { src: PLAYLIST_SRC, resume: "start" };
 const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
-const PROPS: Props = { playback: PLAYBACK, link: LINK, title: "Week 1: Welcome" };
+const PROPS: Props = { playback: PLAYBACK, link: LINK, title: "Week 1: Welcome", captions: [] };
+// Two caption tracks as the session lists them (task 5.1d).
+const CAPTIONS: Props["captions"] = [
+  { language: "pt-BR", label: "Portugues", src: "/api/media/lessons/lesson-1/captions/pt-BR/?v=fedcba9876543210" },
+  { language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef" },
+];
 
 /** Renders the player as a server would, with its markup and the effects it asked for on the way. */
 function render(props: Props = PROPS): { readonly markup: string; readonly effects: readonly AskedEffect[] } {
@@ -96,8 +101,10 @@ describe("HlsPlayer, with its effect run by hand", () => {
     );
     expect(effects).toHaveLength(1);
     const first = onlyEffect().deps;
-    // A new link, poster or title leaves hls.js playing.
-    const sameRequest = { ...PROPS, link: { ...LINK }, poster: "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef", title: "Week 2" };
+    // A new link, poster, title or caption list leaves hls.js playing.
+    const sameRequest = {
+      ...PROPS, link: { ...LINK }, poster: "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef", title: "Week 2", captions: CAPTIONS,
+    };
     expect(rerunsFor(first, onlyEffect(sameRequest).deps)).toBe(false);
     // A new request object starts a new hls.js instance on the same element, even for the same src (D5).
     expect(rerunsFor(first, onlyEffect({ ...PROPS, playback: { ...PLAYBACK } }).deps)).toBe(true);
@@ -131,6 +138,18 @@ describe("HlsPlayer, with its effect run by hand", () => {
     ref.current = FAKE_VIDEO;
     effect();
     expect(started.mock.calls).toStrictEqual([[Hls, FAKE_VIDEO, PLAYBACK, LINK]]);
+  });
+
+  // Task 5.1d. Keyed by its language, a track keeps its element when a new file comes under that
+  // language, so the browser keeps the learner's choice and loads the new cues. A key from the src
+  // would make a new element, and one from the place in the list would hand it another track's.
+  it("keys each caption track by its language, in order, and keeps the keys when a file changes", () => {
+    const keysOf = ({ props }: VideoElement): readonly unknown[] => (props.children as React.ReactElement[]).map((child) => child.key);
+    const { video } = probe({ ...PROPS, captions: CAPTIONS });
+    expect(keysOf(video)).toEqual(["pt-BR", "en"]);
+    const newFile = [{ ...CAPTIONS[0], src: "/api/media/lessons/lesson-1/captions/pt-BR/?v=00112233445566ab" }, CAPTIONS[1]];
+    expect(keysOf(probe({ ...PROPS, captions: newFile }).video)).toEqual(["pt-BR", "en"]);
+    expect(video.key).toBeNull();
   });
 
   // The container passes a null request in every error and while it reads the lesson again. The

@@ -5,11 +5,14 @@
 // and the container's effects (task 4.2.13) run the requests and timers the state asks for. Since
 // task 4.2.12a, only reports from the hls.js instance that plays the current playback count, and
 // since 4.2.12b, a renewal that fell due before the first frame goes out at playing.
-// Since 4.2.10b, P2 always dims, so its view carries no dim.
+// Since 4.2.10b, P2 always dims, so its view carries no dim. Since 5.1d, the view hands the player
+// the session's caption tracks. It runs in the browser, Safari 15 included (package.json's
+// browserslist): no lookbehind, no regex v flag, and none of .at, findLast, toSorted,
+// Object.hasOwn or isWellFormed.
 import type { Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
-import type { PlaybackSession, SessionResult } from "./playback-session";
+import type { PlaybackSession, SessionCaption, SessionResult } from "./playback-session";
 import { PLAYER_WORDS } from "./player-words";
 import { isDue, isExpired, rearmClock, renewalClock, type ClockReading, type RenewalClock } from "./renewal";
 
@@ -99,6 +102,8 @@ export type PlayerView = {
   /** The player mounts once a session exists, and stays mounted after errors (D5). */
   readonly showPlayer: boolean;
   readonly poster: string | undefined;
+  /** The session's caption tracks, for the video's <track> children, or none before a session (task 5.1d). */
+  readonly captions: readonly SessionCaption[];
   /** The words of the note under the video, or null while it is hidden (D7). */
   readonly note: string | null;
   /** Try again reloads the page after an error the boundary caught (D9). */
@@ -113,6 +118,9 @@ type Changes = Partial<PlayerState>;
 const SAME_PLACE_S = 1;
 const LOADING: ReadonlySet<PlayerPhase> = new Set<PlayerPhase>(["opening", "starting", "rereading"]);
 const NO_OVERLAY: OverlayView = Object.freeze({ kind: "none" });
+// Before the first session there are no caption tracks: one frozen list, so every view hands the
+// player the very same one.
+const NO_CAPTIONS: readonly SessionCaption[] = Object.freeze([]);
 // Every move into error or rereading stops hls.js, so the video no longer plays, and drops the
 // request, whose effect's cleanup then aborts the fetch.
 const STOPPED: Changes = Object.freeze({ playback: null, request: null, playing: false });
@@ -361,8 +369,8 @@ function overlayOf(state: PlayerState): OverlayView {
 
 /**
  * What the container renders for the state: the overlay, whether the video box is hidden, whether
- * the player is mounted, its poster, the note and what Try again does. The video box hides exactly
- * when an error shows, since error is set exactly in the error phase.
+ * the player is mounted, its poster and caption tracks, the note and what Try again does. The
+ * video box hides exactly when an error shows, since error is set exactly in the error phase.
  */
 export function viewOf(state: PlayerState): PlayerView {
   const poster = state.session === null ? undefined : posterUrl(state.session);
@@ -371,6 +379,7 @@ export function viewOf(state: PlayerState): PlayerView {
     videoHidden: state.error !== null,
     showPlayer: state.session !== null,
     poster,
+    captions: state.session === null ? NO_CAPTIONS : state.session.captions,
     note: state.updatedNote ? PLAYER_WORDS.videoUpdated : null,
     retryReloads: state.caught,
   };

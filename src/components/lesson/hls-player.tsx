@@ -8,9 +8,14 @@
 // Its one effect hands all the work to startHlsPlayer, where Jest can test it without a DOM. The
 // container (task 4.2's uploaded-video branch) owns the playback request and the link; the types
 // live in src/lib/player, since only the loader may name this file (D14).
+// The session's caption files are the video's <track> children (task 5.1d), which the browser lists
+// in its own captions menu. None carries default, so captions start off. Each is keyed by its
+// language, so a new file in that language keeps the element and the learner's choice, and hls.js,
+// which touches only the tracks it makes itself, leaves them alone when it rebuilds.
 import { useEffect, useRef } from "react";
 import Hls from "hls.js";
 import type { Playback, PlayerLink } from "@/lib/player/hls-controller";
+import type { SessionCaption } from "@/lib/player/playback-session";
 import { startHlsPlayer } from "@/lib/player/start-hls-player";
 
 type HlsPlayerProps = {
@@ -22,9 +27,11 @@ type HlsPlayerProps = {
   readonly poster?: string;
   /** The lesson's title, used as the video's accessible name. */
   readonly title: string;
+  /** The session's caption tracks, in its order, for the browser's own captions menu (task 5.1d). */
+  readonly captions: readonly SessionCaption[];
 };
 
-export function HlsPlayer({ playback, link, poster, title }: HlsPlayerProps) {
+export function HlsPlayer({ playback, link, poster, title, captions }: HlsPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   // React runs the returned cleanup, which destroys the player, on unmount and before a new
@@ -49,6 +56,10 @@ export function HlsPlayer({ playback, link, poster, title }: HlsPlayerProps) {
       poster={poster}
       aria-label={title}
       className="aspect-video w-full bg-black [&:fullscreen]:visible [&:-webkit-full-screen]:visible"
-    />
+    >
+      {captions.map(({ language, label, src }) => (
+        <track key={language} kind="captions" srcLang={language} label={label} src={src} />
+      ))}
+    </video>
   );
 }

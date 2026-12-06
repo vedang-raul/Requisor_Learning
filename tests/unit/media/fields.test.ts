@@ -4,8 +4,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAssetStatus } from "@/lib/media/state";
 import {
-  checkClient, checked, cleanFileName, countOf, countOrNull, courseSlugOf, idOrNull, isLessonId, isoOf, isoOrNull,
-  isUploadSource, jobIdOf, lessonIdOf, positiveOf, textOf, textOrNull, uploadIdOf, uuidOf, uuidOrNull,
+  checkClient, checked, cleanCaptionLabel, cleanFileName, countOf, countOrNull, courseSlugOf, idOrNull, isCaptionLanguage, isLessonId,
+  isoOf, isoOrNull, isUploadSource, jobIdOf, lessonIdOf, positiveOf, textOf, textOrNull, uploadIdOf, uuidOf, uuidOrNull,
 } from "@/lib/server/media/fields";
 import { isRefusalOf, thrownBy } from "./fixtures/errors";
 import { ASSET } from "./fixtures/repository";
@@ -265,5 +265,68 @@ describe("cleanFileName", () => {
 
   it.each([5, {}, ["a.mp4"]])("refuses %p, which is no text", (bad) => {
     expect(isRefusalOf(thrownBy(() => cleanFileName(bad)), "fileName")).toBe(true);
+  });
+});
+
+// A caption track's language and its name in the browser's captions menu (plan task 5.1, decision 7).
+describe("the caption checks", () => {
+  it("isCaptionLanguage takes BCP 47 tags in their usual case", () => {
+    const good = ["en", "fil", "en-US", "pt-BR", "zh-Hans", "zh-Hant-TW", "es-419"];
+    // One spelling per language keeps (asset, language) unique, so en-us is refused, not folded.
+    const bad: readonly unknown[] = [
+      "EN", "en-us", "zh-hans", "en_US", "english", "e", "en-USA", "en-US-x", "", " en", "en ", "en\n", 7, null,
+      // One letter or digit more or fewer than each part takes, and a script or a region twice.
+      "abcd", "zh-Han", "zh-Hanss", "en-U", "es-41", "es-4190", "en-US-GB", "zh-Hans-Hant",
+      // Not text, though each turns into "en" as text.
+      ["en"], { toString: () => "en" },
+    ];
+    expect(good.filter((tag) => !isCaptionLanguage(tag))).toEqual([]);
+    expect(bad.filter((tag) => isCaptionLanguage(tag))).toEqual([]);
+  });
+
+  // Built from code points, so this file holds no raw hidden character and no escape for one.
+  const CLAPPER = String.fromCodePoint(0x1f3ac); // one code point, two UTF-16 units
+  const RIGHT_TO_LEFT_OVERRIDE = String.fromCodePoint(0x202e);
+  const ZERO_WIDTH_SPACE = String.fromCodePoint(0x200b);
+  const BYTE_ORDER_MARK = String.fromCodePoint(0xfeff);
+  const ZWNJ = String.fromCodePoint(0x200c);
+  const ZWJ = String.fromCodePoint(0x200d);
+
+  it("cleanCaptionLabel cleans the name and refuses what can't show", () => {
+    // Folded and trimmed, without the unseen characters, as a file name is.
+    expect(cleanCaptionLabel("  English \t(US)\n ")).toBe("English (US)");
+    expect(cleanCaptionLabel(`Eng${RIGHT_TO_LEFT_OVERRIDE}lish${ZERO_WIDTH_SPACE}${BYTE_ORDER_MARK}`)).toBe("English");
+    expect(cleanCaptionLabel(`a${ZWJ}b`)).toBe(`a${ZWJ}b`);
+    // 1 to 40 characters, counted after cleaning, an emoji as one.
+    expect(cleanCaptionLabel("E")).toBe("E");
+    expect(cleanCaptionLabel("a".repeat(40))).toBe("a".repeat(40));
+    expect(cleanCaptionLabel(CLAPPER.repeat(40))).toBe(CLAPPER.repeat(40));
+    expect(cleanCaptionLabel(` ${"a".repeat(40)}${ZERO_WIDTH_SPACE} `)).toBe("a".repeat(40));
+    // A longer name is refused, not cut: the tutor typed it.
+    expect(cleanCaptionLabel("a".repeat(41))).toBeNull();
+    expect(cleanCaptionLabel(CLAPPER.repeat(41))).toBeNull();
+    // Nothing that shows: empty, spaces only, unseen characters only, joiners only.
+    expect(cleanCaptionLabel("")).toBeNull();
+    expect(cleanCaptionLabel(" \t\n ")).toBeNull();
+    expect(cleanCaptionLabel(`${RIGHT_TO_LEFT_OVERRIDE}${ZERO_WIDTH_SPACE}`)).toBeNull();
+    expect(cleanCaptionLabel(`${ZWNJ}${ZWJ} ${ZWNJ}`)).toBeNull();
+    // Anything but text.
+    expect([null, undefined, 7, {}, ["English"]].map((bad) => cleanCaptionLabel(bad))).toEqual([null, null, null, null, null]);
+  });
+
+  // Each control, format and space character of the Basic Multilingual Plane, which takes in the
+  // unseen set and every character \s folds. The name is cleaned as a file name is, character by
+  // character, between letters and between spaces, and a second cleaning changes nothing.
+  it("cleanCaptionLabel cleans each hidden or space character exactly as cleanFileName does", () => {
+    const characters = Array.from({ length: 0x10000 }, (_, code) => code)
+      .filter((code) => code < 0xd800 || code > 0xdfff)
+      .map((code) => String.fromCodePoint(code))
+      .filter((character) => /[\p{Cc}\p{Cf}\p{Z}\s]/u.test(character));
+    expect(characters.length).toBeGreaterThan(100);
+    const differ = characters.filter((character) => [`a${character}b`, `a ${character} b`].some((name) => {
+      const clean = cleanCaptionLabel(name);
+      return clean !== cleanFileName(name) || (clean !== null && cleanCaptionLabel(clean) !== clean);
+    }));
+    expect(differ.map((character) => `U+${(character.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}`)).toEqual([]);
   });
 });

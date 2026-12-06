@@ -462,6 +462,18 @@ describe(".env.example: what the block says, held to the code", () => {
     expect(unsaid(commentFor("MEDIA_MAX_DURATION_SECONDS"), phrases)).toEqual([]);
   });
 
+  it("says what MEDIA_CAPTIONS does now: upload adds a tutor's file the playback session lists, and auto adds nothing more yet (5.1c)", () => {
+    const comment = commentFor("MEDIA_CAPTIONS");
+    const phrases = [
+      "upload lets tutors add a .vtt or .srt file to a ready lecture video", "the lesson's playback session lists it for the player",
+      "auto does the same for now",
+      "automatic captions come later",
+    ];
+    expect(unsaid(comment, phrases)).toEqual([]);
+    // A boolean, so a failure never prints what the comment holds.
+    expect(comment.includes("nothing uses it")).toBe(false);
+  });
+
   it("says the AWS key or profile is checked only for being set together, as the code checks them", () => {
     expect(unsaid(PROSE, ["the app checks only that both aren't set"])).toEqual([]);
     // No key or profile is needed to pass, and a key's form isn't checked: AWS finds a bad one.

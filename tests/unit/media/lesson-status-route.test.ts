@@ -3,8 +3,10 @@
 // the path's id, the settings, who may manage the lesson, the rate limit), and what it answers:
 // exactly the plan's keys, the render's error as its fixed message, and mine for the uploader alone.
 // A read reconciles only a render the reader marks due, the pending upload's or the live video's
-// new version (E3); lesson-status-reconcile.test.ts covers those reads. The real clients.ts runs
-// with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS (rule 16).
+// new version (E3); lesson-status-reconcile.test.ts covers those reads, and
+// lesson-status-captions.test.ts the live video's captions (5.2s), which are off here. The real
+// clients.ts runs with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS
+// (rule 16).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -16,11 +18,12 @@ import type { Who } from "@/lib/server/media/authorization";
 import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { colleague, learner, otherAdmin, otherTutor, owner, superAdmin, uniAdmin } from "./fixtures/authorization";
+import { CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, NO_PENDING, NO_RENDER, STATE, accountKey, newVersionRow, paramsFor,
-  reads, routeSteps, stateRow, statusRequest,
+  CAPTIONS, KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, NO_PENDING, NO_RENDER, STATE, accountKey, newVersionRow,
+  paramsFor, reads, routeSteps, stateRow, statusRequest,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, getJobReply, paramsOf, setUp, type ClientOptionsHolder } from "./fixtures/reconcile";
@@ -44,6 +47,11 @@ jest.mock("@/lib/media/jobs", () => {
 isolateAwsEnvironment();
 restoreSettingsVariables();
 useRouteEnvironment();
+// Captions off, after useRouteEnvironment's settings and before any request reads them, so no read
+// here lists captions and the exact step lists below hold; they also show that a read with captions
+// off runs no caption query. The C42 test turns them back on. lesson-status-captions.test.ts covers
+// the list itself (task 5.2s).
+beforeEach(() => useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" }));
 const output = captureConsole();
 
 beforeEach(() => {
@@ -168,7 +176,10 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
       expect([response.status, response.headers.get("Cache-Control")]).toEqual([200, NO_STORE]);
       expect(await response.json()).toEqual({
         lesson: { title: "Week 1", courseTitle: "Intro" },
-        live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null },
+        live: {
+          status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
+          captions: null, captionLengthMs: null,
+        },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
           sizeBytes: 6_442_450_944, uploadedBytes: 6_442_450_944, createdAt: CREATED.toISOString(), expired: false, mine: who === owner,
@@ -180,21 +191,36 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(output.lines()).toEqual([]);
   });
 
-  it("C42: answers exactly the plan's keys: never the owner, a render's id or job, its error code, the due flags, the original or the cut list", async () => {
+  // The asset ids are in the answer on purpose: the pending upload's since 2.6b, the live video's
+  // since E1's server pieces (0c444ea).
+  it("C42: answers exactly the plan's keys: asset ids, never a render id, job id, file id, source key, owner, error code, due flag or cut list", async () => {
+    // Captions on, with one file, so its entry's keys are pinned too (task 5.2s).
+    useSettingsInProcessEnv();
     // The live video's new version is checked in the last 15 seconds, so the read only reports it.
-    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: "job_error", ...LIVE_EDIT, live_render_claimable: false }));
+    const row = settled({ pending_status: "failed", render_status: "error", render_error_code: "job_error", ...LIVE_EDIT, live_render_claimable: false });
+    withState(row, [[CAPTIONS, [captionRow()]]]);
     const text = await (await get()).text();
     const body = JSON.parse(text) as Body;
     expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
-    expect(Object.keys(body.live ?? {})).toEqual(["status", "source", "fileName", "durationMs", "assetId", "newVersion"]);
+    expect(Object.keys(body.live ?? {})).toEqual([
+      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "captions", "captionLengthMs",
+    ]);
     expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
+    expect((body.live?.captions as readonly object[]).map((entry) => Object.keys(entry))).toEqual([
+      ["language", "label", "cueCount", "updatedAt", "revision"],
+    ]);
     expect(Object.keys(body.pending ?? {})).toEqual([
       "assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine",
     ]);
-    const hiddenKeys = ["ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error", '"kept"', "startMs", "endMs"];
+    const hiddenKeys = [
+      "ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error", '"kept"', "startMs", "endMs",
+      "fileId", "file_id",
+    ];
     for (const hidden of hiddenKeys) expect(text).not.toContain(hidden);
-    const hiddenValues = [RENDER_ID, JOB_ID, SOURCE_KEY, LIVE_RENDER_ID, LIVE_JOB_ID, LIVE_SOURCE_KEY, OTHER_RENDER, String(KEPT[1].endMs), "dev-test/"];
+    const hiddenValues = [
+      RENDER_ID, JOB_ID, SOURCE_KEY, LIVE_RENDER_ID, LIVE_JOB_ID, LIVE_SOURCE_KEY, OTHER_RENDER, String(KEPT[1].endMs), "dev-test/", CAPTION_FILE,
+    ];
     for (const value of hiddenValues) expect(text).not.toContain(value);
   });
 

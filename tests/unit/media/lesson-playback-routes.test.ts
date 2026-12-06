@@ -17,6 +17,7 @@ import { mediaEdit } from "@/lib/server/media/playback-links";
 import { verifyPlaybackToken } from "@/lib/server/media/playback-token";
 import { readPlaybackSession } from "@/lib/player/playback-session";
 import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watchRow } from "./fixtures/authorization";
+import { CAPTION_FILE, OLD_CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { ASSET_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
 import {
   EDIT_RENDER_ID, LESSON, POSTER_KEY, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, currentSettings, getRequest, liveRow,
@@ -192,9 +193,11 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
   });
 
   it("shows no asset or render id outside the token", async () => {
-    answerPool();
+    answerPool({ captions: [captionRow()] });
     const { src, ...rest } = await sessionOf(await call(startSession));
-    expect(JSON.stringify(rest)).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}`));
+    // A session with a caption track, so its src is held to the same rule, and its file's id too.
+    expect(rest.captions).toHaveLength(1);
+    expect(JSON.stringify(rest)).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}|${CAPTION_FILE}`));
     expect(String(src)).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}`));
   });
 
@@ -224,6 +227,80 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     const before = await editWith({});
     expect(await editWith({})).toBe(before);
     expect(await editWith({ render_id: EDIT_RENDER_ID, content_key_wrapped: Buffer.alloc(45, 1) })).not.toBe(before);
+  });
+
+  // Task 5.1c: each track at the lesson's caption route, its ?v= the first 16 hex digits of
+  // sha256("media-caption:<fileId>:<renderId>"), worked out apart from this code (Python's hashlib).
+  // The French name is the longest media_captions.label takes, its last character an emoji: 40
+  // characters as Array.from counts them, and 41 UTF-16 units. Built from its code, so this file
+  // stays ASCII.
+  it("lists the live video's caption files when captions are on", async () => {
+    const longest = `${"a".repeat(39)}${String.fromCodePoint(0x1f600)}`;
+    const pool = answerPool({ captions: [
+      captionRow({ language: "en", label: "English" }),
+      captionRow({ language: "fr", label: longest, file_id: OLD_CAPTION_FILE, cue_count: 812 }),
+    ] });
+    const session = await sessionOf(await call(startSession));
+    expect(session.captions).toEqual([
+      { language: "en", label: "English", src: `/api/media/lessons/${LESSON}/captions/en/?v=485a6aa404ad2be0` },
+      { language: "fr", label: longest, src: `/api/media/lessons/${LESSON}/captions/fr/?v=75e1d40d9d7dae8b` },
+    ]);
+    expect(callWith(pool, SQL.captions).params).toEqual([ASSET_ID]);
+    // The player's reader keeps the whole list (task 5.1d). A list it refuses costs only the
+    // captions, so a session that isn't null would hide a drift between the route and the player.
+    expect(readPlaybackSession(session)?.captions).toEqual(session.captions);
+  });
+
+  it("keeps the statement's order, whatever the names", async () => {
+    answerPool({ captions: [
+      captionRow({ language: "de", label: "Zwei", file_id: OLD_CAPTION_FILE }),
+      captionRow({ language: "en", label: "Eins" }),
+    ] });
+    const captions = (await sessionOf(await call(startSession))).captions as readonly { readonly language: string }[];
+    expect(captions.map(({ language }) => language)).toEqual(["de", "en"]);
+  });
+
+  it("lists no captions, and runs no caption query, when captions are off", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" });
+    const pool = answerPool({ captions: [captionRow()] });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    expect((await sessionOf(response)).captions).toEqual([]);
+    expect(ran(pool, SQL.captions)).toBe(false);
+  });
+
+  // Only off empties the list: auto lists the files as upload does, until automatic captions come.
+  it("lists the caption files under auto as under upload", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto" });
+    answerPool({ captions: [captionRow()] });
+    expect((await sessionOf(await call(startSession))).captions).toEqual([
+      { language: "en", label: "English", src: `/api/media/lessons/${LESSON}/captions/en/?v=485a6aa404ad2be0` },
+    ]);
+  });
+
+  // Caption files are in the original's time, and nothing re-times them for an edit yet (E1).
+  it("lists no captions, and runs no caption query, while an edit's render is live", async () => {
+    const pool = answerPool({ live: liveRow({ render_kind: "edit" }), captions: [captionRow()] });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    expect((await sessionOf(response)).captions).toEqual([]);
+    expect(ran(pool, SQL.captions)).toBe(false);
+  });
+
+  // As a bad poster key costs only the poster: a caption row the reader refuses costs the captions,
+  // never the video, and is logged by its event, the route and the error's name alone.
+  it("starts the session with no captions when their list can't be read, and logs only that", async () => {
+    answerPool({ captions: [captionRow(), captionRow({ language: "en-us", file_id: OLD_CAPTION_FILE })] });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    const session = await sessionOf(response);
+    expect(session.captions).toEqual([]);
+    expect(readPlaybackSession(session)).not.toBeNull();
+    const lines = output.lines();
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([
+      { event: "media_captions_list_failed", route: "playback_session", error: "TypeError" },
+    ]);
+    expect(lines.join("\n")).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}|${CAPTION_FILE}|${OLD_CAPTION_FILE}|en-us`));
   });
 
   it("offers no poster, and logs nothing, when the render has none", async () => {

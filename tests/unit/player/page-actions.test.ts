@@ -267,6 +267,7 @@ describe("posterUrl", () => {
   const SESSION: PlaybackSession = {
     src: PLAYLIST_SRC,
     poster: "/api/media/lessons/intro-course-lesson-1/poster/",
+    captions: [],
     expiresAt: "2026-11-20T12:10:00.000Z",
     version: "0123456789abcdef",
   };

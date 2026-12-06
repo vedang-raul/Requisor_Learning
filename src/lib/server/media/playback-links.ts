@@ -1,11 +1,11 @@
 // What the playback routes hand out and check (plan task 2.9; ARCHITECTURE.md 8.4): the URLs of
-// a token's playlists and key and of a lesson's poster, the version and edit values a session
-// carries, whether the live video is still the one a token was issued for, and which poster key
-// may be signed.
+// a token's playlists and key, of a lesson's poster and of its caption tracks (task 5.1c), the
+// version, edit and caption version values a session carries, whether the live video is still the
+// one a token was issued for, and which poster key may be signed.
 import { createHash } from "node:crypto";
 import { postersPrefix } from "@/lib/media/keys";
 import type { MediaConfig } from "@/lib/media/types";
-import { lessonIdOf, uuidOf } from "./fields";
+import { isCaptionLanguage, lessonIdOf, uuidOf } from "./fields";
 import type { LiveMedia } from "./lesson-media";
 import type { PlaybackClaims } from "./playback-token";
 
@@ -19,6 +19,8 @@ const TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const MAX_TOKEN_LENGTH = 1024;
 // One file name, as MediaConvert writes into a single folder (playlist-syntax.ts's FILE_NAME).
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
+// A caption version as captionVersion writes it: the start of a SHA-256 hex digest, in lowercase.
+const CAPTION_VERSION = /^[0-9a-f]{16}$/;
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null;
 
@@ -69,6 +71,31 @@ export function mediaVersion(assetId: string): string {
 export function mediaEdit(renderId: string): string {
   const id = uuidOf("renderId", renderId);
   return createHash("sha256").update(`media-edit:${id}`, "utf8").digest("hex").slice(0, 16);
+}
+
+/**
+ * A short hash of a caption file's id and the live render's id (task 5.1c): the ?v= of the track's
+ * URL. It changes with a new file, another video or another render, so the browser loads the new
+ * cues instead of a copy it kept, and it shows neither id. Like the version, it has a fixed form and
+ * is not a secret.
+ */
+export function captionVersion(fileId: string, renderId: string): string {
+  const file = uuidOf("fileId", fileId);
+  const render = uuidOf("renderId", renderId);
+  return createHash("sha256").update(`media-caption:${file}:${render}`, "utf8").digest("hex").slice(0, 16);
+}
+
+/**
+ * The URL of one of the lesson's caption tracks, with the trailing slash of the app's routes
+ * (trailingSlash) and the version as its query, which the caption route ignores.
+ */
+export function captionPath(lessonId: string, language: string, version: string): string {
+  const id = lessonIdOf("lessonId", lessonId);
+  if (!isCaptionLanguage(language)) throw new TypeError("language must be a BCP 47 tag in its usual case, such as en, pt-BR or zh-Hans");
+  if (typeof version !== "string" || !CAPTION_VERSION.test(version)) {
+    throw new TypeError("version must be 16 lowercase hex characters, as captionVersion writes it");
+  }
+  return `/api/media/lessons/${id}/captions/${language}/?v=${version}`;
 }
 
 /**

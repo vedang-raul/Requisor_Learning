@@ -26,6 +26,17 @@ const UNSEEN = /[\u0000-\u0008\u000e-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f
 const JOINERS_ONLY = /^[\p{Join_Control} ]*$/u;
 // media_assets.file_name is VARCHAR(200), which counts characters, not UTF-16 units.
 const FILE_NAME_MAX = 200;
+// A BCP 47 tag in its usual case: a language of 2 or 3 letters, then a script (Hans) and a region
+// (US or 419), each optional. One spelling per language keeps media_captions' key (asset,
+// language) to one row per language, so "en-us" is refused rather than folded to "en-US".
+const CAPTION_LANGUAGE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$/;
+
+/** The longest caption name, in characters, as media_captions.label's VARCHAR(40) counts them. */
+export const CAPTION_LABEL_MAX = 40;
+/** The most languages one video's captions may come in. */
+export const CAPTION_LANGUAGES_MAX = 10;
+/** The most cues one caption file may hold, as media_captions.cue_count's CHECK allows. */
+export const CAPTION_CUES_MAX = 20_000;
 
 const isPositiveId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -128,4 +139,19 @@ export function cleanFileName(value: unknown): string | null {
   const clean = lastSegment.replace(UNSEEN, "").replace(/\s+/g, " ").trim();
   const capped = Array.from(clean).slice(0, FILE_NAME_MAX).join("").trim();
   return JOINERS_ONLY.test(capped) ? null : capped;
+}
+
+/** True for a caption track's language: a BCP 47 tag in its usual case, such as en, pt-BR, zh-Hans or es-419. */
+export const isCaptionLanguage = (value: unknown): value is string => typeof value === "string" && CAPTION_LANGUAGE.test(value);
+
+/**
+ * A caption track's name, as the browser's captions menu shows it, cleaned as a file name is:
+ * without unseen characters, with runs of whitespace as one space, trimmed. Null for anything but
+ * text, and for a name that shows nothing (empty, or joiners only) or holds more than 40
+ * characters: the tutor typed it, so a long name is refused rather than cut.
+ */
+export function cleanCaptionLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(UNSEEN, "").replace(/\s+/g, " ").trim();
+  return JOINERS_ONLY.test(clean) || Array.from(clean).length > CAPTION_LABEL_MAX ? null : clean;
 }

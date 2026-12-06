@@ -117,7 +117,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused }: Up
           <div className={view.videoHidden ? "invisible" : undefined}>
             {view.showPlayer ? (
               <PlayerErrorBoundary key={mountKey} onCatch={() => dispatch({ type: "caught" })}>
-                <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} />
+                <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} />
               </PlayerErrorBoundary>
             ) : (
               <div aria-hidden="true" className="aspect-video w-full bg-black" />

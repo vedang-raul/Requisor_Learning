@@ -22,7 +22,8 @@ export const NO_STORE = "private, no-store";
 /** The media routes, as their log lines name them. */
 export type MediaRoute =
   | "playback_session" | "poster" | "playlist" | "key"
-  | "upload_create" | "upload_read" | "upload_delete" | "upload_parts" | "upload_complete" | "lesson_status" | "renders";
+  | "upload_create" | "upload_read" | "upload_delete" | "upload_parts" | "upload_complete" | "lesson_status" | "renders"
+  | "caption_read" | "caption_save" | "caption_delete";
 
 /** The statuses a route answers through refusal(); 401 and 429 come from the app's own helpers. */
 export type RefusalStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
@@ -30,7 +31,7 @@ export type RefusalStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
 /** What a refusal is about, so the browser can act on it without reading the message. */
 export type RefusalCode =
   | "upload_exists" | "too_many_uploads" | "replaced" | "live" | "expired" | "wrong_state" | "rejected" | "upload_gone"
-  | "edit_not_available" | "not_pending" | "not_retryable" | "render_in_progress";
+  | "edit_not_available" | "not_pending" | "not_retryable" | "render_in_progress" | "stale";
 
 /**
  * The fields a refusal may carry beside its message. The browser sees every one, so none names
@@ -53,14 +54,14 @@ export type ScopedLimiter = { readonly check: (key: string) => Promise<{ limited
 // Records, so the compiler insists that every member of each union is listed.
 const ROUTES: Readonly<Record<MediaRoute, true>> = {
   playback_session: true, poster: true, playlist: true, key: true, upload_create: true, upload_read: true, upload_delete: true,
-  upload_parts: true, upload_complete: true, lesson_status: true, renders: true,
+  upload_parts: true, upload_complete: true, lesson_status: true, renders: true, caption_read: true, caption_save: true, caption_delete: true,
 };
 const STATUSES: Readonly<Record<RefusalStatus, true>> = {
   400: true, 403: true, 404: true, 409: true, 413: true, 500: true, 502: true, 503: true,
 };
 const CODES: Readonly<Record<RefusalCode, true>> = {
   upload_exists: true, too_many_uploads: true, replaced: true, live: true, expired: true, wrong_state: true, rejected: true, upload_gone: true,
-  edit_not_available: true, not_pending: true, not_retryable: true, render_in_progress: true,
+  edit_not_available: true, not_pending: true, not_retryable: true, render_in_progress: true, stale: true,
 };
 const EXTRA_KEYS: Readonly<Record<keyof RefusalExtra, true>> = {
   code: true, assetId: true, status: true, source: true, createdAt: true, mine: true, lessons: true, reason: true,
@@ -98,7 +99,7 @@ function checkExtra(extra: unknown): void {
   if (Object.hasOwn(extra, "code") && (typeof code !== "string" || !Object.hasOwn(CODES, code))) {
     throw new TypeError(
       "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
-        + "edit_not_available, not_pending, not_retryable or render_in_progress",
+        + "edit_not_available, not_pending, not_retryable, render_in_progress or stale",
     );
   }
 }

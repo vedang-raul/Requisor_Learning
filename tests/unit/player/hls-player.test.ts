@@ -1,14 +1,16 @@
-// The lecture video player's markup (plan tasks 4.1 and 4.2.8), from the real component. Jest runs
-// in node, with no DOM, so this renders it to HTML as a server would, where effects never run:
-// hls-player-effect.test.ts runs the effect by hand, start-hls-player.test.ts tests what it starts,
-// and player-boundary.test.ts holds it to its form. React running the effect, and real playback,
-// first happen in a browser, in task 4.2's work against a ready video and task 4.5's device checks.
+// The lecture video player's markup (plan tasks 4.1, 4.2.8 and 5.1d), from the real component.
+// Jest runs in node, with no DOM, so this renders it to HTML as a server would, where effects never
+// run: hls-player-effect.test.ts runs the effect by hand, start-hls-player.test.ts tests what it
+// starts, and player-boundary.test.ts holds it to its form. React running the effect, and real
+// playback, first happen in a browser, in task 4.2's work against a ready video and task 4.5's
+// device checks.
 import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import Hls from "hls.js";
 import { HlsPlayer } from "@/components/lesson/hls-player";
 import type { Playback, PlayerLink } from "@/lib/player/hls-controller";
+import type { SessionCaption } from "@/lib/player/playback-session";
 import { PLAYLIST_SRC } from "./fixtures/fake-hls";
 
 // A stand-in, so loading the component never loads hls.js, with calls that show.
@@ -25,8 +27,8 @@ const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, re
 // A poster as posterUrl (page-actions.ts) builds it: the poster route's path and the session's version.
 const POSTER = "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef";
 
-const render = (poster?: string, playback: Playback | null = PLAYBACK): string =>
-  renderToStaticMarkup(createElement(HlsPlayer, { playback, link: LINK, poster, title: "Week 1: Welcome" }));
+const render = (poster?: string, playback: Playback | null = PLAYBACK, captions: readonly SessionCaption[] = []): string =>
+  renderToStaticMarkup(createElement(HlsPlayer, { playback, link: LINK, poster, title: "Week 1: Welcome", captions }));
 
 /** The video's classes, with the &amp; React writes for each & read back. */
 const videoClasses = (markup: string): readonly string[] =>
@@ -73,6 +75,24 @@ describe("HlsPlayer", () => {
     expect(render(POSTER, null)).toBe(
       `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible"></video>`,
     );
+  });
+
+  // Task 5.1d: the session's caption files, which the browser lists in its own captions menu. None
+  // carries default, so captions start off until the learner picks one.
+  it("lists each caption file as a captions track, in order, none on by default", () => {
+    const captions: readonly SessionCaption[] = [
+      { language: "pt-BR", label: "Portugues", src: "/api/media/lessons/lesson-1/captions/pt-BR/?v=fedcba9876543210" },
+      { language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef" },
+    ];
+    const video = `<video controls="" playsinline="" poster="${POSTER}" aria-label="Week 1: Welcome" class="aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible">`;
+    const markup = render(POSTER, PLAYBACK, captions);
+    expect(markup).toBe(
+      `${video}<track kind="captions" srcLang="pt-BR" label="Portugues" src="/api/media/lessons/lesson-1/captions/pt-BR/?v=fedcba9876543210"/>`
+      + '<track kind="captions" srcLang="en" label="English" src="/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef"/></video>',
+    );
+    expect(markup).not.toMatch(/\sdefault/);
+    // With none, nothing goes inside the video.
+    expect(render(POSTER, PLAYBACK, [])).toBe(`${video}</video>`);
   });
 
   it("leaves hls.js alone until a browser runs the effect", () => {

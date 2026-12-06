@@ -29,7 +29,7 @@ jest.mock("hls.js", () => {
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const PLAYBACK: Playback = { src: PLAYLIST_SRC, resume: "start" };
 const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
-const render = (): string => renderToStaticMarkup(createElement(LazyHlsPlayer, { playback: PLAYBACK, link: LINK, title: "Week 1: Welcome" }));
+const render = (): string => renderToStaticMarkup(createElement(LazyHlsPlayer, { playback: PLAYBACK, link: LINK, title: "Week 1: Welcome", captions: [] }));
 
 describe("LazyHlsPlayer on a server", () => {
   // On a server only the placeholder renders. The container's own status line says the video is

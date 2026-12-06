@@ -5,12 +5,12 @@
 // each test keeps its name, and that file stays under 800 lines. It then gave every loading render
 // one look, so the loading view no longer carries dim, which a new type test pins. It also renamed
 // the first test, whose look no longer depends on the poster: "dimmed over a known poster" became
-// "the same look with or without a poster".
+// "the same look with or without a poster". Task 5.1d added the caption tracks the view hands on.
 import { posterUrl } from "@/lib/player/page-actions";
 import type { PlayerError } from "@/lib/player/playback-errors";
 import { initialPlayerState, playerReducer, viewOf, type OverlayView } from "@/lib/player/player-state";
 import {
-  DUE, NEW_VERSION, OPENED, POSTER, SERVER_NOW, VERSION, answer, idle, ok, okAt, refused, renewing, report, run, session, watching,
+  CAPTIONS, DUE, NEW_VERSION, OPENED, POSTER, SERVER_NOW, VERSION, answer, idle, ok, okAt, refused, renewing, report, run, session, watching,
 } from "./fixtures/player-state-fixtures";
 
 describe("the player's state machine", () => {
@@ -22,6 +22,7 @@ describe("the player's state machine", () => {
         videoHidden: false,
         showPlayer: false,
         poster: undefined,
+        captions: [],
         note: null,
         retryReloads: false,
       });
@@ -42,9 +43,23 @@ describe("the player's state machine", () => {
         videoHidden: false,
         showPlayer: true,
         poster: `${POSTER}?v=${VERSION}`,
+        captions: [],
         note: null,
         retryReloads: false,
       });
+    });
+
+    // The player lists them in the browser's own captions menu (task 5.1d). Before a session the view
+    // hands on one frozen empty list, so no render makes a new one.
+    it("passes the session's captions, and one frozen empty list before a session", () => {
+      const answered = playerReducer(initialPlayerState(), answer(1, okAt(OPENED, { captions: CAPTIONS })));
+      expect(answered.session?.captions).toBe(CAPTIONS);
+      expect(viewOf(answered).captions).toBe(answered.session?.captions);
+      // The session stays through an error, and its captions with it (D5).
+      expect(viewOf(run(answered, report({ kind: "ready" }), report({ kind: "unsupported" }))).captions).toBe(CAPTIONS);
+      const before = viewOf(initialPlayerState()).captions;
+      expect([before, Object.isFrozen(before)]).toEqual([[], true]);
+      expect(viewOf(initialPlayerState()).captions).toBe(before);
     });
 
     it("shows the error kind in error, with the video box hidden", () => {
