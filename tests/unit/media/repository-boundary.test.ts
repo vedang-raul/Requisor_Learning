@@ -16,7 +16,7 @@ const AWS_PACKAGE = /^(?:@aws-sdk\/|@smithy\/|aws-sdk$)/;
 
 const ENTRIES: readonly string[] = [
   "authorization.ts", "repository.ts", "transaction.ts", "audit.ts", "fields.ts",
-  "lesson-uploads.ts", "go-live.ts", "lesson-media.ts", "upload-progress.ts", "render-records.ts", "render-retry.ts",
+  "lesson-uploads.ts", "go-live.ts", "lesson-media.ts", "upload-progress.ts", "render-records.ts", "render-retry.ts", "render-edit.ts",
 ];
 
 const parse = (file: string): ts.SourceFile => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);

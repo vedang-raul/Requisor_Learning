@@ -86,8 +86,9 @@ const ERROR_MESSAGES: Readonly<Record<RenderErrorCode, string>> = {
   queued_timeout: "The video waited too long to be sent for processing. Try again.",
   job_error: "Processing the video failed. Try again.",
   job_canceled: "Processing the video was canceled.",
-  // No number: MEDIA_MAX_DURATION_SECONDS sets the cap, so a stored figure could go stale. The asset is
-  // rejected along with the render, so the way on is a new upload rather than a retry.
+  // No number: MEDIA_MAX_DURATION_SECONDS sets the cap, so a stored figure could go stale. A first
+  // version's asset is rejected along with the render, so the way on is a new upload rather than a
+  // retry. An edit over the cap fails alone and its live video stays; no screen shows it this text.
   duration_over_cap: "The video is longer than the allowed length. Upload a shorter video.",
   ingest_check_failed: "The processed video didn't pass its checks. Try again.",
 };

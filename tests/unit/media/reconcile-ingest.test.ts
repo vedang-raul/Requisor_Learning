@@ -277,7 +277,9 @@ describe("reconcileRender: an output over the cap of an asset that already has a
   });
 
   it("changes nothing and deletes nothing when the render in hand went live meanwhile", async () => {
-    // Another check's completeRender won the race; only a cap that differs between instances gets here.
+    // Another check's completeRender won the race. Two checks that judged this job's length differently
+    // get here: caps that differ between instances, or a null length let through (reconcile.ts:180),
+    // then an over-cap length once the first check's claim ran out.
     const wentLive = assetRow({ status: "ready", current_render_id: RENDER_ID });
     const run = setUp(mockClientOptions, overCapReplies(), { asset: wentLive, renderMoves: false });
     expect(await reconcileRender(target())).toEqual({ changed: false });
@@ -315,6 +317,27 @@ describe("reconcileRender: an output over the cap of an asset that already has a
     const keyOf = (sql: string): string | undefined => Object.values(SQL).find((key) => fold(sql).includes(key));
     expect(pool.query.mock.calls.map(([sql]) => keyOf(sql))).toEqual([SQL.markChecked, SQL.getAsset]);
     expect(pool.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("completes on, and fails a first version over the cap on, the pool it is given", async () => {
+    const keyOf = (sql: string): string | undefined => Object.values(SQL).find((key) => fold(sql).includes(key));
+    const flows: ReadonlyArray<readonly [string, readonly CannedResponse[], DbSetup, readonly string[]]> = [
+      // An asset no lesson names, so completeRender's transaction is all there is after ingest.
+      ["a COMPLETE job under the cap", [completeJob(), ...outputReplies()], { lessonRow: null }, [SQL.markChecked]],
+      ["a first version over the cap", [completeJob(OVER_CAP), listReply(RENDER_PREFIX, OUTPUT_KEYS), deleteReply(), DELETED], {}, [SQL.markChecked, SQL.getAsset]],
+    ];
+    for (const [label, replies, db, onPool] of flows) {
+      resetPool();
+      resetMediaSettingsForTests(); // new settings, so clients.ts builds clients on this flow's handler
+      setUp(mockClientOptions, replies, db);
+      const pool = { query: jest.fn((sql: string, params?: readonly unknown[]) => poolQuery(sql, params)), connect: jest.fn(() => poolConnect()) };
+      expect([label, await reconcileRender(target(), loose<ReconcilePool>(pool))]).toEqual([label, { changed: true }]);
+      expect([label, pool.query.mock.calls.map(([sql]) => keyOf(sql))]).toEqual([label, onPool]);
+      // The transaction, completeRender's or failRender's, on the pool given: dropping it takes the shared pool's connect.
+      expect([label, pool.connect.mock.calls.length, poolConnect.mock.calls.length]).toEqual([label, 1, 1]);
+      // The GetJob limiter keeps the shared pool whatever pool is passed (reconcile.ts:60-62).
+      expect([label, poolQuery.mock.calls.map(([sql]) => keyOf(String(sql)))]).toEqual([label, [...onPool.slice(0, 1), SQL.limit, ...onPool.slice(1)]]);
+    }
   });
 });
 

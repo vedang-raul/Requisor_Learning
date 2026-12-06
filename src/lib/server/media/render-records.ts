@@ -1,7 +1,7 @@
 // A render's records for the job helper (build 2.5b; plan task 2.5; pre-flight C27 and C30): the
-// asset's newest render, and the one transaction that fails a render and its asset together. No
-// AWS call runs here: render-jobs.ts calls CreateJob between these, outside any transaction
-// (P15), so this module loads nothing from the AWS SDK (repository-boundary.test.ts).
+// asset's newest render, and the one transaction that fails a render and moves a processing asset
+// with it. No AWS call runs here: render-jobs.ts calls CreateJob between these, outside any
+// transaction (P15), so this module loads nothing from the AWS SDK (repository-boundary.test.ts).
 import { isRenderStatus, type AssetTrigger, type JobEventKind } from "@/lib/media/state";
 import type { RenderStatus } from "@/lib/media/types";
 import { db } from "@/lib/server/db";
@@ -28,7 +28,11 @@ export type LatestRender = {
   readonly resendable: boolean;
 };
 
-/** The asset moves that go with a failed render: failed (state.ts:53), or rejected for an output over the cap (54). */
+/**
+ * The asset moves that go with a failed render: failed (state.ts:53), or rejected for a first
+ * version over the cap (54). Both start from processing, so an edit's ready asset makes neither and
+ * stays on its current render.
+ */
 export type FailedRenderTrigger = Extract<AssetTrigger, "job_error_or_canceled" | "duration_over_cap">;
 
 /** A render to fail and the asset move that goes with it. */

@@ -1,10 +1,10 @@
-// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 to C43): the
-// lesson's video as its managers see it, and the server's index of it for every browser: the
-// lesson's titles, its live video and its pending upload. Dev gets no job events, so a read also
-// brings the pending upload's newest render up to date when the reader marks it due (2.6a), and
-// reads again when that changed something. A reconcile that fails is logged by the error's name
-// and the stored state is answered, so polling goes on while AWS is down. The live asset's renders
-// are never checked: that (E3) waits for the edit render, which alone can make one in Phase 2.
+// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 to C43; E1's E3):
+// the lesson's video as its managers see it, and the server's index of it for every browser: the
+// lesson's titles, its live video with any new version an edit is making, and its pending upload.
+// Dev gets no job events, so a read also brings one render up to date when the reader marks it due
+// (2.6a): the pending upload's newest render, else the live video's new version. It reads again
+// when that changed something. A reconcile that fails is logged by the error's name and the stored
+// state is answered, so polling goes on while AWS is down.
 import { requireAccess } from "@/lib/server/access";
 import { canManageLessonMedia } from "@/lib/server/media/authorization";
 import { isLessonId } from "@/lib/server/media/fields";
@@ -33,9 +33,12 @@ type PendingBody = Pick<
   PendingUploadState, "assetId" | "status" | "renderStatus" | "source" | "fileName" | "sizeBytes" | "uploadedBytes" | "createdAt" | "expired"
 > & { readonly error: string | null; readonly mine: boolean };
 
+/** The live video as the browser sees it: never the new version's render, its job, the due flags or the original (C42). */
+type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion">;
+
 type StatusBody = {
   readonly lesson: LessonMediaState["lesson"];
-  readonly live: LiveVideoState | null;
+  readonly live: LiveBody | null;
   readonly pending: PendingBody | null;
 };
 
@@ -64,23 +67,33 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   return Response.json(statusBody(state, access.userId), { headers: { "Cache-Control": NO_STORE } });
 }
 
-/** The stored state, read again after the reconcile moved the pending upload's render on. */
+/** The stored state, read again after the reconcile moved a render on. */
 async function currentState(lessonId: string): Promise<LessonMediaState | null> {
   const stored = await getLessonMediaState(lessonId);
-  const due = stored === null ? null : dueRender(stored.pending);
+  // At most one check, so one GetJob, per read: the pending upload's render first.
+  const due = stored === null ? null : (dueRender(stored.pending) ?? dueLiveRender(stored.live));
   if (due === null) return stored;
   return (await reconciled(due)) ? getLessonMediaState(lessonId) : stored;
 }
 
-/** The pending upload's newest render, when the reader marks it due for a check (C41). */
-function dueRender(pending: PendingUploadState | null): ReconcileTarget | null {
-  if (pending === null) return null;
-  const { assetId, renderId, renderStatus: status, jobId, claimable, queuedTooLong, sourceKey } = pending;
+type Candidate = Pick<PendingUploadState, "assetId" | "renderId" | "renderStatus" | "jobId" | "claimable" | "queuedTooLong" | "sourceKey">;
+
+/** A render the reader marks due for a check (C41): queued 10 minutes with no job id, or submitted with its claim free. */
+function dueTarget({ assetId, renderId, renderStatus: status, jobId, claimable, queuedTooLong, sourceKey }: Candidate): ReconcileTarget | null {
   if (renderId === null) return null;
   if ((status === "queued" && queuedTooLong) || (status === "submitted" && claimable)) {
     return { assetId, renderId, status, jobId, claimable, queuedTooLong, sourceKey };
   }
   return null;
+}
+
+/** The pending upload's newest render, when due. */
+const dueRender = (pending: PendingUploadState | null): ReconcileTarget | null => (pending === null ? null : dueTarget(pending));
+
+/** The live video's new version, when due (E3); never its current render, nor a render that isn't an edit. */
+function dueLiveRender(live: LiveVideoState | null): ReconcileTarget | null {
+  if (live === null || live.newVersion === null) return null;
+  return dueTarget({ ...live, renderStatus: live.newVersion.renderStatus });
 }
 
 // Whether the reconcile changed anything. Any error it throws is logged by its name alone, since
@@ -102,8 +115,17 @@ function statusBody(state: LessonMediaState, userId: number): StatusBody {
   const { lesson, live, pending } = state;
   return {
     lesson: { title: lesson.title, courseTitle: lesson.courseTitle },
-    live: live === null ? null : { status: live.status, source: live.source, fileName: live.fileName, durationMs: live.durationMs },
+    live: live === null ? null : liveBody(live),
     pending: pending === null ? null : pendingBody(pending, userId),
+  };
+}
+
+// No error text for an edit: the browser words a failed new version itself.
+function liveBody(live: LiveVideoState): LiveBody {
+  const { status, source, fileName, durationMs, assetId, newVersion } = live;
+  return {
+    status, source, fileName, durationMs, assetId,
+    newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
   };
 }
 

@@ -1,13 +1,13 @@
 // The render reconcile (build 2.6a; plan task 2.6; pre-flight C36 to C40, K4b, K4d, K6a, K6c and
 // K6d; ARCHITECTURE.md 8.3). Dev gets no job event, so the lesson status read (2.6b) runs this for
-// the asset's newest render. A render queued 10 minutes with no job id fails under the render's
-// claim. A submitted render asks GetJob once per 15-second claim, at most twice a second app-wide.
-// COMPLETE checks the outputs, then completeRender makes the asset ready with the render complete.
-// An output over the cap deletes the outputs; only an asset with no current render also loses its
-// original and is rejected. ERROR and CANCELED fail the render with fixed text. No transaction is
-// open during an AWS call (P15). The cap is read at check time, so MEDIA_MAX_DURATION_SECONDS must
-// not change while jobs run: lowered, it rejects (and deletes) any new upload over the new cap
-// whose job started under the old one; raised, it passes a video cut 1 second past the old cap.
+// the pending upload's newest render or the live video's new version (E3). A render queued 10
+// minutes with no job id fails under its claim. A submitted render asks GetJob once per 15-second
+// claim, at most twice a second app-wide. COMPLETE checks the outputs, then completeRender makes
+// the asset ready on it. An output over the cap deletes the outputs; only an asset with no current
+// render also loses its original and is rejected. ERROR and CANCELED fail the render with fixed
+// text. No transaction is open during an AWS call (P15). MEDIA_MAX_DURATION_SECONDS is read at
+// check time, so it must not change while jobs run: lowered, it rejects (and deletes) a new upload
+// over it whose job started under the old cap; raised, it passes a video cut 1 second past that.
 import { deleteRenderObjects } from "@/lib/media/deletion";
 import { DeliveryTextError, deliveryObjectExists, pickPosterKey, readDeliveryText } from "@/lib/media/delivery";
 import { getJob, type JobSnapshot } from "@/lib/media/jobs";

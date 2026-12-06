@@ -2,8 +2,9 @@
 // C44 and C45): the retry of a failed first transcode. One transaction locks the lesson's media row
 // and the asset, counts the asset's renders, and takes it back to processing with a new render,
 // its own content key and a render row; the job starts after the COMMIT (P15). A running render, a
-// video that hasn't failed, one no lesson waits for, a live one (the edit render waits) and an
-// 11th render in 24 hours are each refused, writing nothing. renders-route.test.ts covers the gate.
+// video that hasn't failed, one no lesson waits for, a live one (which only an edit with kept parts
+// changes, renders-edit-flow.test.ts) and an 11th render in 24 hours are each refused, writing
+// nothing. renders-route.test.ts covers the gate.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -64,7 +65,6 @@ const CREATE_JOB_FAILED = "The video couldn't be sent for processing. Try again.
 const IN_PROGRESS = { error: "This video is already being processed.", code: "render_in_progress" };
 const NOT_RETRYABLE = { error: "Only a video that failed to process can be tried again.", code: "not_retryable" };
 const NOT_PENDING = { error: "This video was replaced or removed from its lesson.", code: "not_pending" };
-const EDIT_NOT_AVAILABLE = { error: "Editing a live video isn't available yet.", code: "edit_not_available" };
 /** The first render's content key, wrapped for its own id. */
 const WRAPPED = wrapContentKey(CONTENT_KEY, parseWrapSecrets(TEST_WRAP_SECRET), RENDER);
 
@@ -209,23 +209,24 @@ describe("POST /api/media/assets/<assetId>/renders/: refusals", () => {
     await expectRefused(world, s3, start, 409, NOT_PENDING, ["BEGIN", "ROLLBACK"]);
   });
 
-  it("answers 409 edit_not_available to the lesson's live video, before any transaction", async () => {
+  // {} is the retry alone: a live video hasn't failed, and its edit takes kept parts.
+  it("answers 409 not_retryable to the lesson's live video, before any transaction", async () => {
     const start = startState({ assets: [assetState(ASSET, "ready")], links: [liveFor(ASSET)] });
     const { world, s3 } = setUp(start);
-    await expectRefused(world, s3, start, 409, EDIT_NOT_AVAILABLE, []);
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, []);
   });
 
-  it("answers 409 edit_not_available to a video live on one lesson while another still lists it as pending", async () => {
+  it("answers 409 not_retryable to a video live on one lesson while another still lists it as pending", async () => {
     const start = startState({ assets: [assetState(ASSET, "ready")], links: [pendingFor(ASSET, OTHER_LESSONS[0]), liveFor(ASSET)] });
     const { world, s3 } = setUp(start);
-    await expectRefused(world, s3, start, 409, EDIT_NOT_AVAILABLE, []);
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, []);
   });
 
-  it("answers 409 edit_not_available when the video went live between the read and the lock", async () => {
+  it("answers 409 not_retryable when the video went live between the read and the lock", async () => {
     const start = pendingIn();
     const overrides: Answers = [["FOR UPDATE OF lm", [{ lesson_id: LESSON, live: true }]]];
     const { world, s3 } = setUp(start, [], { overrides });
-    await expectRefused(world, s3, start, 409, EDIT_NOT_AVAILABLE, ["BEGIN", "ROLLBACK"]);
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, ["BEGIN", "ROLLBACK"]);
   });
 
   it("answers the app's 429 once 10 renders were made in 24 hours, with the wait until the oldest is a day old", async () => {

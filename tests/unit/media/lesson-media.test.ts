@@ -9,7 +9,7 @@ import {
 } from "@/lib/server/media/lesson-media";
 import { isRefusalOf, loose, refusesNaming } from "./fixtures/errors";
 import {
-  ASSET, COURSE, CREATED, LESSON, LIVE_ASSET, OWNER, RENDER, fakeClient, poolAnswers, poolConnect, poolQuery, rejectionOf,
+  ASSET, COURSE, CREATED, LESSON, LIVE_ASSET, OTHER_RENDER, OWNER, RENDER, fakeClient, poolAnswers, poolConnect, poolQuery, rejectionOf,
   resetPool, type FakeClient, type Row,
 } from "./fixtures/repository";
 
@@ -17,6 +17,11 @@ beforeEach(resetPool);
 
 const STATE = "SELECT l.title, c.title AS course_title, "
   + "la.status AS live_status, la.source AS live_source, la.file_name AS live_file_name, la.duration_ms AS live_duration_ms, "
+  + "la.id AS live_id, la.source_key AS live_source_key, la.current_render_id AS live_current_render_id, "
+  + "lr.id AS live_render_id, lr.kind AS live_render_kind, lr.status AS live_render_status, lr.job_id AS live_render_job_id, "
+  + "lr.created_at AS live_render_created_at, lr.edit AS live_render_edit, "
+  + "(lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable, "
+  + "(lr.status = 'queued' AND lr.job_id IS NULL AND lr.created_at <= NOW() - INTERVAL '10 minutes') AS live_render_queued_too_long, "
   + "pa.id AS pending_id, pa.status AS pending_status, pa.source AS pending_source, pa.file_name AS pending_file_name, "
   + "pa.source_bytes AS pending_size_bytes, pa.created_at AS pending_created_at, pa.owner_user_id AS pending_owner_user_id, "
   + "pa.source_key AS pending_source_key, "
@@ -31,6 +36,8 @@ const STATE = "SELECT l.title, c.title AS course_title, "
   + "LEFT JOIN media_assets pa ON pa.id = lm.pending_asset_id "
   + "LEFT JOIN LATERAL (SELECT id, status, error_code, job_id, checked_at, created_at FROM media_renders WHERE asset_id = pa.id "
   + "ORDER BY created_at DESC, id DESC LIMIT 1) r ON TRUE "
+  + "LEFT JOIN LATERAL (SELECT id, kind, status, job_id, checked_at, created_at, edit FROM media_renders WHERE asset_id = la.id "
+  + "ORDER BY created_at DESC, id DESC LIMIT 1) lr ON TRUE "
   + "WHERE l.id = $1";
 const LIVE = "SELECT a.id AS asset_id, r.id AS render_id, r.master_playlist, r.media_playlists, r.renditions, r.content_key_wrapped, r.poster_key "
   + "FROM course_lessons l JOIN courses c ON c.slug = l.course_slug "
@@ -47,8 +54,12 @@ const asClient = (fake: FakeClient): QueryClient => loose<QueryClient>(fake);
 
 const JOB = "1671476818694-phptj0";
 const SOURCE_KEY = `dev-test/assets/${ASSET}/source.mp4`;
+const LIVE_KEY = `dev-test/assets/${LIVE_ASSET}/source.webm`;
 const lessonOnly: Row = {
   title: "Week 1", course_title: "Intro", live_status: null, live_source: null, live_file_name: null, live_duration_ms: null,
+  live_id: null, live_source_key: null, live_current_render_id: null, live_render_id: null, live_render_kind: null,
+  live_render_status: null, live_render_job_id: null, live_render_created_at: null, live_render_edit: null,
+  live_render_claimable: null, live_render_queued_too_long: null,
   pending_id: null, pending_status: null, pending_source: null, pending_file_name: null, pending_size_bytes: null,
   pending_created_at: null, pending_owner_user_id: null, pending_source_key: null, pending_expired: null, uploaded_bytes: "0",
   render_id: null, render_status: null, render_error_code: null, render_job_id: null, render_claimable: null,
@@ -57,6 +68,7 @@ const lessonOnly: Row = {
 const withBoth = (changes: Row = {}): Row => ({
   ...lessonOnly,
   live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 754_000,
+  live_id: LIVE_ASSET, live_source_key: LIVE_KEY, live_current_render_id: OTHER_RENDER,
   pending_id: ASSET, pending_status: "processing", pending_source: "file", pending_file_name: "lecture.mp4",
   pending_size_bytes: "6442450944", pending_created_at: CREATED, pending_owner_user_id: OWNER, pending_source_key: SOURCE_KEY,
   pending_expired: false, uploaded_bytes: "6442450944", render_id: RENDER, render_status: "submitted", render_error_code: null,
@@ -73,7 +85,10 @@ describe("getLessonMediaState", () => {
     const fake = client([[STATE, [withBoth()]]]);
     expect(await getLessonMediaState(LESSON, asClient(fake))).toEqual({
       lesson: { title: "Week 1", courseTitle: "Intro" },
-      live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 },
+      live: {
+        assetId: LIVE_ASSET, status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, newVersion: null,
+        renderId: null, jobId: null, claimable: false, queuedTooLong: false, sourceKey: LIVE_KEY,
+      },
       pending: {
         assetId: ASSET, status: "processing", renderStatus: "submitted", errorCode: null, source: "file", fileName: "lecture.mp4",
         sizeBytes: 6_442_450_944, uploadedBytes: 6_442_450_944, createdAt: CREATED.toISOString(), expired: false, ownerUserId: OWNER,
@@ -145,8 +160,6 @@ describe("getLessonMediaState", () => {
     // The same condition markRenderChecked claims under (repository.ts), so a claimable render's claim can be won.
     expect(sql).toContain("r.status = 'submitted' AND (r.checked_at IS NULL OR r.checked_at <= NOW() - INTERVAL '15 seconds')");
     expect(sql).toContain("r.status = 'queued' AND r.job_id IS NULL AND r.created_at <= NOW() - INTERVAL '10 minutes'");
-    // Only the pending asset's renders: the live asset's newest render is never read (E3 is deferred with the edit render).
-    expect(sql.match(/FROM media_renders/g)).toHaveLength(1);
   });
 
   it("uses the shared pool's query when given no client, and takes no connection", async () => {

@@ -92,7 +92,7 @@ describe("retryRender: a retry that goes ahead", () => {
 describe("retryRender: refusals, each rolled back with nothing written", () => {
   it.each<readonly [string, Found, string, readonly string[]]>([
     ["no lesson row: no lesson of its course waits for the asset (C34)", { lesson: null }, "not_pending", ["BEGIN", LESSON_LOCK]],
-    ["a live link: the edit render isn't built yet", { lesson: { lesson_id: LESSON, live: true } }, "live", ["BEGIN", LESSON_LOCK]],
+    ["a live link: only an edit (render-edit.ts) changes a live video", { lesson: { lesson_id: LESSON, live: true } }, "live", ["BEGIN", LESSON_LOCK]],
     ["a render still queued or submitted", { status: "processing", counts: { active: "1", today: "2", retry_ms: HOUR_MS } }, "render_in_progress", IN_ORDER],
     ["a running render on an asset marked failed", { counts: { active: "1", today: "1", retry_ms: HOUR_MS } }, "render_in_progress", IN_ORDER],
   ])("refuses %s", async (_label, found, refused, statements) => {

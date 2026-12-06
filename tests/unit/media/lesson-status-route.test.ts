@@ -2,9 +2,9 @@
 // lesson status route. This file covers its checks, in order (the dev guard, the session and role,
 // the path's id, the settings, who may manage the lesson, the rate limit), and what it answers:
 // exactly the plan's keys, the render's error as its fixed message, and mine for the uploader alone.
-// A read reconciles only a pending render the reader marks due; lesson-status-reconcile.test.ts
-// covers those reads. The real clients.ts runs with made-up credentials and a stand-in HTTP
-// handler, so nothing can reach AWS (rule 16).
+// A read reconciles only a render the reader marks due, the pending upload's or the live video's
+// new version (E3); lesson-status-reconcile.test.ts covers those reads. The real clients.ts runs
+// with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS (rule 16).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -14,14 +14,17 @@ import { getServerSession } from "next-auth/next";
 import { GET, runtime } from "@/app/api/media/lessons/[lessonId]/route";
 import type { Who } from "@/lib/server/media/authorization";
 import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
+import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { colleague, learner, otherAdmin, otherTutor, owner, superAdmin, uniAdmin } from "./fixtures/authorization";
 import { loose } from "./fixtures/errors";
+import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  LESSON, NO_PENDING, NO_RENDER, STATE, accountKey, paramsFor, reads, routeSteps, stateRow, statusRequest,
+  KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, NO_PENDING, NO_RENDER, STATE, accountKey, newVersionRow, paramsFor,
+  reads, routeSteps, stateRow, statusRequest,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, getJobReply, paramsOf, setUp, type ClientOptionsHolder } from "./fixtures/reconcile";
-import { CREATED, OWNER, poolQuery, resetPool, type Answers, type Row } from "./fixtures/repository";
+import { CREATED, LIVE_ASSET, OTHER_RENDER, OWNER, poolQuery, resetPool, type Answers, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
@@ -58,7 +61,11 @@ const settled = (changes: Row = {}): Row => stateRow({ render_claimable: false, 
 
 const get = (lessonId: string = LESSON, host?: string): Promise<Response> => GET(statusRequest(lessonId, host), paramsFor(lessonId));
 const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line) as unknown);
-type Body = { readonly lesson: object; readonly live: object | null; readonly pending: Readonly<Record<string, unknown>> | null };
+type Body = {
+  readonly lesson: object;
+  readonly live: Readonly<Record<string, unknown>> | null;
+  readonly pending: Readonly<Record<string, unknown>> | null;
+};
 const bodyOf = async (response: Response): Promise<Body> => (await response.json()) as Body;
 
 /** The pool answering the status read with the row, and AWS ready to answer GetJob, so any check would show. */
@@ -161,7 +168,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
       expect([response.status, response.headers.get("Cache-Control")]).toEqual([200, NO_STORE]);
       expect(await response.json()).toEqual({
         lesson: { title: "Week 1", courseTitle: "Intro" },
-        live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 },
+        live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
           sizeBytes: 6_442_450_944, uploadedBytes: 6_442_450_944, createdAt: CREATED.toISOString(), expired: false, mine: who === owner,
@@ -173,20 +180,22 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(output.lines()).toEqual([]);
   });
 
-  it("C42: answers exactly the plan's keys: never the owner, the render's id or job, its error code, the due flags or the original", async () => {
-    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: "job_error" }));
+  it("C42: answers exactly the plan's keys: never the owner, a render's id or job, its error code, the due flags, the original or the cut list", async () => {
+    // The live video's new version is checked in the last 15 seconds, so the read only reports it.
+    withState(settled({ pending_status: "failed", render_status: "error", render_error_code: "job_error", ...LIVE_EDIT, live_render_claimable: false }));
     const text = await (await get()).text();
     const body = JSON.parse(text) as Body;
     expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
-    expect(Object.keys(body.live ?? {})).toEqual(["status", "source", "fileName", "durationMs"]);
+    expect(Object.keys(body.live ?? {})).toEqual(["status", "source", "fileName", "durationMs", "assetId", "newVersion"]);
+    expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
     expect(Object.keys(body.pending ?? {})).toEqual([
       "assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine",
     ]);
-    for (const hidden of ["ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error"]) {
-      expect(text).not.toContain(hidden);
-    }
-    for (const value of [RENDER_ID, JOB_ID, SOURCE_KEY, "dev-test/"]) expect(text).not.toContain(value);
+    const hiddenKeys = ["ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error", '"kept"', "startMs", "endMs"];
+    for (const hidden of hiddenKeys) expect(text).not.toContain(hidden);
+    const hiddenValues = [RENDER_ID, JOB_ID, SOURCE_KEY, LIVE_RENDER_ID, LIVE_JOB_ID, LIVE_SOURCE_KEY, OTHER_RENDER, String(KEPT[1].endMs), "dev-test/"];
+    for (const value of hiddenValues) expect(text).not.toContain(value);
   });
 
   it.each(Object.entries(RENDER_ERROR_MESSAGES))("C42: shows a render that failed with %s by its fixed message", async (code, message) => {
@@ -241,10 +250,16 @@ describe("GET /api/media/lessons/<lessonId>/: the renders a read leaves alone", 
     expect(run.requests).toEqual([]);
   });
 
-  it("E3 is deferred: reconciles nothing for a lesson with only a live video, whose renders the read never reads", async () => {
-    const run = withState(stateRow(NO_PENDING));
-    expect((await bodyOf(await get())).pending).toBeNull();
-    expect(routeSteps(run)).toEqual(READ_ONLY);
-    expect(run.requests).toEqual([]);
+  it("reconciles nothing for a live video whose newest render is its current one, or whose new version was checked in the last 15 seconds", async () => {
+    // A current render is complete; this one is submitted with its claim free, so only the rule that
+    // the new version isn't the current render keeps the read quiet.
+    for (const row of [newVersionRow({ live_render_id: OTHER_RENDER_ID }), newVersionRow({ live_render_claimable: false })]) {
+      resetPool();
+      resetMediaSettingsForTests();
+      const run = withState(row);
+      expect((await bodyOf(await get())).pending).toBeNull();
+      expect(routeSteps(run)).toEqual(READ_ONLY);
+      expect(run.requests).toEqual([]);
+    }
   });
 });

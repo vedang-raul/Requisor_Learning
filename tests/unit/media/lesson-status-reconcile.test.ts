@@ -1,30 +1,35 @@
-// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 and C43): the reads
-// that bring the pending upload's newest render up to date. Dev gets no job events, so a read whose
-// reader marks the render due (queued 10 minutes with no job id, or submitted with its claim free)
-// runs the reconcile (2.6a), then reads again when that changed something. However the reconcile
-// fails, the read answers the stored state with 200 and logs the error's name alone. The real
-// clients.ts runs with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS
-// (rule 16).
+// GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 and C43; E1's E3):
+// the reads that bring a render up to date: the pending upload's newest render, else the live
+// video's new version. Dev gets no job events, so a read whose reader marks the render due (queued
+// 10 minutes with no job id, or submitted with its claim free) runs the reconcile (2.6a), then
+// reads again when that changed something. However the reconcile fails, the read answers the
+// stored state with 200 and logs the error's name alone. The real clients.ts runs with made-up
+// credentials and a stand-in HTTP handler, so nothing can reach AWS (rule 16).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
+import { ASSET_TRANSITIONS } from "@/lib/media/state";
 import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { GET } from "@/app/api/media/lessons/[lessonId]/route";
-import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
+import { RENDER_ERROR_MESSAGES, type RenderErrorCode } from "@/lib/server/media/repository";
+import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { owner, uniAdmin } from "./fixtures/authorization";
 import { loose } from "./fixtures/errors";
+import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  LESSON, NO_PENDING, REFUSE, STATE, paramsFor, reads, readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
+  EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, NO_PENDING, REFUSE, STATE, newVersionRow, paramsFor, reads, readsAround,
+  routeSteps, stateRow, statusRequest, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
-  ASSET_ID, GET_JOB, INGEST_READS, JOB_ID, MC_REFUSED, RENDER_ID, SOURCE_KEY, SQL, completeJob, getJobReply, outputReplies, paramsOf,
-  requestsInTransactions, setUp, type ClientOptionsHolder,
+  ASSET_ID, DELETE_ORIGINAL, DELETE_OUTPUTS, GET_JOB, INGEST_READS, JOB_ID, LIST_RENDER, MASTER_KEY, MC_REFUSED, RENDER_ID, RENDER_PREFIX,
+  SOURCE_KEY, SQL, assetRow, completeJob, deleteReply, getJobReply, listReply, outputReplies, paramsOf, requestsInTransactions, setUp,
+  type ClientOptionsHolder, type DbSetup,
 } from "./fixtures/reconcile";
-import { OLD_ASSET, OWNER, resetPool, type Row } from "./fixtures/repository";
-import { isolateAwsEnvironment } from "./fixtures/s3";
+import { COURSE, LIVE_ASSET, OLD_ASSET, OWNER, resetPool, type Answers, type Row } from "./fixtures/repository";
+import { isolateAwsEnvironment, type CannedResponse } from "./fixtures/s3";
 import { restoreSettingsVariables } from "./fixtures/settings";
 
 const mockClientOptions: ClientOptionsHolder = { current: {} };
@@ -57,7 +62,7 @@ const CHECK = [SQL.markChecked, SQL.limit, GET_JOB];
 const FAIL_STEPS = ["BEGIN", SQL.lock, SQL.moveRender, SQL.moveAsset, "COMMIT"];
 const GO_LIVE_START = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, SQL.checks, SQL.ownerRow];
 const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
-const OLD_LIVE = { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 };
+const OLD_LIVE = { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null };
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
   stateRow({ pending_status: "failed", render_status: "error", render_error_code: code, render_claimable: false });
@@ -117,7 +122,9 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
     const run = setUp(mockClientOptions, [completeJob(), ...outputReplies()], { answers: readsAround(SQL.attach, stateRow(), wentLiveRow()) });
     const response = await get();
     expect(await response.json()).toEqual({
-      lesson: LESSON_PART, live: { status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041 }, pending: null,
+      lesson: LESSON_PART,
+      live: { status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null },
+      pending: null,
     });
     expect(routeSteps(run)).toEqual([
       ...READ, ...CHECK, ...INGEST_READS, ...GO_LIVE_START, SQL.lessonCourse, SQL.attach, SQL.audit, SQL.transcript, "COMMIT", "STATE",
@@ -137,6 +144,99 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
     expect(routeSteps(run)).toEqual([...READ, ...CHECK, ...INGEST_READS, ...GO_LIVE_START, "REFUSE", SQL.audit, "COMMIT", "STATE"]);
     expect(paramsOf(run, SQL.audit)).toEqual([[OWNER], ["attach_refused"], [ASSET_ID], [LESSON], ["owner_not_allowed"]]);
     expect(logged()).toEqual([{ event: "media_attach_refused", assetId: ASSET_ID, lessonId: LESSON, check: "owner_not_allowed" }]);
+  });
+});
+
+describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)", () => {
+  // The lesson's row names the asset as its live video, and the asset is ready under its lock, so
+  // go-live takes the edit's edge (go-live.ts:166-171), not a first version's.
+  const LIVE_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: ASSET_ID, pending_asset_id: null });
+  const READY: Answers = [[SQL.lockAsset, [{ status: "ready" }]]];
+  const NEW_LENGTH = 120_741;
+  const OVER_CAP = 1_800_501; // the test cap is 1800 seconds; more than 500 ms over it
+  const newVersion = (renderStatus: string): Readonly<Record<string, unknown>> => ({ renderStatus, keptMs: KEPT_MS, createdAt: EDITED.toISOString() });
+  // A GetJob reply for a job of the test's choosing; getJobReply always names JOB_ID.
+  const jobReply = (id: string, status: string): CannedResponse => ({
+    status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ job: { id, status } }),
+  });
+
+  it("E3: checks the live video's new version when due and, on COMPLETE, flips it live", async () => {
+    const flipped = newVersionRow({
+      live_duration_ms: NEW_LENGTH, live_current_render_id: RENDER_ID, live_render_status: "complete", live_render_claimable: false,
+    });
+    const run = setUp(mockClientOptions, [completeJob(NEW_LENGTH), ...outputReplies()], {
+      lessonRow: LIVE_ROW, answers: [...READY, [STATE, reads(newVersionRow(), flipped)]],
+    });
+    const response = await get();
+    expect(await response.json()).toEqual({
+      lesson: LESSON_PART,
+      live: { status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null },
+      pending: null,
+    });
+    expect(routeSteps(run)).toEqual([
+      ...READ, ...CHECK, ...INGEST_READS,
+      "BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, "COMMIT", "STATE",
+    ]);
+    expect(paramsOf(run, SQL.markChecked)).toEqual([RENDER_ID]);
+    const edge = ASSET_TRANSITIONS.edit_render_completes;
+    expect(paramsOf(run, SQL.goLiveAsset)).toEqual([ASSET_ID, edge.to, RENDER_ID, NEW_LENGTH, [...edge.from]]);
+    expect(requestsInTransactions(run)).toEqual([]);
+  });
+
+  it("checks the pending upload's render first when both are due, the new version on the next read", async () => {
+    // Two renders with their own jobs, each reply naming its own (K4d), so each GetJob shows whose check it was.
+    const run = setUp(mockClientOptions, [getJobReply("PROGRESSING"), jobReply(LIVE_JOB_ID, "PROGRESSING")], {
+      claims: [true, true], answers: [[STATE, reads(stateRow(LIVE_EDIT), stateRow({ ...LIVE_EDIT, render_claimable: false }))]],
+    });
+    expect([(await get()).status, (await get()).status]).toEqual([200, 200]);
+    const liveCheck = [SQL.markChecked, SQL.limit, `mc:GET /2017-08-29/jobs/${LIVE_JOB_ID}`];
+    expect(routeSteps(run)).toEqual([...READ, ...CHECK, ...READ, ...liveCheck]);
+    const claimed = run.client.calls.filter((call) => call.sql.includes(SQL.markChecked)).map((call) => call.params);
+    expect(claimed).toEqual([[RENDER_ID], [LIVE_RENDER_ID]]);
+  });
+
+  it("an edit that errors or runs over the cap leaves the current version", async () => {
+    const errored = newVersionRow({ live_render_status: "error", live_render_claimable: false });
+    // Over the cap, the asset is ready on the version learners see, as reconcile-ingest.test.ts' LIVE is.
+    const live = assetRow({ status: "ready", current_render_id: OTHER_RENDER_ID, duration_ms: 600_000 });
+    const flows: ReadonlyArray<readonly [readonly CannedResponse[], DbSetup, readonly string[], RenderErrorCode]> = [
+      [[getJobReply("ERROR", { errorCode: 1040 })], {}, [], "job_error"],
+      [
+        [completeJob(OVER_CAP), listReply(RENDER_PREFIX, [MASTER_KEY]), deleteReply()], { asset: live },
+        [SQL.getAsset, LIST_RENDER, DELETE_OUTPUTS], "duration_over_cap",
+      ],
+    ];
+    for (const [replies, db, sent, code] of flows) {
+      resetPool();
+      resetMediaSettingsForTests(); // new settings, so clients.ts builds clients on this flow's handler
+      const run = setUp(mockClientOptions, replies, { ...db, answers: [[STATE, reads(newVersionRow(), errored)]] });
+      const text = await (await get()).text();
+      const { live: answered } = JSON.parse(text) as Body;
+      expect([code, answered]).toEqual([code, expect.objectContaining({ assetId: ASSET_ID, newVersion: newVersion("error") })]);
+      expect(text).not.toContain(RENDER_ERROR_MESSAGES[code]);
+      expect(routeSteps(run)).toEqual([...READ, ...CHECK, ...sent, ...FAIL_STEPS, "STATE"]);
+      expect(run.timeline).not.toContain(DELETE_ORIGINAL);
+      expect(paramsOf(run, SQL.moveRender)).toEqual([RENDER_ID, "error", code, RENDER_ERROR_MESSAGES[code], ["submitted"]]);
+      // The job-error edge, from processing only, which the ready asset can't match; never the rejection.
+      const edge = ASSET_TRANSITIONS.job_error_or_canceled;
+      expect(paramsOf(run, SQL.moveAsset)).toEqual([ASSET_ID, edge.to, [...edge.from]]);
+    }
+  });
+
+  it("fails a new version queued 10 minutes with no job id, under its claim, and leaves the current version", async () => {
+    // As the pending upload's STUCK render is: the server stopped between the edit's COMMIT and its CreateJob.
+    const stuck = newVersionRow({
+      live_render_status: "queued", live_render_job_id: null, live_render_claimable: false, live_render_queued_too_long: true,
+    });
+    const timedOut = newVersionRow({ live_render_status: "error", live_render_job_id: null, live_render_claimable: false });
+    const run = setUp(mockClientOptions, [], { answers: [[STATE, reads(stuck, timedOut)]] });
+    const { live: answered } = await bodyOf(await get());
+    expect(answered).toEqual(expect.objectContaining({ assetId: ASSET_ID, newVersion: newVersion("error") }));
+    expect(routeSteps(run)).toEqual([...READ, SQL.markChecked, ...FAIL_STEPS, "STATE"]);
+    expect(run.requests).toEqual([]);
+    expect(paramsOf(run, SQL.moveRender)).toEqual([RENDER_ID, "error", "queued_timeout", RENDER_ERROR_MESSAGES.queued_timeout, ["queued"]]);
+    const edge = ASSET_TRANSITIONS.job_error_or_canceled;
+    expect(paramsOf(run, SQL.moveAsset)).toEqual([ASSET_ID, edge.to, [...edge.from]]);
   });
 });
 

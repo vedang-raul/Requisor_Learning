@@ -1,12 +1,12 @@
 // The database, S3 and requests of the upload route tests (build 2.5a, pre-flight C26) and of the
-// renders route's (build 2.6c). Each test file mocks next-auth/next, @/lib/auth/auth,
-// @/lib/server/db and the two AWS client factories itself, since jest.mock is hoisted per file;
-// this module drives the mocked pool. One fake client stands behind both the pool's query and its
-// connect. It holds courses, lessons, lesson_media rows, assets, recorded parts, renders
-// (upload-renders.ts, build 2.5b) and audit rows, applies each statement the routes run as
-// Postgres would, and puts its rows back on ROLLBACK. BEGIN, COMMIT, ROLLBACK and every S3 and
-// MediaConvert request go into one event log, so a test can check that no AWS call runs inside a
-// transaction (P15).
+// renders route's (build 2.6c; E1's edit render). Each test file mocks next-auth/next,
+// @/lib/auth/auth, @/lib/server/db and the two AWS client factories itself, since jest.mock is
+// hoisted per file; this module drives the mocked pool. One fake client stands behind both the
+// pool's query and its connect. It holds courses, lessons, lesson_media rows, assets, recorded
+// parts, renders (upload-renders.ts, build 2.5b) and audit rows, applies each statement the routes
+// run as Postgres would, and puts its rows back on ROLLBACK. BEGIN, COMMIT, ROLLBACK and every S3
+// and MediaConvert request go into one event log, so a test can check that no AWS call runs inside
+// a transaction (P15).
 import { createHash } from "node:crypto";
 import type { AssetStatus, Container, UploadSource } from "@/lib/media/types";
 import { COURSE, CREATED, LESSON, OWNER, UNI, fakeClient, poolConnect, poolQuery, type Answers, type FakeClient, type Row } from "./repository";
@@ -46,6 +46,10 @@ export type AssetState = {
   readonly deletedAt: Date | null;
   /** An open upload started 3 days ago or more, as the lock's stale column computes it. */
   readonly stale: boolean;
+  /** The render learners see; left out, it is null, as for an asset no render has completed. */
+  readonly currentRenderId?: string | null;
+  /** The current render's length, which each version that goes live writes; left out, it is null. */
+  readonly durationMs?: number | null;
 };
 export type LinkState = { readonly lessonId: string; readonly courseSlug: string; readonly assetId: string | null; readonly pendingAssetId: string | null };
 export type PartState = { readonly assetId: string; readonly partNumber: number; readonly etag: string; readonly size: number };
@@ -158,11 +162,13 @@ function readers(now: () => WorldState): Answers {
 const fullRow = (a: AssetState): Row => ({
   id: a.id, university_id: a.universityId, owner_user_id: a.ownerUserId, kind: "video", status: a.status, source_key: a.sourceKey,
   container: a.container, source: a.source, file_name: a.fileName, source_bytes: a.sizeBytes === null ? null : String(a.sizeBytes),
-  duration_ms: null, upload_id: a.uploadId, current_render_id: null, created_at: a.createdAt, updated_at: a.createdAt, deleted_at: a.deletedAt,
+  duration_ms: a.durationMs ?? null, upload_id: a.uploadId, current_render_id: a.currentRenderId ?? null, created_at: a.createdAt,
+  updated_at: a.createdAt, deleted_at: a.deletedAt,
 });
+// Every lock of the asset's row reads its columns from here, the edit's current_render_id among them.
 const lockedRow = (a: AssetState): Row => ({
   id: a.id, status: a.status, source: a.source, created_at: a.createdAt, owner_user_id: a.ownerUserId, upload_id: a.uploadId,
-  source_key: a.sourceKey, stale: a.stale,
+  source_key: a.sourceKey, stale: a.stale, current_render_id: a.currentRenderId ?? null,
 });
 
 /** The statements that write rows, each replacing the state with a changed copy. */

@@ -457,6 +457,11 @@ describe(".env.example: what the block says, held to the code", () => {
     }
   });
 
+  it("says an edit over a lowered cap fails on its own, while the live video stays (E1)", () => {
+    const phrases = ["an edit over the new limit fails on its own", "the live video and its original stay"];
+    expect(unsaid(commentFor("MEDIA_MAX_DURATION_SECONDS"), phrases)).toEqual([]);
+  });
+
   it("says the AWS key or profile is checked only for being set together, as the code checks them", () => {
     expect(unsaid(PROSE, ["the app checks only that both aren't set"])).toEqual([]);
     // No key or profile is needed to pass, and a key's form isn't checked: AWS finds a bad one.

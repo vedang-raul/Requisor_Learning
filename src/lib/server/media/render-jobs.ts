@@ -1,9 +1,10 @@
 // A queued render's CreateJob (build 2.5b; plan task 2.5; pre-flight C27, C30 and K4d), sent under
 // the render's single-flight claim once the transaction that made the render has committed (P15).
-// The complete route calls it, and so does 2.6's retry. The job's ClientRequestToken is the
-// render's id, and MediaConvert answers a CreateJob sent again with that token within a minute
+// The complete route calls it, and so do 2.6's retry and E1's edit. The job's ClientRequestToken is
+// the render's id, and MediaConvert answers a CreateJob sent again with that token within a minute
 // with the first job. A resend starts inside latestRender's 38 seconds and ends within this file's
 // 12, so with 10 to spare for clocks it starts no second paid job.
+import type { KeptSpan } from "@/lib/media/clips";
 import { contentKeyHex } from "@/lib/media/content-keys";
 import { startJob } from "@/lib/media/jobs";
 import { buildLectureV1Job } from "@/lib/media/profiles/lecture-v1";
@@ -25,12 +26,15 @@ export type RenderJobInput = {
   /** The asset's original, which the job reads. */
   readonly sourceKey: string;
   readonly contentKey: Uint8Array;
+  /** An edit render's kept spans, normalized: one input clip each in place of the cap clip (E1). */
+  readonly kept?: readonly KeptSpan[];
 };
 
 /**
  * submitted: the render follows its job. claimed_elsewhere: another instance holds the render's
  * claim. moved_on: the render left queued before this call could change it. failed: CreateJob
- * refused the job or gave no id, so the render is error and its asset failed.
+ * refused the job or gave no id, so the render is error; a first transcode's asset failed with it,
+ * and an edit's live asset stays ready on its current render.
  */
 export type RenderJobOutcome = "submitted" | "claimed_elsewhere" | "moved_on" | "failed";
 
@@ -52,7 +56,9 @@ function checkedInput(value: unknown): RenderJobInput {
   if (!(key instanceof Uint8Array) || key.length !== CONTENT_KEY_BYTES) {
     throw new TypeError(`input.contentKey must be the render's ${CONTENT_KEY_BYTES}-byte content key`);
   }
-  return { assetId, renderId, sourceKey: fields.sourceKey, contentKey: key };
+  const input = { assetId, renderId, sourceKey: fields.sourceKey, contentKey: key };
+  // The profile checks kept as it builds the job (Decision 4), before the claim.
+  return fields.kept === undefined ? input : { ...input, kept: fields.kept as readonly KeptSpan[] };
 }
 
 function checkCall(cfg: unknown, route: unknown, pool: unknown): void {
@@ -76,8 +82,9 @@ async function adoptJob(assetId: string, renderId: string, jobId: string, route:
 /**
  * Starts the render's lecture-v1 job: claims the render's next check (15 seconds), sends CreateJob
  * for 12 seconds at most, then adopts the job id. A CreateJob that is refused, throws, runs out of
- * time or gives no id fails the render and its asset together (state.ts:69 and 53), so the tutor
- * can retry. Runs outside any transaction.
+ * time or gives no id fails the render and moves a processing asset to failed with it (state.ts:69
+ * and 53), so the tutor can retry; an edit's ready asset matches no such move and keeps its
+ * current render. Runs outside any transaction.
  */
 export async function startRenderJob(
   cfg: MediaConfig,
@@ -86,10 +93,11 @@ export async function startRenderJob(
   pool: RenderJobPool = db,
 ): Promise<RenderJobOutcome> {
   checkCall(cfg, route, pool);
-  const { assetId, renderId, sourceKey, contentKey } = checkedInput(input);
-  // Built before the claim, so a bad input claims nothing; the profile adds the clip's margin (K6a).
+  const { assetId, renderId, sourceKey, contentKey, kept } = checkedInput(input);
+  // Built before the claim, so a bad input claims nothing; the profile adds the clip's margin (K6a),
+  // or clips an edit to its kept spans.
   const job = buildLectureV1Job(cfg, {
-    assetId, renderId, sourceKey, contentKeyHex: contentKeyHex(contentKey), maxDurationSeconds: cfg.maxDurationSeconds,
+    assetId, renderId, sourceKey, contentKeyHex: contentKeyHex(contentKey), maxDurationSeconds: cfg.maxDurationSeconds, kept,
   });
   const mc = mediaConvertClient();
   if (!(await markRenderChecked(renderId, pool))) return "claimed_elsewhere";

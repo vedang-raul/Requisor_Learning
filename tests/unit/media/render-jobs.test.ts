@@ -1,8 +1,9 @@
-// startRenderJob (build 2.5b; plan task 2.5; pre-flight C27, C30 and K4d): a queued render's
-// CreateJob under the render's single-flight claim. The claim comes before the request, the job
-// id is adopted after it, and a refused CreateJob fails the render and its asset together. A job
-// id another instance adopted first is logged by event and route alone. The real clients.ts runs
-// with made-up credentials and a capturing handler, so nothing can reach AWS (rule 16).
+// startRenderJob (build 2.5b; plan task 2.5; pre-flight C27, C30 and K4d; E1): a queued render's
+// CreateJob under the render's single-flight claim, an edit render's clipped to its kept spans. The
+// claim comes before the request, the job id is adopted after it, and a refused CreateJob fails the
+// render and moves a processing asset to failed with it. A job id another instance adopted first is
+// logged by event and route alone. The real clients.ts runs with made-up credentials and a capturing
+// handler, so nothing can reach AWS (rule 16).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -130,6 +131,18 @@ describe("startRenderJob: a job that starts", () => {
     expect(run.requests[0].body).toContain(`"fileInput":"s3://test-originals/${SOURCE_KEY}"`);
   });
 
+  it("passes an edit render's kept spans to the job", async () => {
+    const run = setUp([JOB_CREATED]);
+    const kept = [{ startMs: 0, endMs: 60_000 }, { startMs: 120_000, endMs: 180_000 }];
+    expect(await start(loose<RenderJobInput>({ ...input(), kept }))).toBe("submitted");
+    type Sent = { readonly settings?: { readonly inputs?: readonly { readonly inputClippings?: unknown }[] } };
+    const body = JSON.parse(run.requests[0].body ?? "{}") as Sent;
+    // One clip per span, both ends included, and no cap clip.
+    expect(body.settings?.inputs?.[0]?.inputClippings).toEqual([
+      { startTimecode: "00:00:00:00", endTimecode: "00:00:59:29" }, { startTimecode: "00:02:00:00", endTimecode: "00:02:59:29" },
+    ]);
+  });
+
   it("starts nothing while another instance holds the render's claim", async () => {
     const run = setUp([], { claimed: false });
     expect(await start()).toBe("claimed_elsewhere");
@@ -220,6 +233,7 @@ describe("startRenderJob: what it refuses before it claims", () => {
     ["a key as text", { contentKey: CONTENT_KEY.toString("hex") }, "input.contentKey"],
     ["a source key that isn't text", { sourceKey: 7 }, "input.sourceKey"],
     ["another asset's original", { sourceKey: `dev-test/assets/${RENDER}/source.mp4` }, "sourceKey"],
+    ["kept spans that aren't normalized", { kept: [{ startMs: 0, endMs: 1_000 }, { startMs: 1_000, endMs: 2_000 }] }, "kept"],
   ])("refuses %s", async (_label, changes, field) => {
     const job = changes === null ? loose<RenderJobInput>(null) : input(changes as Partial<Record<keyof RenderJobInput, unknown>>);
     const run = setUp([JOB_CREATED]);

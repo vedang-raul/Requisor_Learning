@@ -4,7 +4,8 @@
 // which refuses a second queued or submitted render for one asset. The claim's 15 seconds are a
 // flag on the row, as the asset's stale flag is. Each render has an age instead of a created_at:
 // the resend window is read from latestRender's own SQL and held to that age, so the tests follow
-// the interval the code states, and the retry's daily quota (build 2.6c) reads the age too.
+// the interval the code states, and the retry's daily quota (build 2.6c) reads the age too. An edit
+// render (E1) keeps its kind and its stored cut list, and a complete render its length.
 import type { RenderStatus } from "@/lib/media/types";
 import type { Answers, Row } from "./repository";
 import type { WorldState } from "./upload-routes";
@@ -12,6 +13,9 @@ import type { WorldState } from "./upload-routes";
 export type RenderState = {
   readonly id: string;
   readonly assetId: string;
+  readonly kind: "transcode" | "edit";
+  /** An edit render's cut list, as insertRender stored it; null for a transcode. */
+  readonly edit: unknown;
   readonly status: RenderStatus;
   readonly jobId: string | null;
   readonly contentKeyWrapped: Buffer;
@@ -21,6 +25,8 @@ export type RenderState = {
   readonly claimed: boolean;
   /** How long ago the render was made, in milliseconds, for latestRender's resend window and the retry's daily quota. */
   readonly ageMs: number;
+  /** The output's length once complete; null before, or when GetJob gave none. */
+  readonly durationMs: number | null;
 };
 
 /** A substring of each statement the routes run on media_renders, as the fake matches them. */
@@ -32,15 +38,17 @@ export const RENDER_SQL = Object.freeze({
   latest: "SELECT id, status, job_id, content_key_wrapped",
   lockWithAsset: "SELECT a.id FROM media_assets a JOIN media_renders r",
   counts: "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active",
+  // The edit's read of the first version's length.
+  sourceLength: "AND kind = 'transcode' AND status = 'complete'",
 });
 
 const ACTIVE: readonly RenderStatus[] = ["queued", "submitted"];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** A render of the asset, queued, made just now and unclaimed unless the test changes it. */
+/** A transcode of the asset, queued, made just now and unclaimed unless the test changes it. */
 export const renderState = (id: string, assetId: string, wrapped: Buffer, changes: Partial<RenderState> = {}): RenderState => ({
-  id, assetId, status: "queued", jobId: null, contentKeyWrapped: wrapped, errorCode: null, errorMessage: null, claimed: false,
-  ageMs: 0, ...changes,
+  id, assetId, kind: "transcode", edit: null, status: "queued", jobId: null, contentKeyWrapped: wrapped, errorCode: null, errorMessage: null,
+  claimed: false, ageMs: 0, durationMs: null, ...changes,
 });
 
 // latestRender's resendable column: created_at > NOW() - INTERVAL '<n> seconds', so a render exactly
@@ -80,17 +88,25 @@ export function renderReaders(now: () => WorldState): Answers {
     }],
     [RENDER_SQL.lockWithAsset, ([assetId, renderId]) =>
       (now().renders.some((render) => render.id === renderId && render.assetId === assetId) ? [{ id: assetId }] : [])],
+    // The oldest complete transcode's length, insertion order standing in for created_at; no row when there is none.
+    [RENDER_SQL.sourceLength, ([assetId]) => {
+      const first = now().renders.find((render) => render.assetId === assetId && render.kind === "transcode" && render.status === "complete");
+      return first ? [{ duration_ms: first.durationMs }] : [];
+    }],
   ];
 }
 
 type Change = (update: (state: WorldState) => Partial<WorldState>, rows?: readonly Row[]) => readonly Row[];
 
 function insertedRender(now: () => WorldState, params: readonly unknown[]): RenderState {
-  const [id, assetId, , , status, wrapped] = params;
+  const [id, assetId, kind, edit, status, wrapped] = params;
   if (now().renders.some((render) => render.assetId === assetId && ACTIVE.includes(render.status))) {
     throw Object.assign(new Error("duplicate key value violates unique constraint \"media_renders_one_active_idx\""), { code: "23505" });
   }
-  return renderState(String(id), String(assetId), Buffer.from(wrapped as Uint8Array), { status: status as RenderStatus });
+  // The cut list arrives as JSON text for the JSONB column, as pg would store it.
+  return renderState(String(id), String(assetId), Buffer.from(wrapped as Uint8Array), {
+    kind: kind as RenderState["kind"], edit: edit === null ? null : (JSON.parse(String(edit)) as unknown), status: status as RenderStatus,
+  });
 }
 
 /** The statements that write renders, each replacing the state with a changed copy. */

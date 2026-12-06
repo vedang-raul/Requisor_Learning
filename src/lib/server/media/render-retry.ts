@@ -4,9 +4,10 @@
 // lesson-uploads.ts), then counts the asset's renders: one still queued or submitted refuses the
 // retry, as the partial unique index media_renders_one_active_idx would, and so do 10 made in the
 // last 24 hours. Only then does the asset go back to processing (state.ts:55) with a new queued
-// render and its render row. It is its own module because repository.ts opens no transaction.
-// None of it calls AWS: the route sends CreateJob after the COMMIT (P15), so this module loads
-// nothing from the AWS SDK (repository-boundary.test.ts).
+// render and its render row. It is its own module because repository.ts opens no transaction. The
+// edit render (render-edit.ts) takes the same lesson lock and the same count. None of it calls AWS:
+// the route sends CreateJob after the COMMIT (P15), so this module loads nothing from the AWS SDK
+// (repository-boundary.test.ts).
 import type { PoolClient } from "pg";
 import { isAssetStatus } from "@/lib/media/state";
 import type { AssetStatus } from "@/lib/media/types";
@@ -28,9 +29,9 @@ export type RenderRetry = {
 };
 
 /**
- * Why a retry was refused. live: the video is its lesson's live one, which only the edit render
- * may change. not_pending: no lesson waits for it. render_in_progress: a render is still queued
- * or submitted. not_retryable: it hasn't failed.
+ * Why a retry was refused. live: the video is its lesson's live one, which hasn't failed and only
+ * an edit with kept parts changes (render-edit.ts). not_pending: no lesson waits for it.
+ * render_in_progress: a render is still queued or submitted. not_retryable: it hasn't failed.
  */
 export type RetryRefusal = "live" | "not_pending" | "render_in_progress" | "not_retryable";
 
@@ -42,15 +43,18 @@ export type RetryResult =
 
 /**
  * At most this many renders per asset in any 24 hours (ARCHITECTURE.md D14 and 8.5), counted under
- * the asset's row lock (9.6). This count is the retry's: every render the asset made in the last 24
- * hours, the first transcode included. The editor's own limit, when it is built, counts only the
- * versions a tutor asks for (the app plan, Editing on pipeline videos).
+ * the asset's row lock (9.6). The retry and the edit share this count: every render the asset made
+ * in the last 24 hours, the first transcode and failed renders included. E2's own limit will count
+ * only the versions a tutor asks for (the app plan, Editing on pipeline videos), so it never allows
+ * more than this one does.
  */
 export const RENDERS_PER_DAY = 10;
 
+/** The asset's renders: those queued or submitted, those of the last 24 hours, and the wait until one of those is a day old, unchecked. */
+export type RenderCounts = { readonly active: number; readonly today: number; readonly retryMs: unknown };
+
 type Row = Readonly<Record<string, unknown>>;
 type LockedAsset = { readonly status: AssetStatus; readonly sourceKey: string };
-type RenderCounts = { readonly active: number; readonly today: number; readonly retryMs: unknown };
 
 // C34: joined to its lesson, so a row a course save left behind for a lesson that left its course
 // names nothing. A live link comes first, as discardPendingUpload's check does.
@@ -105,7 +109,8 @@ export async function renderLessonOf(assetId: string, client: QueryClient = db):
   return rows.length === 0 ? null : readLesson(rows[0]);
 }
 
-async function lockLesson(client: QueryClient, assetId: string): Promise<RenderLesson | null> {
+/** The lesson's media row naming the asset, locked first, in the media lock order; null once none does. */
+export async function lockLesson(client: QueryClient, assetId: string): Promise<RenderLesson | null> {
   const { rows } = await client.query(LOCK_LESSON_SQL, [assetId]);
   return rows.length === 0 ? null : readLesson(rows[0]);
 }
@@ -120,7 +125,8 @@ async function lockAsset(client: QueryClient, assetId: string): Promise<LockedAs
   };
 }
 
-async function renderCounts(client: QueryClient, assetId: string): Promise<RenderCounts> {
+/** The asset's render counts, read under its row lock so no other render can start meanwhile. */
+export async function renderCounts(client: QueryClient, assetId: string): Promise<RenderCounts> {
   // An aggregate without GROUP BY always answers one row.
   const { rows } = await client.query(RENDER_COUNTS_SQL, [assetId]);
   return { active: countOf("active", rows[0].active), today: countOf("today", rows[0].today), retryMs: rows[0].retry_ms };

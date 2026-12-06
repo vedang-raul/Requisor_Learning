@@ -1,11 +1,14 @@
-// The lesson status route's tests (build 2.6b; pre-flight C41 to C43): its read of the lesson's
-// media rows, the request and its path parameters. The pending upload is the reconcile fixtures'
-// asset, render and job, so a test hands this read and the reconcile's statements to
-// fixtures/reconcile.ts' setUp as one database, through its answers field.
+// The lesson status route's tests (build 2.6b; pre-flight C41 to C43; E1's E3): its read of the
+// lesson's media rows, the request and its path parameters. The pending upload is the reconcile
+// fixtures' asset, render and job, so a test hands this read and the reconcile's statements to
+// fixtures/reconcile.ts' setUp as one database, through its answers field. The live video is
+// another asset, unless newVersionRow makes the reconcile fixtures' asset live with a new version.
 import { createHash } from "node:crypto";
+import type { KeptSpan } from "@/lib/media/clips";
+import { OTHER_RENDER_ID } from "./hls-playlists";
 import { getRequest } from "./playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, steps, type Run } from "./reconcile";
-import { CREATED, LESSON, OWNER, type Answer, type Answers, type Row } from "./repository";
+import { CREATED, LESSON, LIVE_ASSET, OTHER_RENDER, OWNER, type Answer, type Answers, type Row } from "./repository";
 
 export { LESSON };
 
@@ -13,6 +16,28 @@ export { LESSON };
 export const STATE = "SELECT l.title, c.title AS course_title";
 /** go-live's statement that clears a pending upload whose go-live checks failed (C43). */
 export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
+
+/** The default live video's original, apart from the pending upload's. */
+export const LIVE_SOURCE_KEY = `dev-test/assets/${LIVE_ASSET}/source.webm`;
+/** An edit render of the default live video and its job, apart from the pending upload's render and job. */
+export const LIVE_RENDER_ID = "6e7f8a9b-0c1d-4e2f-8a3b-4c5d6e7f8a9b";
+export const LIVE_JOB_ID = "1671476818694-live01";
+/** When the edit render was made. */
+export const EDITED = new Date("2026-11-20T09:30:00.000Z");
+/** An edit's kept spans, off whole frames: 120,700 ms in 2 spans and 3,622 frames, so a count of either differs. */
+export const KEPT: readonly KeptSpan[] = Object.freeze([{ startMs: 1_050, endMs: 61_500 }, { startMs: 120_000, endMs: 180_250 }]);
+export const KEPT_MS = 120_700;
+
+/** The live asset's newest render for a read that finds none: the second LATERAL finds no row, so even its flags are null. */
+export const NO_NEW_VERSION: Row = Object.freeze({
+  live_render_id: null, live_render_kind: null, live_render_status: null, live_render_job_id: null, live_render_created_at: null,
+  live_render_edit: null, live_render_claimable: null, live_render_queued_too_long: null,
+});
+/** An edit render of the default live video, submitted with its claim free and keeping KEPT, so a read checks it. */
+export const LIVE_EDIT: Row = Object.freeze({
+  live_render_id: LIVE_RENDER_ID, live_render_kind: "edit", live_render_status: "submitted", live_render_job_id: LIVE_JOB_ID,
+  live_render_created_at: EDITED, live_render_edit: { kept: KEPT }, live_render_claimable: true, live_render_queued_too_long: false,
+});
 
 /** The render's columns for an upload that has none yet: the LATERAL finds no row, so even the flags are null. */
 export const NO_RENDER: Row = Object.freeze({
@@ -27,12 +52,14 @@ export const NO_PENDING: Row = Object.freeze({
 });
 
 /**
- * The status read's row: the lesson's live video is a ready recording, and its pending upload's
- * newest render is submitted with its claim free, so a read reconciles it.
+ * The status read's row: the lesson's live video is a ready recording of its own, with no new
+ * version, and its pending upload's newest render is submitted with its claim free, so a read
+ * reconciles it.
  */
 export const stateRow = (changes: Row = {}): Row => Object.freeze({
   title: "Week 1", course_title: "Intro",
   live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 754_000,
+  live_id: LIVE_ASSET, live_source_key: LIVE_SOURCE_KEY, live_current_render_id: OTHER_RENDER, ...NO_NEW_VERSION,
   pending_id: ASSET_ID, pending_status: "processing", pending_source: "file", pending_file_name: "lecture.mp4",
   pending_size_bytes: "6442450944", pending_created_at: CREATED, pending_owner_user_id: OWNER, pending_source_key: SOURCE_KEY,
   pending_expired: false, uploaded_bytes: "6442450944",
@@ -43,7 +70,19 @@ export const stateRow = (changes: Row = {}): Row => Object.freeze({
 
 /** The read once the pending upload went live: its asset is the lesson's video, and nothing is pending. */
 export const wentLiveRow = (): Row => stateRow({
-  live_status: "ready", live_source: "file", live_file_name: "lecture.mp4", live_duration_ms: 180_041, ...NO_PENDING,
+  live_status: "ready", live_source: "file", live_file_name: "lecture.mp4", live_duration_ms: 180_041,
+  live_id: ASSET_ID, live_source_key: SOURCE_KEY, live_current_render_id: RENDER_ID, ...NO_PENDING,
+});
+
+/**
+ * The read of a lesson whose live video is the reconcile fixtures' asset, with nothing pending,
+ * while OTHER_RENDER_ID plays: its newest render is an edit, the fixtures' render and job,
+ * submitted with its claim free. setUp's GetJob and ingest answers serve it unchanged.
+ */
+export const newVersionRow = (changes: Row = {}): Row => stateRow({
+  live_source: "file", live_file_name: "lecture.mp4", live_duration_ms: 600_000,
+  live_id: ASSET_ID, live_source_key: SOURCE_KEY, live_current_render_id: OTHER_RENDER_ID,
+  ...LIVE_EDIT, live_render_id: RENDER_ID, live_render_job_id: JOB_ID, ...NO_PENDING, ...changes,
 });
 
 /** The status read giving each row in turn, then the last again; null gives no row, as for a lesson gone. */

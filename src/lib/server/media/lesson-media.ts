@@ -1,7 +1,9 @@
 // What a lesson's media rows say (plan task 2.3, amendment 9): the status route's view of a lesson
-// (2.6), the live video for playback (2.9), and the rows a course save removes (2.7). Each reads a
-// lesson_media row only for the lesson's current course, since a lesson id can be re-used. None
-// opens a transaction: cleanLessonMedia runs inside the course save's, on the client it is given.
+// (2.6), with any new version an edit is making of its live video (E1's E3), the live video for
+// playback (2.9), and the rows a course save removes (2.7). Each reads a lesson_media row only for
+// the lesson's current course, since a lesson id can be re-used. None opens a transaction:
+// cleanLessonMedia runs inside the course save's, on the client it is given.
+import { keptMsOf, readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
 import type { AssetStatus, RenderStatus, UploadSource } from "@/lib/media/types";
 import { db } from "@/lib/server/db";
@@ -12,12 +14,34 @@ import {
   positiveOf, textOf, textOrNull, uuidOf, uuidOrNull,
 } from "./fields";
 
+/** The new version an edit is making of the live video, while it renders or once it failed (E3). */
+export type NewVersionState = {
+  readonly renderStatus: RenderStatus;
+  /** The milliseconds the edit keeps, from its stored cut list. */
+  readonly keptMs: number;
+  readonly createdAt: string;
+};
+
 /** The lesson's live video, as its managers see it. */
 export type LiveVideoState = {
+  readonly assetId: string;
   readonly status: AssetStatus;
   readonly source: UploadSource;
   readonly fileName: string | null;
   readonly durationMs: number | null;
+  /** The asset's newest render while it is an edit that is neither the current render nor complete; otherwise null. */
+  readonly newVersion: NewVersionState | null;
+  // What the status read hands the reconcile for the new version (E3). Server-only, as the pending
+  // upload's are (C42): the status route never answers them.
+  /** The newest render's id and the job it follows; null with no render, and the job until CreateJob's id is adopted. */
+  readonly renderId: string | null;
+  readonly jobId: string | null;
+  /** Submitted, and never checked or last checked 15 seconds ago or more: markRenderChecked's own rule. */
+  readonly claimable: boolean;
+  /** Queued with no job id, made 10 minutes ago or more. */
+  readonly queuedTooLong: boolean;
+  /** The asset's original, as the reconcile's target names it; with a current render, no output over the cap deletes it (E1g). */
+  readonly sourceKey: string;
 };
 
 /** The lesson's pending upload, with its newest render. */
@@ -71,8 +95,15 @@ export type RemovedLessonMedia = { readonly lessonId: string; readonly assetId: 
 
 type Row = Readonly<Record<string, unknown>>;
 
+// Two LATERALs, each the newest render of one asset, as media_renders_asset_idx serves them: the
+// pending upload's (r) and the live video's (lr), with the claim's own rules for each.
 const STATE_SQL = `SELECT l.title, c.title AS course_title,
     la.status AS live_status, la.source AS live_source, la.file_name AS live_file_name, la.duration_ms AS live_duration_ms,
+    la.id AS live_id, la.source_key AS live_source_key, la.current_render_id AS live_current_render_id,
+    lr.id AS live_render_id, lr.kind AS live_render_kind, lr.status AS live_render_status, lr.job_id AS live_render_job_id,
+    lr.created_at AS live_render_created_at, lr.edit AS live_render_edit,
+    (lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable,
+    (lr.status = 'queued' AND lr.job_id IS NULL AND lr.created_at <= NOW() - INTERVAL '10 minutes') AS live_render_queued_too_long,
     pa.id AS pending_id, pa.status AS pending_status, pa.source AS pending_source, pa.file_name AS pending_file_name,
     pa.source_bytes AS pending_size_bytes, pa.created_at AS pending_created_at, pa.owner_user_id AS pending_owner_user_id,
     pa.source_key AS pending_source_key,
@@ -87,6 +118,8 @@ const STATE_SQL = `SELECT l.title, c.title AS course_title,
   LEFT JOIN media_assets pa ON pa.id = lm.pending_asset_id
   LEFT JOIN LATERAL (SELECT id, status, error_code, job_id, checked_at, created_at FROM media_renders WHERE asset_id = pa.id
     ORDER BY created_at DESC, id DESC LIMIT 1) r ON TRUE
+  LEFT JOIN LATERAL (SELECT id, kind, status, job_id, checked_at, created_at, edit FROM media_renders WHERE asset_id = la.id
+    ORDER BY created_at DESC, id DESC LIMIT 1) lr ON TRUE
   WHERE l.id = $1`;
 // Only a ready, undeleted asset that belongs where the course does, on its current complete render.
 // The pending asset is never joined: a video still rendering plays for no one.
@@ -103,15 +136,45 @@ const CLEAN_SQL = `DELETE FROM lesson_media WHERE course_slug = $1 AND lesson_id
 
 const WRAPPED_KEY_BYTES = 45; // content-keys.ts: version, nonce, ciphertext and tag
 const ASSET_STATUS_RULE = "must be an asset status";
+const RENDER_STATUS_RULE = "must be a render status";
 const SOURCE_RULE = "must be file or recording";
+
+// The edit's stored cut list, { kept: [...] }, as the core reads a request's spans. A list the
+// core refuses is a damaged row: the edit route stores only lists that pass.
+function storedKept(edit: unknown): readonly KeptSpan[] {
+  const kept = typeof edit === "object" && edit !== null && !Array.isArray(edit) ? readKeptSpans((edit as Row).kept) : null;
+  if (kept === null) throw new TypeError("live_render_edit must be a cut list of kept spans that readKeptSpans takes");
+  return kept;
+}
+
+// An edit render that isn't the current one is the new version until it is complete (E3).
+function readNewVersion(row: Row): NewVersionState | null {
+  const renderStatus = checked("live_render_status", row.live_render_status, isRenderStatus, RENDER_STATUS_RULE);
+  if (renderStatus === "complete") return null;
+  return Object.freeze({
+    renderStatus,
+    keptMs: keptMsOf(storedKept(row.live_render_edit)),
+    createdAt: isoOf("live_render_created_at", row.live_render_created_at),
+  });
+}
 
 function readLive(row: Row): LiveVideoState | null {
   if (row.live_status === null) return null;
+  const renderId = uuidOrNull("live_render_id", row.live_render_id);
+  const currentRenderId = uuidOrNull("live_current_render_id", row.live_current_render_id);
   return Object.freeze({
+    assetId: uuidOf("live_id", row.live_id),
     status: checked("live_status", row.live_status, isAssetStatus, ASSET_STATUS_RULE),
     source: checked("live_source", row.live_source, isUploadSource, SOURCE_RULE),
     fileName: textOrNull("live_file_name", row.live_file_name),
     durationMs: countOrNull("live_duration_ms", row.live_duration_ms),
+    newVersion: renderId !== currentRenderId && row.live_render_kind === "edit" ? readNewVersion(row) : null,
+    renderId,
+    jobId: row.live_render_job_id === null ? null : jobIdOf("live_render_job_id", row.live_render_job_id),
+    // Only a true flag starts a check, as for the pending upload's render.
+    claimable: row.live_render_claimable === true,
+    queuedTooLong: row.live_render_queued_too_long === true,
+    sourceKey: textOf("live_source_key", row.live_source_key),
   });
 }
 
@@ -122,7 +185,7 @@ function readPending(row: Row): PendingUploadState | null {
     status: checked("pending_status", row.pending_status, isAssetStatus, ASSET_STATUS_RULE),
     renderStatus: row.render_status === null
       ? null
-      : checked("render_status", row.render_status, isRenderStatus, "must be a render status"),
+      : checked("render_status", row.render_status, isRenderStatus, RENDER_STATUS_RULE),
     errorCode: textOrNull("render_error_code", row.render_error_code),
     source: checked("pending_source", row.pending_source, isUploadSource, SOURCE_RULE),
     fileName: textOrNull("pending_file_name", row.pending_file_name),
