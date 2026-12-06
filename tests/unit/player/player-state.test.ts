@@ -259,6 +259,7 @@ describe("the player's state machine", () => {
       const reports: readonly PlayerReport[] = [
         { kind: "ready" }, { kind: "play" }, { kind: "playing" }, { kind: "pause" }, { kind: "ended" }, { kind: "unsupported" },
         { kind: "buffered", start: 0 }, refusal(12), refusal(null), refusal(12, 401), refusal(12, 429), zero(12), { kind: "failed", status: 503, at: 12 },
+        { kind: "nativeError", at: 12 },
       ];
       const results: readonly SessionResult[] = [okAt(due), okAt(due, { version: NEW_VERSION }), refused(404), FAILED];
       for (const [state, before] of starts) {
@@ -464,6 +465,7 @@ describe("the player's state machine", () => {
       // What the stopped instance still sends before its cleanup runs changes nothing.
       const late: readonly PlayerReport[] = [
         { kind: "playing" }, { kind: "play" }, { kind: "buffered", start: 36 }, refusal(36), zero(36), { kind: "ended" }, { kind: "ready" },
+        { kind: "nativeError", at: 36 },
       ];
       for (const sent of late) expect(run(failed, report(sent, EXPIRED))).toBe(failed);
     });

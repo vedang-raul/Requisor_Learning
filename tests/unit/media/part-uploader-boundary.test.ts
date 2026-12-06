@@ -6,7 +6,9 @@ import { loadsFrom, ROOT, SRC } from "./fixtures/module-graph";
 // Node builtin: only core files that load none either, never uploads.ts, which loads the AWS SDK,
 // or s3-client.ts. The walk follows what each module loads when it runs, through
 // module-graph.ts. upload-calls.ts holds the app-call loop split from part-uploader.ts, so it is
-// held to the same rule.
+// held to the same rule. So is render-request.ts, Try again's call (plan task 3.2d2), which the uploads
+// controller loads into every member's shell chunk: core-boundary.test.ts can't show it, since the core
+// may load @aws-sdk, node:crypto and node:buffer.
 
 const CORE = join(SRC, "lib", "media");
 const AWS_PACKAGE = /^(?:@aws-sdk\/|@smithy\/|aws-sdk$)/;
@@ -29,5 +31,11 @@ describe("what the part uploader loads", () => {
       expect(files).not.toContain(join(CORE, "uploads.ts"));
       expect(files).not.toContain(join(CORE, "s3-client.ts"));
     }
+  });
+
+  it("render-request.ts loads no package and no builtin, and no core file but upload-answers.ts", () => {
+    const { files, packages } = loadsFrom(join(CORE, "render-request.ts"));
+    expect([packages, packages.filter(isBuiltin)]).toEqual([[], []]);
+    expect(shown(files)).toEqual(shown([join(CORE, "render-request.ts"), join(CORE, "upload-answers.ts")]));
   });
 });

@@ -279,9 +279,9 @@ describe("media hosts in the content security policy", () => {
   // Where lesson video may load from, whole and in order (plan task F2N-b, board F2N item 3).
   // hls.js fetches playlists, keys and segments with XHR, which connect-src governs, and hands the
   // element only a blob: URL; media-src governs what the element loads itself, that blob: URL now
-  // and native HLS in Safari later (task 4.3). The tests above compare with today's policy or look
-  // for single sources, so a source added to either directive in src/middleware.ts passes them
-  // all. Here adding, removing or moving one fails.
+  // and Safari's own HLS where hls.js can't run (task 4.3). The tests above compare with today's
+  // policy or look for single sources, so a source added to either directive in src/middleware.ts
+  // passes them all. Here adding, removing or moving one fails.
   it("pins the whole media-src with the pipeline off", async () => {
     // Every media setting but the switch, as in the blob: test above, so the switch alone keeps the delivery host out.
     useEnv({ ...MEDIA_ON, MEDIA_PIPELINE: undefined });

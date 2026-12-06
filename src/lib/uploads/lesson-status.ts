@@ -7,7 +7,8 @@ import type { FetchFn, LessonRead, LessonStatus, LiveVideo, PendingUpload } from
 // Reads a lesson's status for the uploads provider (plan task 3.2a, decision 7): the route
 // GET /api/media/lessons/<lessonId>/ (build 2.6b). It mirrors src/lib/player/playback-session.ts:
 // only the exact shapes the route sends get through, nothing here throws, and fetch comes in as
-// an argument. The route's fields are route.ts:31-40 and 101-116; its test pins their keys.
+// an argument. The route's fields are route.ts:31-40 and 101-116; its test pins their keys. Beside the
+// status path, the renders route's, for Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
 // URL parser drops "." and pops "..", and Next answers the empty id's double slash with a 308.
@@ -26,9 +27,12 @@ const isCountOrNull = (value: unknown): value is number | null => value === null
 const isSource = (value: unknown): value is UploadSource => value === "file" || value === "recording";
 const isFlag = (value: unknown): value is boolean => typeof value === "boolean";
 
-// Only toISOString's form, which the server writes (fields.ts:105-108), checked as
-// playback-session.ts:61-68 does. new Date(bad).toISOString() would throw a RangeError instead.
-const isIsoTime = (value: unknown): value is string => {
+/**
+ * Only toISOString's form, which the server writes (fields.ts:105-108), checked as
+ * playback-session.ts:61-68 does. new Date(bad).toISOString() would throw a RangeError instead.
+ * Exported for U6 k's start time (choose-video.ts, plan task 3.2d2).
+ */
+export const isIsoTime = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString() === value;
@@ -72,6 +76,15 @@ export function statusPath(lessonId: string): string {
   return `/api/media/lessons/${encodeURIComponent(lessonId)}/`;
 }
 
+/**
+ * The renders route's path for the asset (plan task 3.2d2), with the app's trailing slash. Only a canonical
+ * UUID (keys.ts) becomes the path segment, so nothing needs encoding; anything else is refused with a TypeError.
+ */
+export function rendersPath(assetId: string): string {
+  if (!isUuid(assetId)) throw new TypeError("assetId must be a canonical lowercase UUID");
+  return `/api/media/assets/${assetId}/renders/`;
+}
+
 /** A new object holding only the route's fields, or null when the body isn't the route's answer. */
 export function readLessonStatus(body: unknown): LessonStatus | null {
   if (!isFields(body)) return null;
@@ -82,15 +95,16 @@ export function readLessonStatus(body: unknown): LessonStatus | null {
 }
 
 /** A request's own signal under a time limit, and what undoes the limit once the request settles. */
-type Limit = { readonly signal: AbortSignal; readonly release: () => void };
+export type Limit = { readonly signal: AbortSignal; readonly release: () => void };
 
 /**
  * A signal of the request's own that aborts when the caller's does, at once if it already has, or
  * when limitMs has passed. A copy of playback-session.ts:119-132, which isn't exported, built by
  * hand because Safari 15 is in scope: AbortSignal.any came in Safari 17.4 and AbortSignal.timeout
- * in Safari 16. release clears the timer and takes the listener off the caller's signal.
+ * in Safari 16. release clears the timer and takes the listener off the caller's signal. Exported
+ * for upload-requests.ts's DELETE (plan task 3.2d1).
  */
-function limitTo(limitMs: number, signal: AbortSignal): Limit {
+export function limitTo(limitMs: number, signal: AbortSignal): Limit {
   const controller = new AbortController();
   const stop = (): void => controller.abort();
   signal.addEventListener("abort", stop);

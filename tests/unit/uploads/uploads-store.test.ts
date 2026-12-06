@@ -1,7 +1,9 @@
 // The uploads provider's store (plan task 3.2a, decision 8): pure and immutable. It hands back the
 // very same object for an event that changes nothing, so useSyncExternalStore renders only on a
 // real change. Every state and event handed in is deep-frozen first, so a change made in place
-// throws instead of passing.
+// throws instead of passing. 3.2d1 adds a Retry's restart, Cancel upload's discard, OK on an end
+// card, a lesson read at once, and a new start dropping the lesson's ended uploads. 3.2d2 follows a
+// Try again's render until a read sent since the request shows it settled.
 import type { PartRecord } from "@/lib/media/parts";
 import type { UserState } from "@/lib/types";
 import type { LessonStatus, PendingUpload, RunOutcome, UploadsEvent, UploadsState } from "@/lib/uploads/types";
@@ -58,12 +60,23 @@ const UPLOADED: RunOutcome = { kind: "uploaded" };
 const REFUSED: RunOutcome = { kind: "refused", reason: "forbidden", rejectReason: "too_long", httpStatus: 403, done: [PART_1] };
 const STOPPED: RunOutcome = { kind: "stopped", why: "network", reason: "rate_limited", retryAfterMs: 7000, done: [PART_1, PART_2] };
 const CANCELED: RunOutcome = { kind: "canceled", done: [PART_2] };
+// The connection dropped with part 1 held: Retry carries on from its 600 bytes.
+const OFFLINE: RunOutcome = { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART_1] };
+const WRONG_STATE: RunOutcome = { kind: "refused", reason: "wrong_state", rejectReason: null, httpStatus: 409, done: [] };
+
+const restarted = (at: number, assetId = ASSET): UploadsEvent => ({ type: "restarted", assetId, at });
+const discarded = (at: number, assetId = ASSET, lessonId = LESSON): UploadsEvent => ({ type: "discarded", assetId, lessonId, at });
+const dismissed = (assetId = ASSET): UploadsEvent => ({ type: "dismissed", assetId });
+const due = (at: number, lessonId = LESSON): UploadsEvent => ({ type: "due", lessonId, at });
+const renderRequested = (at: number, assetId = ASSET, lessonId = LESSON): UploadsEvent => ({ type: "render_requested", assetId, lessonId, at });
+// U6 g: the lesson's pending upload, failed to process.
+const FAILED_PENDING: PendingUpload = { ...PENDING, status: "failed", renderStatus: "error", error: "The video couldn't be sent for processing. Try again." };
 
 const sending = (): UploadsState => apply(emptyUploads(), started());
 
 describe("the uploads store", () => {
   it("starts with nothing held, read or paused", () => {
-    expect(emptyUploads()).toEqual({ uploads: {}, lessons: {}, watching: {}, pausedUntil: 0 });
+    expect(emptyUploads()).toEqual({ uploads: {}, lessons: {}, watching: {}, pausedUntil: 0, renders: {} });
     expect(lessonsToRead(emptyUploads(), T, NONE)).toEqual([]);
     expect(nextReadAt(emptyUploads(), NONE)).toBeNull();
     expect([POLL_MS, LIMIT_WAIT_MS]).toEqual([5000, 60_000]);
@@ -74,7 +87,7 @@ describe("the uploads store", () => {
     expect(state.uploads).toEqual({
       [ASSET]: {
         assetId: ASSET, lessonId: LESSON, fileName: "lecture.mp4", sizeBytes: SIZE, source: "file", state: "sending", uploadedBytes: 0,
-        failure: null, done: [], startedAt: T, uploadedAt: null,
+        startBytes: 0, failure: null, done: [], startedAt: T, uploadedAt: null,
       },
     });
     // Starting nothing new: the asset is held already, whatever the event says.
@@ -248,6 +261,137 @@ describe("the uploads store", () => {
     }
   });
 
+  it("restarted carries on from the done parts", () => {
+    const stopped = applyAll(sending(), progressed(800), finished(OFFLINE, T + 1000));
+    const again = apply(stopped, restarted(T + 9000));
+    // Sending again, with no failure, from the 600 bytes the server holds, and timed from the Retry.
+    expect(again.uploads[ASSET]).toEqual({
+      ...stopped.uploads[ASSET], state: "sending", failure: null, startBytes: 600, uploadedBytes: 600, startedAt: T + 9000,
+    });
+    // The parts stay, for the next run to carry on from, and the lesson is read while it sends again.
+    expect(again.uploads[ASSET].done).toEqual([PART_1]);
+    expect(lessonsToRead(again, T + 9000, NONE)).toEqual([LESSON]);
+    // Only a stopped upload restarts: an uploaded, refused, canceled or sending one, or one not held, stays as it is.
+    for (const outcome of [UPLOADED, REFUSED, CANCELED]) {
+      const ended = apply(sending(), finished(outcome));
+      expect(apply(ended, restarted(T + 9000))).toBe(ended);
+    }
+    const live = sending();
+    expect(apply(live, restarted(T + 9000))).toBe(live);
+    expect(apply(stopped, restarted(T + 9000, OTHER_ASSET))).toBe(stopped);
+  });
+
+  it("discarded cancels and reads the lesson at once", () => {
+    const watchedAndRead = (state: UploadsState): UploadsState => applyAll(state, watched(), readOk(statusWith(PENDING), T, T + 100));
+    // Cancel upload in U2 or U6 d, and U4's Remove (3.2d2): any upload this tab holds becomes canceled.
+    const bases = [sending(), apply(sending(), finished(OFFLINE)), apply(sending(), finished(UPLOADED)), apply(sending(), finished(REFUSED))];
+    for (const base of bases) {
+      const before = watchedAndRead(base);
+      const after = apply(before, discarded(T + 2000));
+      expect(after.uploads[ASSET]).toEqual({ ...before.uploads[ASSET], state: "canceled", failure: null });
+      // The lesson is read at once, so the tab shows what the server holds after the DELETE.
+      expect(after.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: T + 2000 });
+      expect(lessonsToRead(after, T + 2000, NONE)).toEqual([LESSON]);
+    }
+    // A canceled upload is no longer followed: an uploaded one's unwatched lesson stops being read.
+    const followed = applyAll(emptyUploads(), started(), finished(UPLOADED, T + 1000));
+    expect(nextReadAt(followed, NONE)).toBe(T + 1000);
+    expect(nextReadAt(apply(followed, discarded(T + 2000)), NONE)).toBeNull();
+  });
+
+  it("discarded for an asset with no entry only makes the lesson due", () => {
+    // U4's Remove of an upload another tab sent (3.2d2), or U3's Discard (3.2d3): no entry is made.
+    const before = applyAll(emptyUploads(), watched(), readOk(statusWith(PENDING), T, T + 100));
+    const after = apply(before, discarded(T + 2000, OTHER_ASSET));
+    expect(after.uploads).toEqual({});
+    expect(after.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: T + 2000 });
+    expect(lessonsToRead(after, T + 2000, NONE)).toEqual([LESSON]);
+  });
+
+  it("due reads at once", () => {
+    const before = applyAll(emptyUploads(), watched(), readOk(statusWith(null), T, T + 100));
+    expect(lessonsToRead(before, T + 200, NONE)).toEqual([]);
+    const after = apply(before, due(T + 200));
+    expect(after.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: T + 200 });
+    expect(lessonsToRead(after, T + 200, NONE)).toEqual([LESSON]);
+    // A lesson the store had no entry for gets one, due then.
+    expect(apply(emptyUploads(), due(T, OTHER_LESSON)).lessons[OTHER_LESSON]).toEqual({ status: null, sentAt: null, nextReadAt: T, missing: false });
+  });
+
+  it("dismissed drops an ended entry; a start drops only the lesson's ended entries", () => {
+    // OK on an end card drops its upload, so the tab goes on to the status: a refused or canceled one only.
+    for (const outcome of [REFUSED, CANCELED]) expect(apply(apply(sending(), finished(outcome)), dismissed()).uploads).toEqual({});
+    // A sending, stopped or uploaded upload, or one not held, stays as it is.
+    for (const state of [sending(), apply(sending(), finished(STOPPED)), apply(sending(), finished(UPLOADED))]) {
+      expect(apply(state, dismissed())).toBe(state);
+    }
+    const ended = apply(sending(), finished(REFUSED));
+    expect(apply(ended, dismissed(OTHER_ASSET))).toBe(ended);
+    // A new start for the lesson drops its refused and canceled uploads, so their cards go. Its stopped,
+    // uploaded and sending ones stay, and so does another lesson's refused one.
+    const [refusedId, canceledId, stoppedId, uploadedId, sendingId, otherId, newId] = [
+      "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333",
+      "44444444-4444-4444-8444-444444444444", "55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666",
+      "77777777-7777-4777-8777-777777777777",
+    ];
+    const before = applyAll(
+      emptyUploads(),
+      started(refusedId), finished(REFUSED, T + 1, refusedId),
+      started(canceledId), finished(CANCELED, T + 1, canceledId),
+      started(stoppedId), finished(STOPPED, T + 1, stoppedId),
+      started(uploadedId), finished(UPLOADED, T + 1, uploadedId),
+      started(sendingId),
+      started(otherId, OTHER_LESSON), finished(REFUSED, T + 1, otherId),
+    );
+    const after = apply(before, started(newId, LESSON, T + 5000));
+    expect(Object.keys(after.uploads).sort()).toEqual([stoppedId, uploadedId, sendingId, otherId, newId].sort());
+    for (const id of [stoppedId, uploadedId, sendingId, otherId]) expect(after.uploads[id]).toBe(before.uploads[id]);
+  });
+
+  it("a wrong_state refusal reads the lesson at once", () => {
+    // The upload takes no more parts: it gets no card, and the status, read at once, shows where it got to.
+    const before = applyAll(sending(), watched(), readOk(statusWith(null), T, T + 100));
+    const after = apply(before, finished(WRONG_STATE, T + 2000));
+    expect(after.uploads[ASSET]).toMatchObject({ state: "refused", failure: { kind: "refused", reason: "wrong_state" } });
+    expect(after.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: T + 2000 });
+    expect(lessonsToRead(after, T + 2000, NONE)).toEqual([LESSON]);
+    // Any other refusal leaves the next read as it was.
+    expect(apply(before, finished(REFUSED, T + 2000)).lessons[LESSON]).toEqual(before.lessons[LESSON]);
+  });
+
+  it("a requested render is followed until a read since settles it", () => {
+    const R = T + 1000;
+    // U6 g's lesson, read once and no longer watched (the wizard closed): nothing reads it.
+    const before = applyAll(emptyUploads(), watched(), readOk(statusWith(FAILED_PENDING), T, T + 100), unwatched());
+    expect(nextReadAt(before, NONE)).toBeNull();
+    // Try again went through: the render is followed from the request, and the lesson read at once.
+    const following = apply(before, renderRequested(R));
+    expect(following.renders).toEqual({ [ASSET]: { lessonId: LESSON, requestedAt: R } });
+    expect(following.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: R });
+    expect(lessonsToRead(following, R, NONE)).toEqual([LESSON]);
+    // A read sent at or after the request settles it by the uploaded rule: no pending upload, another asset's,
+    // a status past processing (a failed retry included), or the lesson missing. Until then it is read every
+    // 5 seconds, watched or not; once settled, nothing reads it.
+    const ok = (pending: PendingUpload | null) => ({ kind: "ok", status: statusWith(pending) }) as const;
+    const rows: ReadonlyArray<readonly [label: string, result: Extract<UploadsEvent, { type: "read" }>["result"], settled: boolean]> = [
+      ...(["awaiting_upload", "uploading", "uploaded", "processing"] as const).map((status) => [status, ok({ ...PENDING, status }), false] as const),
+      ...(["ready", "failed", "rejected", "quarantined", "deleting", "deleted"] as const).map((status) => [status, ok({ ...PENDING, status }), true] as const),
+      ["no pending upload", ok(null), true],
+      ["another asset's pending upload", ok({ ...PENDING, assetId: OTHER_ASSET }), true],
+      ["the lesson missing", { kind: "missing" }, true],
+    ];
+    for (const [label, result, settled] of rows) {
+      const after = apply(following, { type: "read", lessonId: LESSON, sentAt: R, at: R + 100, result });
+      expect([label, after.renders, nextReadAt(after, NONE)]).toEqual([label, settled ? {} : following.renders, settled ? null : R + 100 + POLL_MS]);
+    }
+    // A read sent before the request changes nothing, though it shows the upload failed; another lesson's read leaves it too.
+    const early = apply(following, readOk(statusWith(FAILED_PENDING), R - 1, R + 100));
+    expect([early.renders === following.renders, nextReadAt(early, NONE)]).toEqual([true, R + 100 + POLL_MS]);
+    expect(apply(following, readOk(statusWith(null), R, R + 100, OTHER_LESSON)).renders).toBe(following.renders);
+    // A second Try again for the asset is followed from its own request.
+    expect(apply(following, renderRequested(R + 9000)).renders).toEqual({ [ASSET]: { lessonId: LESSON, requestedAt: R + 9000 } });
+  });
+
   it("gives when the next read is due, or null", () => {
     expect(nextReadAt(emptyUploads(), NONE)).toBeNull();
     const one = apply(emptyUploads(), watched());
@@ -279,8 +423,10 @@ describe("the uploads store", () => {
     const events: readonly UploadsEvent[] = [
       started(), progressed(300), watched(), watched(OTHER_LESSON), readOk(statusWith(PENDING), T), readMissing(T + 10, T + 20, OTHER_LESSON),
       readFailed(T + 30), limited(T + 40, 7000), unwatched(OTHER_LESSON), finished(UPLOADED), started(OTHER_ASSET),
-      progressed(200, OTHER_ASSET), finished(STOPPED, T + 2000, OTHER_ASSET), started(THIRD_ASSET), finished(CANCELED, T + 3000, THIRD_ASSET),
-      unwatched(), unwatched(),
+      progressed(200, OTHER_ASSET), finished(STOPPED, T + 2000, OTHER_ASSET), restarted(T + 2100, OTHER_ASSET),
+      finished(WRONG_STATE, T + 2200, OTHER_ASSET), started(THIRD_ASSET), finished(CANCELED, T + 3000, THIRD_ASSET),
+      discarded(T + 3100, THIRD_ASSET), dismissed(THIRD_ASSET), due(T + 3200), renderRequested(T + 3300, OTHER_ASSET),
+      readOk(statusWith(null), T + 3400), unwatched(), unwatched(),
     ];
     let state = emptyUploads();
     for (const event of events) {

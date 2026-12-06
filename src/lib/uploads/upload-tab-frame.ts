@@ -3,38 +3,74 @@
 // provider last read it. Beside it: the tab a reopened lesson follows, the duration filled from the
 // video, U4's steps, whether a lesson already has a video for U6 m to ask about, and whether a first
 // video is on its way for U7's publish row (plan task 3.2c). Jest renders no page, so the rules live
-// here. 3.2d's states (stopped, failed, rejected, started elsewhere) fall through to U1 until 3.2d
-// draws them.
+// here. 3.2d1 draws this tab's stopped upload (U6 d, U6 e) and how a refused one ended (U6 h, U6 l and
+// the composed cards), and names the upload an end card's pick replaces. 3.2d2 draws a failed video (U6 g),
+// one found too long while processing (U6 b), a Try again's render until a read since (U4) and U6 k's card,
+// says who may Remove an upload in U4 (C23), and asks U6 m only when learners would switch (S1). A pending
+// upload still taking parts falls through to U1 until 3.2d3 draws it.
+import type { AssetStatus } from "@/lib/media/types";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
-import type { LessonEntry, LessonStatus, UploadEntry, UploadsState } from "@/lib/uploads/types";
-import { PROCESSING_FRAME } from "@/lib/uploads/upload-words";
+import type { LessonEntry, LessonStatus, PendingUpload, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
+import { PROCESSING_FRAME, uploadedPercent } from "@/lib/uploads/upload-words";
 import type { Lesson } from "@/lib/types";
 import { isPlaceholder } from "@/lib/utils";
 
-/** The pick outcomes the tab draws as cards: U6 a, b and c, U6 j and its variant, and U6 f. */
-export type UploadCard = Extract<ChooseOutcome, { readonly kind: "refused" | "draft_failed" | "too_many" }>;
+/** The pick outcomes the tab draws as cards: U6 a, b and c, U6 j and its variant, U6 f, and U6 k (3.2d2). */
+export type UploadCard = Extract<ChooseOutcome, { readonly kind: "refused" | "draft_failed" | "too_many" | "conflict" }>;
 
 export type ProcessingStep = "uploaded" | "processing";
+
+/** How this tab's refused upload ended, by the card it shows: U6 l, U6 h, then the composed cards C3, C7, C4, C5 and C6. */
+export type UploadEnd = "replaced" | "wrong_file" | "rejected" | "expired" | "gone" | "not_allowed" | "other";
 
 export type UploadTabFrame =
   /** U6 i: the course is an unsaved AI draft, so uploads are off. */
   | { readonly kind: "off" }
-  /** U6 a, b, c or j, whose picks wait as U1's do. */
+  /** U6 a, b, c, j or k, whose picks wait as U1's do. */
   | { readonly kind: "card"; readonly card: Exclude<UploadCard, { readonly kind: "too_many" }>; readonly waiting: boolean }
   /** U1, waiting while nothing should start, with U6 f's lines above the drop zone after a too_many refusal. */
   | { readonly kind: "choose"; readonly waiting: boolean; readonly openUploads: readonly string[] | null }
   /** U2. */
   | { readonly kind: "uploading"; readonly upload: UploadEntry }
-  /** U4; startedAt is when this tab's upload of the video finished, null for one it didn't send. */
+  /**
+   * U4; startedAt is when Try again's render was asked for while the provider follows it, else when this tab's
+   * upload of the video finished, and null for one it didn't send. sent: this tab's upload of it finished, so the
+   * length the wizard holds is that file's; a render followed for a video sent elsewhere knows none. canRemove shows
+   * Remove: only for the upload's owner, or the tab that sent it, as the DELETE answers anyone else's upload as
+   * missing (C23). replacing: a ready live video stays the lesson's until this one is ready (U5b's case).
+   */
   | {
       readonly kind: "processing";
       readonly step: ProcessingStep;
+      readonly assetId: string;
       readonly fileName: string | null;
       readonly sizeBytes: number | null;
       readonly startedAt: number | null;
+      readonly sent: boolean;
+      readonly canRemove: boolean;
+      readonly replacing: boolean;
     }
+  /** U6 g: the lesson's pending upload failed to process. */
+  | { readonly kind: "failed"; readonly assetId: string; readonly fileName: string | null; readonly sizeBytes: number | null }
+  /** U6 b after processing: the pending upload was found longer than the cap while it processed. */
+  | { readonly kind: "tooLong"; readonly assetId: string; readonly fileName: string | null }
   /** U5. */
-  | { readonly kind: "ready"; readonly fileName: string | null; readonly durationMs: number | null };
+  | { readonly kind: "ready"; readonly fileName: string | null; readonly durationMs: number | null }
+  /**
+   * U6 d, or U6 e for a sign-out: this tab's upload stopped, with server set for a server's stop (C1's
+   * line). percent is what the server holds, the done parts' share, which is where Retry carries on from.
+   */
+  | {
+      readonly kind: "stopped";
+      readonly assetId: string;
+      readonly fileName: string;
+      readonly sizeBytes: number;
+      readonly why: "network" | "signed_out";
+      readonly server: boolean;
+      readonly percent: number;
+    }
+  /** An end card: how this tab's upload ended refused. Its picks wait as U1's do. */
+  | { readonly kind: "ended"; readonly assetId: string; readonly fileName: string; readonly end: UploadEnd; readonly waiting: boolean };
 
 export type FrameInput = {
   readonly allowUploads: boolean;
@@ -48,9 +84,13 @@ export type FrameInput = {
   /** This tab's uploads for the wizard's lesson. */
   readonly entries: readonly UploadEntry[];
   readonly lesson: LessonEntry | null;
+  /** When Try again's render for the lesson's pending upload was asked for, while the provider follows it (renderSinceOf); null for none. */
+  readonly renderSince: number | null;
 };
 
 const OFF: UploadTabFrame = Object.freeze({ kind: "off" });
+// The pending statuses of an upload still taking parts.
+const UNFINISHED: ReadonlySet<AssetStatus> = new Set<AssetStatus>(["awaiting_upload", "uploading"]);
 
 /** The upload started last, or null; the first of a tie. */
 export const newestUpload = (entries: readonly UploadEntry[]): UploadEntry | null =>
@@ -60,8 +100,72 @@ export const newestUpload = (entries: readonly UploadEntry[]): UploadEntry | nul
 const readSince = (lesson: LessonEntry | null, at: number | null): boolean =>
   lesson !== null && lesson.sentAt !== null && at !== null && lesson.sentAt >= at;
 
-/** The tab's frame, in decision 6's order. */
-export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLesson, entries, lesson }: FrameInput): UploadTabFrame {
+/** The end card a refusal shows (plan 1091's map), or null for wrong_state, which has the status read again instead. */
+function endOf(failure: Extract<UploadFailure, { readonly kind: "refused" }>): UploadEnd | null {
+  switch (failure.reason) {
+    case "replaced":
+      return "replaced";
+    case "rejected":
+      return failure.rejectReason === "wrong_file_type" ? "wrong_file" : "rejected";
+    case "expired":
+      return "expired";
+    case "upload_gone":
+      return "gone";
+    case "forbidden":
+      return "not_allowed";
+    case "wrong_state":
+      return null;
+    default:
+      // not_found, storage_refused, etag_missing and unexpected (C6).
+      return "other";
+  }
+}
+
+/**
+ * Whether a read sent since the stopped run began shows the server has moved on (decision 10): the upload
+ * uploaded or further along (complete's answer was lost), another upload pending, none, or the lesson
+ * missing. Retry would only repeat what the server did, or meet replaced. A read sent before the run began
+ * changes nothing, as the store reads one against an upload's end (hasSettled, uploads-store.ts).
+ */
+function movedOn(entry: UploadEntry, lesson: LessonEntry | null): boolean {
+  if (lesson === null || !readSince(lesson, entry.startedAt)) return false;
+  const pending = lesson.status?.pending ?? null;
+  return pending === null || pending.assetId !== entry.assetId || !UNFINISHED.has(pending.status);
+}
+
+/**
+ * The frame this tab's newest upload for the lesson draws itself, before the status: U2 while it sends,
+ * U6 d or U6 e while a network or sign-out stop stands, an end card once refused. Null, to go on to the
+ * status, for an upload uploaded or canceled, a locked stop (decision 4) and a wrong_state refusal.
+ */
+function ownFrame(newest: UploadEntry | null, lesson: LessonEntry | null, waiting: boolean): UploadTabFrame | null {
+  if (newest === null) return null;
+  if (newest.state === "sending") return { kind: "uploading", upload: newest };
+  const { assetId, fileName, sizeBytes, failure } = newest;
+  if (failure?.kind === "stopped" && failure.why !== "locked" && !movedOn(newest, lesson)) {
+    // The done parts' share, so "Retry carries on from 46%" matches what the server holds (decision 6).
+    const held = newest.done.reduce((sum, part) => sum + part.size, 0);
+    const server = failure.reason === "server_error" || failure.reason === "rate_limited";
+    return { kind: "stopped", assetId, fileName, sizeBytes, why: failure.why, server, percent: uploadedPercent({ sizeBytes, uploadedBytes: held }) };
+  }
+  const end = failure?.kind === "refused" ? endOf(failure) : null;
+  return end === null ? null : { kind: "ended", assetId, fileName, end, waiting };
+}
+
+/** U4 for the lesson's pending upload, timed from a Try again's render the provider follows, else from this tab's own upload of it. */
+function processingOf(
+  pending: PendingUpload, step: ProcessingStep, entries: readonly UploadEntry[], renderSince: number | null, replacing: boolean,
+): UploadTabFrame {
+  const mine = entries.find((entry) => entry.assetId === pending.assetId);
+  const sentAt = mine?.uploadedAt ?? null;
+  return {
+    kind: "processing", step, assetId: pending.assetId, fileName: pending.fileName, sizeBytes: pending.sizeBytes,
+    startedAt: renderSince ?? sentAt, sent: sentAt !== null, canRemove: pending.mine || mine !== undefined, replacing,
+  };
+}
+
+/** The tab's frame, in decision 6's order, with 3.2d2's frames after the finished check. */
+export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLesson, entries, lesson, renderSince }: FrameInput): UploadTabFrame {
   if (!allowUploads) return OFF;
   // A saved lesson waits for its first status read, so a drop can't slip past a video it hasn't shown yet.
   const unread = savedLesson && (lesson === null || lesson.sentAt === null);
@@ -71,20 +175,29 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
   if (card !== null) {
     return card.kind === "too_many" ? { kind: "choose", waiting, openUploads: card.lines } : { kind: "card", card, waiting };
   }
-  const sending = newestUpload(entries.filter((entry) => entry.state === "sending"));
-  if (sending !== null) return { kind: "uploading", upload: sending };
+  const own = ownFrame(newestUpload(entries), lesson, waiting);
+  if (own !== null) return own;
+  const live = lesson?.status?.live ?? null;
+  const replacing = live !== null && live.status === "ready";
   const finished = newestUpload(entries.filter((entry) => entry.state === "uploaded" && !readSince(lesson, entry.uploadedAt)));
   if (finished !== null) {
-    return { kind: "processing", step: "uploaded", fileName: finished.fileName, sizeBytes: finished.sizeBytes, startedAt: finished.uploadedAt };
+    const { assetId, fileName, sizeBytes, uploadedAt } = finished;
+    return { kind: "processing", step: "uploaded", assetId, fileName, sizeBytes, startedAt: uploadedAt, sent: true, canRemove: true, replacing };
+  }
+  const pending = lesson?.status?.pending ?? null;
+  // Try again's render, until a read sent since it was asked for: U4 at processing, from the request (decision 3).
+  if (pending !== null && renderSince !== null && !readSince(lesson, renderSince)) {
+    return processingOf(pending, "processing", entries, renderSince, replacing);
   }
   if (unread) return { kind: "choose", waiting: true, openUploads: null };
-  const pending = lesson?.status?.pending ?? null;
   if (pending !== null && (pending.status === "uploaded" || pending.status === "processing")) {
-    const mine = entries.find((entry) => entry.assetId === pending.assetId);
-    return { kind: "processing", step: pending.status, fileName: pending.fileName, sizeBytes: pending.sizeBytes, startedAt: mine?.uploadedAt ?? null };
+    return processingOf(pending, pending.status, entries, renderSince, replacing);
   }
-  const live = lesson?.status?.live ?? null;
-  if (live !== null && live.status === "ready" && pending === null) return { kind: "ready", fileName: live.fileName, durationMs: live.durationMs };
+  if (pending?.status === "failed") return { kind: "failed", assetId: pending.assetId, fileName: pending.fileName, sizeBytes: pending.sizeBytes };
+  // Only duration_over_cap moves a processing upload to rejected (state.ts:54); a rejection by the file check
+  // made no render, so it has no error.
+  if (pending?.status === "rejected" && pending.error !== null) return { kind: "tooLong", assetId: pending.assetId, fileName: pending.fileName };
+  if (live !== null && replacing && pending === null) return { kind: "ready", fileName: live.fileName, durationMs: live.durationMs };
   return { kind: "choose", waiting, openUploads: null };
 }
 
@@ -92,8 +205,11 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
  * Whether a video is on its way, for U7's publish row: the tab would show U2 or U4. The tab's own state
  * (a card, a pick preparing, a save) hides no upload, so the frame is read without it.
  */
-export function uploadUnderWay(input: Pick<FrameInput, "allowUploads" | "savedLesson" | "entries" | "lesson">): boolean {
-  const { kind } = uploadTabFrame({ ...input, card: null, preparing: false, saving: false });
+export function uploadUnderWay(input: Pick<FrameInput, "allowUploads" | "savedLesson" | "entries" | "lesson" | "renderSince">): boolean {
+  // This tab's refused or canceled upload draws only its own end card, or nothing: whether the lesson has a
+  // video on its way is the answer beneath it, such as the upload that replaced this tab's from elsewhere.
+  const entries = input.entries.filter((entry) => entry.state !== "refused" && entry.state !== "canceled");
+  const { kind } = uploadTabFrame({ ...input, entries, card: null, preparing: false, saving: false });
   return kind === "uploading" || kind === "processing";
 }
 
@@ -125,9 +241,20 @@ export function filledDuration(text: string, touched: boolean, seconds: number |
   return String(Math.min(1440, Math.max(1, Math.round(seconds / 60))));
 }
 
+/**
+ * The upload an end card's pick replaces (S4): this tab's newest upload for the lesson when it ended refused
+ * with a card, so the create moves it on rather than meeting 409 upload_exists. Read from the uploads alone,
+ * so a card from that pick (U6 a, b or c) over the end card leaves its next pick replacing too. Null for a
+ * plain pick, so a newer upload from elsewhere is never replaced silently.
+ */
+export function replacesOf(entries: readonly UploadEntry[]): string | null {
+  const newest = newestUpload(entries);
+  return newest?.failure?.kind === "refused" && endOf(newest.failure) !== null ? newest.assetId : null;
+}
+
 /** The card a pick's outcome leaves, or null for one the tab draws otherwise. */
 export function cardOf(outcome: ChooseOutcome): UploadCard | null {
-  return outcome.kind === "refused" || outcome.kind === "draft_failed" || outcome.kind === "too_many" ? outcome : null;
+  return outcome.kind === "refused" || outcome.kind === "draft_failed" || outcome.kind === "too_many" || outcome.kind === "conflict" ? outcome : null;
 }
 
 /** What the provider knows of the lesson, read by own key only, so an id such as "constructor" finds nothing. */
@@ -139,12 +266,25 @@ export const uploadsOf = (state: UploadsState, lessonId: string): readonly Uploa
   Object.values(state.uploads).filter((upload) => upload.lessonId === lessonId);
 
 /**
- * Whether a pick would replace a video, so U6 m asks first: a saved video lesson with a YouTube link
- * (learners see none on a text or code lesson), or any live video or pending upload the status shows.
- * A never-saved lesson never asks.
+ * When Try again's render the provider follows for the lesson's pending upload, as its last read shows it, was asked
+ * for, or null for none (3.2d2). Read by that upload's own key, so an upload another tab put in its place before the
+ * read is drawn as the status draws it, never as the render's U4.
+ */
+export function renderSinceOf(state: UploadsState, lessonId: string): number | null {
+  const pending = lessonEntryOf(state, lessonId)?.status?.pending ?? null;
+  const render = pending !== null && Object.hasOwn(state.renders, pending.assetId) ? state.renders[pending.assetId] : null;
+  return render !== null && render.lessonId === lessonId ? render.requestedAt : null;
+}
+
+/**
+ * Whether a pick would replace a video learners would switch from, so U6 m asks first (S1): a saved video lesson
+ * with a YouTube link (learners see none on a text or code lesson), any live video, or a pending upload that is
+ * uploaded or processing, which goes live once ready. Not one still taking parts, for which U6 k asks instead,
+ * nor a failed, rejected or expired one, which never goes live. A never-saved lesson never asks.
  */
 export function lessonHasVideo(saved: Pick<Lesson, "format" | "youtubeId"> | null, status: LessonStatus | null): boolean {
   if (saved === null) return false;
   if (isVideoFormat(saved.format) && !isPlaceholder(saved.youtubeId)) return true;
-  return (status?.live ?? null) !== null || (status?.pending ?? null) !== null;
+  const pending = status?.pending ?? null;
+  return (status?.live ?? null) !== null || pending?.status === "uploaded" || pending?.status === "processing";
 }

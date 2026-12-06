@@ -6,7 +6,7 @@
 // route.ts itself isn't run here, so the route test's pin of its keys is what keeps the two alike.
 // How Retry-After reads is 3.1's retryAfterMsOf, which upload-answers.test.ts covers. The time
 // limit is a setTimeout, so its tests run on Jest's fake timers and count the live ones.
-import { readLessonStatus, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
+import { readLessonStatus, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
 import type { FetchFn, LessonRead, LessonStatus } from "@/lib/uploads/types";
 
 const LESSON = "intro-course-lesson-1";
@@ -189,6 +189,17 @@ describe("the lesson status path", () => {
     for (const lessonId of ["", ".", ".."]) expect(() => statusPath(lessonId)).toThrow(TypeError);
     // Built from its code, so this file stays ASCII.
     expect(() => statusPath(String.fromCharCode(0xd800))).toThrow(URIError);
+  });
+});
+
+describe("the renders path", () => {
+  it("rendersPath", () => {
+    // Try again's route for the asset (plan task 3.2d2), with the app's trailing slash.
+    expect(rendersPath(ASSET_ID)).toBe(`/api/media/assets/${ASSET_ID}/renders/`);
+    // Only a canonical UUID becomes the path segment, so nothing needs encoding.
+    for (const assetId of ["", "not-a-uuid", ASSET_ID.toUpperCase(), `${ASSET_ID}/`, "../renders", "constructor"]) {
+      expect(() => rendersPath(assetId)).toThrow(new TypeError("assetId must be a canonical lowercase UUID"));
+    }
   });
 });
 

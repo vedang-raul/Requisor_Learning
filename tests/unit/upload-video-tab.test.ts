@@ -3,8 +3,13 @@
 // picked or dropped file to the wizard. Jest renders it to static markup in node; the handlers are
 // read from the element tree the tab returns, through a component that calls it, so its hooks run.
 // 3.2c adds the line saying what learners keep until the video is ready (U4) and that a ready video
-// waits for a save to switch a text or code lesson (U5).
+// waits for a save to switch a text or code lesson (U5). 3.2d1 adds U2's Cancel upload, U6 d and e for a
+// stopped upload, and the end cards (U6 h, U6 l and the composed cards C3 to C7), and draws the hidden
+// picker in every frame but U6 i. 3.2d2 adds U4's Replace video and Remove, U5's Replace video, which asks
+// U6 m before the picker opens, U6 g, U6 b after processing and U6 k, and U5b's line and Cancel in U4
+// beside a ready live video.
 import { join } from "node:path";
+import { Trash2 } from "lucide-react";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,8 +19,10 @@ import { firstFile, UploadVideoTab, VIDEO_ACCEPT, type UploadVideoTabProps } fro
 import type { UploadEntry } from "@/lib/uploads/types";
 import type { UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
 import {
-  fileLine, limitsLine, progressLine, startedLine, tooBigLines, tooLongLines, CHOOSE_FRAME, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD,
-  KEPT_FRAME, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, UPLOADING_FRAME,
+  conflictLine, fileLine, limitsLine, progressLine, retryLine, signedOutLines, startedLine, tooBigLines, tooLongAfterLines, tooLongLines,
+  wrongFileLines, CHOOSE_FRAME, CONFLICT_CARD, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, ENDED_CARD, EXPIRED_CARD, FAILED_FRAME, GONE_CARD,
+  KEPT_FRAME, NOT_ALLOWED_CARD, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REJECTED_CARD,
+  REPLACED_CARD, REPLACEMENT_FRAME, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -27,7 +34,7 @@ const T = Date.UTC(2026, 11, 5, 12, 0, 0);
 const LIMITS = Object.freeze({ maxUploadBytes: 16 * GIB, maxDurationSeconds: 1800 });
 const UPLOAD: UploadEntry = {
   assetId: "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607", lessonId: "intro-course-lesson-1", fileName: "week-3-supply-chains.mp4",
-  sizeBytes: 1400 * MIB, source: "file", state: "sending", uploadedBytes: 644 * MIB, failure: null, done: [], startedAt: T,
+  sizeBytes: 1400 * MIB, source: "file", state: "sending", uploadedBytes: 644 * MIB, startBytes: 0, failure: null, done: [], startedAt: T,
   uploadedAt: null,
 };
 const CHOOSE: UploadTabFrame = { kind: "choose", waiting: false, openUploads: null };
@@ -38,7 +45,9 @@ const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py
 function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
     frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, seconds: 2538,
-    onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), ...over,
+    onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
+    discarding: false, askReplace: jest.fn(async () => true), onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(),
+    onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
   };
 }
 
@@ -94,7 +103,26 @@ function hooksOf(source: ts.SourceFile): readonly string[] {
   });
 }
 const INPUT_REF = "  const inputRef = useRef<HTMLInputElement>(null);\n";
+type ProcessingFrame = Extract<UploadTabFrame, { readonly kind: "processing" }>;
+/** U4 for this tab's upload, processing, with Remove for its owner and no live video beside it. */
+const PROCESSING: ProcessingFrame = {
+  kind: "processing", step: "processing", assetId: UPLOAD.assetId, fileName: UPLOAD.fileName, sizeBytes: UPLOAD.sizeBytes, startedAt: T, sent: true,
+  canRemove: true, replacing: false,
+};
+const READY: UploadTabFrame = { kind: "ready", fileName: UPLOAD.fileName, durationMs: 2_538_000 };
+/** Puts a stand-in for the browser's input behind the tree's picker, and gives its click spy. */
+function pickerOf(tree: ReactElement): jest.Mock {
+  const click = jest.fn();
+  (inputsIn(tree)[0] as unknown as { readonly ref: { current: unknown } }).ref.current = { click };
+  return click;
+}
+/** Hands the tree's picker a file, as the browser does after a pick. */
+const pickIn = (tree: ReactElement, file: File): void => (propsOf(inputsIn(tree)[0]).onChange as (event: unknown) => void)({ target: { files: [file], value: "C:\\fakepath\\x.mp4" } });
+const clickOn = (tree: ReactElement, name: string): void => (propsOf(buttonNamed(tree, name)).onClick as () => void)();
+/** Lets a resolved promise's callbacks run. */
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 const PICK_NOTE = "  // Outside a browser there is no input behind the ref";
+const PICK_REF = "  const pickRef = useRef<PickFor>(PLAIN_PICK);\n";
 
 describe("the Upload video tab", () => {
   it("draws U1 with the server's caps", () => {
@@ -173,61 +201,74 @@ describe("the Upload video tab", () => {
     const markup = markupOf(props);
     expect(markup).toContain('role="progressbar" aria-valuenow="46" aria-valuemin="0" aria-valuemax="100" aria-label="Upload progress"');
     const line = progressLine(UPLOAD, T + 205_000);
-    expect(textOf(markup)).toBe([UPLOAD.fileName, UPLOADING_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), line, UPLOADING_FRAME.keepOpen].join(" "));
+    expect(textOf(markup)).toBe([UPLOAD.fileName, UPLOADING_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), line, UPLOADING_FRAME.cancel, UPLOADING_FRAME.keepOpen].join(" "));
     expect(line).toMatch(/^46% /);
     expect(markup).toMatch(/role="status" class="[^"]*amber[^"]*">Keep this tab open/);
-    // The draft line only when the automatic save made the lesson; no Cancel until 3.2d; no picker.
-    expect(textOf(markupOf({ ...props, draftMade: true }))).toContain(`${line} ${UPLOADING_FRAME.draftMade} ${UPLOADING_FRAME.keepOpen}`);
-    expect(markup).not.toMatch(/Cancel|<input/);
+    // The draft line only when the automatic save made the lesson, after the progress line and Cancel upload.
+    expect(textOf(markupOf({ ...props, draftMade: true }))).toContain(`${line} ${UPLOADING_FRAME.cancel} ${UPLOADING_FRAME.draftMade} ${UPLOADING_FRAME.keepOpen}`);
     // A length the file didn't state is left out.
     expect(textOf(markupOf({ ...props, seconds: null }))).toContain(` ${fileLine(UPLOAD.sizeBytes, null)} ${line}`);
+    // After a Retry, the time left counts only the bytes this run sent, from the entry's startBytes.
+    const retried: UploadEntry = { ...UPLOAD, startBytes: 600 * MIB };
+    const retriedLine = progressLine(retried, T + 205_000);
+    expect(retriedLine).not.toBe(line);
+    expect(textOf(markupOf(propsWith({ frame: { kind: "uploading", upload: retried } })))).toContain(`${retriedLine} ${UPLOADING_FRAME.cancel}`);
   });
 
   it("U4 lists the steps", () => {
-    const processing: UploadTabFrame = { kind: "processing", step: "processing", fileName: "week-3-supply-chains.mp4", sizeBytes: 1400 * MIB, startedAt: T };
+    const processing = PROCESSING;
     const markup = markupOf(propsWith({ frame: processing }));
     const [uploaded, checked, preparing, ready] = PROCESSING_FRAME.steps;
     expect(textOf(markup)).toBe([
       "week-3-supply-chains.mp4", PROCESSING_FRAME.chip, fileLine(1400 * MIB, 2538),
       `Done: ${uploaded}`, `Done: ${checked}`, `In progress: ${preparing}`, `Not started: ${ready}`,
-      startedLine(T, T + 205_000), PROCESSING_FRAME.takesAWhile,
+      startedLine(T, T + 205_000), PROCESSING_FRAME.takesAWhile, VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove,
     ].join(" "));
     expect(startedLine(T, T + 205_000)).toBe("Started 3 minutes ago.");
     expect(markup).toContain('<span class="sr-only">In progress: </span>');
     expect(markup).toMatch(/role="status"[^>]*><ol/);
     // The short "uploaded" state, and an upload this tab didn't send: no start, no length, no name or size it doesn't know.
-    const elsewhere = markupOf(propsWith({ frame: { kind: "processing", step: "uploaded", fileName: null, sizeBytes: null, startedAt: null } }));
-    expect(textOf(elsewhere)).toBe([PROCESSING_FRAME.chip, `Done: ${uploaded}`, `In progress: ${checked}`, `Not started: ${preparing}`, `Not started: ${ready}`, PROCESSING_FRAME.takesAWhile].join(" "));
-    const unnamed = markupOf(propsWith({ frame: { ...processing, startedAt: null } }));
+    const elsewhere = markupOf(propsWith({ frame: { ...processing, step: "uploaded", fileName: null, sizeBytes: null, startedAt: null, sent: false, canRemove: false } }));
+    expect(textOf(elsewhere)).toBe([
+      PROCESSING_FRAME.chip, `Done: ${uploaded}`, `In progress: ${checked}`, `Not started: ${preparing}`, `Not started: ${ready}`, PROCESSING_FRAME.takesAWhile,
+      VIDEO_BUTTONS.replace,
+    ].join(" "));
+    const unnamed = markupOf(propsWith({ frame: { ...processing, startedAt: null, sent: false } }));
     expect(textOf(unnamed)).toContain(`${PROCESSING_FRAME.chip} ${fileLine(1400 * MIB, null)} Done:`);
-    expect(markup).not.toMatch(/Replace|Remove|<input/);
+    // A Try again's render of a video this tab didn't send: started at the request, with no length, as the wizard's
+    // length is the last file it chose, not this one.
+    const retried = textOf(markupOf(propsWith({ frame: { ...processing, sent: false } })));
+    expect(retried).toContain(`${PROCESSING_FRAME.chip} ${fileLine(1400 * MIB, null)} Done:`);
+    expect(retried).toContain(`${startedLine(T, T + 205_000)} ${PROCESSING_FRAME.takesAWhile}`);
   });
 
   it("U5 says when learners can watch", () => {
-    const ready: UploadTabFrame = { kind: "ready", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000 };
+    const ready = READY;
     const markup = markupOf(propsWith({ frame: ready }));
     // The badge on the thumbnail is for the eye; the length line reads it out.
-    expect(textOf(markup)).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", READY_FRAME.whenPublished].join(" "));
+    expect(textOf(markup)).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace, READY_FRAME.whenPublished].join(" "));
     expect(markup).toMatch(/aria-hidden="true"><svg[^>]*lucide-play/);
     expect(markup).toMatch(/emerald[^"]*">Ready</);
     // A published lesson leaves the line out, and nothing unknown is drawn.
-    expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18"].join(" "));
-    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(READY_FRAME.chip);
-    expect(markup).not.toMatch(/1080p|Preview|Edit video|<input/);
+    expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace].join(" "));
+    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(`${READY_FRAME.chip} ${VIDEO_BUTTONS.replace}`);
+    // Preview and Edit video come with later work, and U5's Remove with 3.2d4.
+    expect(markup).not.toMatch(/1080p|Preview|Edit video|Remove/);
   });
 
   it("U4 says what learners keep, under the steps", () => {
-    const processing: UploadTabFrame = { kind: "processing", step: "processing", fileName: "week-3-supply-chains.mp4", sizeBytes: 1400 * MIB, startedAt: T };
+    const processing = PROCESSING;
     const steps = textOf(markupOf(propsWith({ frame: processing })));
     // A YouTube lesson keeps its video, and a text or code lesson its text: a status line inside the video's
-    // box, after the file and its steps, as U4's markup puts it.
-    for (const [keeps, line] of [["youtube", KEPT_FRAME.youtube], ["text", KEPT_FRAME.text]] as const) {
+    // box, after the file and its steps, as U4's markup puts it. "ready" comes only beside a ready live video,
+    // which a text or code lesson's next save switches to at once (composition a, 3.2d2).
+    for (const [keeps, line] of [["youtube", KEPT_FRAME.youtube], ["text", KEPT_FRAME.text], ["ready", KEPT_FRAME.ready]] as const) {
       const markup = markupOf(propsWith({ frame: processing, keeps }));
       expect(textOf(markup)).toBe(`${steps} ${line}`);
       expect(markup.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${line}</p></div>`)).toBe(true);
     }
-    // U5's line waits for a ready video, and null says nothing.
-    for (const keeps of ["ready", null] as const) expect(textOf(markupOf(propsWith({ frame: processing, keeps })))).toBe(steps);
+    // null says nothing.
+    expect(textOf(markupOf(propsWith({ frame: processing, keeps: null })))).toBe(steps);
   });
 
   it("U5 asks for a save to switch a text or code lesson; U2 says neither", () => {
@@ -314,6 +355,287 @@ describe("the Upload video tab", () => {
     expect(markup.match(/<button[^>]* disabled=""/g)).toHaveLength(2);
   });
 
+  it("Cancel upload, U6 d, U6 e and the end cards", () => {
+    const asset = UPLOAD.assetId;
+    const click = (tree: ReactElement, name: string): void => (propsOf(buttonNamed(tree, name)).onClick as () => void)();
+    // U2: Cancel upload, outline and small, beside the progress line, hands the upload to the wizard; off while a cancel is out.
+    const onCancelUpload = jest.fn();
+    const uploading = treeOf(propsWith({ frame: { kind: "uploading", upload: UPLOAD }, onCancelUpload }));
+    expect(propsOf(buttonNamed(uploading, UPLOADING_FRAME.cancel))).toMatchObject({ variant: "outline", size: "sm", disabled: false });
+    click(uploading, UPLOADING_FRAME.cancel);
+    expect(onCancelUpload.mock.calls).toEqual([[asset]]);
+    const cancelling = treeOf(propsWith({ frame: { kind: "uploading", upload: UPLOAD }, discarding: true }));
+    expect(propsOf(buttonNamed(cancelling, UPLOADING_FRAME.cancel)).disabled).toBe(true);
+
+    // U6 d: U2's box with an amber chip and an amber bar at what the server holds, then an amber alert with Retry and Cancel upload.
+    const stopped: UploadTabFrame = { kind: "stopped", assetId: asset, fileName: UPLOAD.fileName, sizeBytes: UPLOAD.sizeBytes, why: "network", server: false, percent: 46 };
+    const onRetryUpload = jest.fn();
+    const onStoppedCancel = jest.fn();
+    const network = propsWith({ frame: stopped, onRetryUpload, onCancelUpload: onStoppedCancel });
+    const markup = markupOf(network);
+    expect(textOf(markup)).toBe([
+      UPLOAD.fileName, STOPPED_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), STOPPED_FRAME.connection, retryLine(46), STOPPED_FRAME.retry, STOPPED_FRAME.cancel,
+    ].join(" "));
+    expect(markup).toContain('role="progressbar" aria-valuenow="46" aria-valuemin="0" aria-valuemax="100" aria-label="Upload progress"');
+    // The mock's amber bar (progress amber), filled to what the server holds.
+    expect(markup).toContain('<div class="h-full rounded-full bg-amber-400" style="width:46%"></div>');
+    expect(markup).toMatch(/amber[^"]*">Stopped</);
+    expect(markup).toMatch(/role="alert" class="[^"]*amber/);
+    const tree = treeOf(network);
+    click(tree, STOPPED_FRAME.retry);
+    click(tree, STOPPED_FRAME.cancel);
+    expect([onRetryUpload.mock.calls, onStoppedCancel.mock.calls]).toEqual([[[asset]], [[asset]]]);
+    // Retry is the primary button, Cancel upload the ghost one, both small.
+    expect([STOPPED_FRAME.retry, STOPPED_FRAME.cancel].map((name) => [propsOf(buttonNamed(tree, name)).variant ?? "primary", propsOf(buttonNamed(tree, name)).size]))
+      .toEqual([["primary", "sm"], ["ghost", "sm"]]);
+    // C1: a server stop's first line.
+    expect(textOf(markupOf(propsWith({ frame: { ...stopped, server: true } })))).toContain(`${STOPPED_FRAME.chip} ${fileLine(UPLOAD.sizeBytes, 2538)} ${STOPPED_FRAME.server} ${retryLine(46)}`);
+    // While a cancel is out, both are off.
+    const busy = treeOf(propsWith({ frame: stopped, discarding: true }));
+    expect([STOPPED_FRAME.retry, STOPPED_FRAME.cancel].map((name) => propsOf(buttonNamed(busy, name)).disabled)).toEqual([true, true]);
+    // U6 e: the same box, with Retry only, as a DELETE would answer 401 (C2).
+    const signedOut = markupOf(propsWith({ frame: { ...stopped, why: "signed_out" } }));
+    expect(textOf(signedOut)).toBe([UPLOAD.fileName, STOPPED_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), ...signedOutLines(46), STOPPED_FRAME.retry].join(" "));
+    expect(signedOut).not.toContain(STOPPED_FRAME.cancel);
+    expect(signedOut).toMatch(/role="alert" class="[^"]*amber/);
+
+    // The end cards: OK drops the card, and Choose file or Choose another file opens the picker.
+    const ended = (end: Extract<UploadTabFrame, { readonly kind: "ended" }>["end"], waiting = false): UploadTabFrame =>
+      ({ kind: "ended", assetId: asset, fileName: UPLOAD.fileName, end, waiting });
+    // OK and U6 h's Choose another file are small outline buttons, as the mock draws them; Choose file is a small
+    // primary one, as U3's expired variant draws it.
+    const cards: ReadonlyArray<readonly [end: Parameters<typeof ended>[0], tone: string, lines: readonly string[], button: string, variant: string]> = [
+      ["replaced", "amber", [REPLACED_CARD.title], REPLACED_CARD.ok, "outline"],
+      ["wrong_file", "red", wrongFileLines(UPLOAD.fileName), DRAFT_FAILED_CARD.chooseAnother, "outline"],
+      ["rejected", "red", [REJECTED_CARD.title, REJECTED_CARD.body], REJECTED_CARD.choose, "primary"],
+      ["expired", "amber", [EXPIRED_CARD.title, EXPIRED_CARD.body], EXPIRED_CARD.choose, "primary"],
+      ["gone", "red", [GONE_CARD.title, GONE_CARD.body], GONE_CARD.choose, "primary"],
+      ["not_allowed", "red", [NOT_ALLOWED_CARD.title, NOT_ALLOWED_CARD.body], NOT_ALLOWED_CARD.ok, "outline"],
+      ["other", "red", [ENDED_CARD.title, ENDED_CARD.body], ENDED_CARD.choose, "primary"],
+    ];
+    for (const [end, tone, lines, button, variant] of cards) {
+      const onDismiss = jest.fn();
+      const props = propsWith({ frame: ended(end), onDismiss });
+      const card = markupOf(props);
+      expect([end, textOf(card), new RegExp(`role="alert" class="[^"]*${tone}`).test(card)]).toEqual([end, [...lines, button].join(" "), true]);
+      const cardTree = treeOf(props);
+      const drawn = propsOf(buttonNamed(cardTree, button));
+      expect([end, drawn.variant ?? "primary", drawn.size]).toEqual([end, variant, "sm"]);
+      const picker = jest.fn();
+      (inputsIn(cardTree)[0] as unknown as { readonly ref: { current: unknown } }).ref.current = { click: picker };
+      click(cardTree, button);
+      const dismisses = button === REPLACED_CARD.ok;
+      expect([end, onDismiss.mock.calls, picker.mock.calls.length]).toEqual([end, dismisses ? [[asset]] : [], dismisses ? 0 : 1]);
+      // While the frame waits a pick is off; OK picks nothing, so it stays on.
+      expect([end, propsOf(buttonNamed(treeOf(propsWith({ frame: ended(end, true) })), button)).disabled === true]).toEqual([end, !dismisses]);
+    }
+
+    // The hidden picker is in every frame but U6 i, so a button in any frame can open it, and its pick hands the file on.
+    const conflict: UploadTabFrame = {
+      kind: "card", card: { kind: "conflict", other: { assetId: asset, createdAt: new Date(T).toISOString() }, chosen: { file: new File(["v"], "v.mp4"), seconds: null } },
+      waiting: false,
+    };
+    const frames: readonly UploadTabFrame[] = [
+      CHOOSE, { kind: "card", card: { kind: "refused", refusal: { kind: "not_video" } }, waiting: false }, { kind: "uploading", upload: UPLOAD },
+      PROCESSING, READY, stopped, ended("gone"), { kind: "failed", assetId: asset, fileName: null, sizeBytes: null }, { kind: "tooLong", assetId: asset, fileName: null },
+      conflict,
+    ];
+    expect(frames.map((shown) => [shown.kind, inputsIn(treeOf(propsWith({ frame: shown }))).length])).toEqual(frames.map((shown) => [shown.kind, 1]));
+    expect(inputsIn(treeOf(propsWith({ frame: { kind: "off" } })))).toHaveLength(0);
+    const onFile = jest.fn();
+    const [input] = inputsIn(treeOf(propsWith({ frame: ended("gone"), onFile })));
+    const again = new File(["v"], "again.mp4", { type: "video/mp4" });
+    (propsOf(input).onChange as (event: unknown) => void)({ target: { files: [again], value: "C:\\fakepath\\again.mp4" } });
+    expect(onFile.mock.calls).toEqual([[again]]);
+  });
+
+  it("U4 and U5 buttons", () => {
+    const asset = UPLOAD.assetId;
+    const onRemove = jest.fn();
+    const askReplace = jest.fn(async () => true);
+    const tree = treeOf(propsWith({ frame: PROCESSING, onRemove, askReplace }));
+    // U4: Replace video, outline and small, then Remove, ghost and small with the bin, inside the file block after the steps.
+    const shape = (button: ReactElement) => [propsOf(button).variant, propsOf(button).size, elementsOf(button).some((element) => element.type === Trash2)];
+    expect([shape(buttonNamed(tree, VIDEO_BUTTONS.replace)), shape(buttonNamed(tree, VIDEO_BUTTONS.remove))]).toEqual([["outline", "sm", false], ["ghost", "sm", true]]);
+    const markup = markupOf(propsWith({ frame: PROCESSING }));
+    expect(textOf(markup)).toMatch(new RegExp(`${PROCESSING_FRAME.takesAWhile} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}$`));
+    expect(markup).toMatch(/<\/ol><p[^>]*>[^<]*<\/p><\/div><div class="mt-3 flex flex-wrap gap-2"><button/);
+    // Remove drops the upload at once, with no question (U5's note: in U4 the video isn't live yet).
+    clickOn(tree, VIDEO_BUTTONS.remove);
+    expect([onRemove.mock.calls, askReplace.mock.calls.length]).toEqual([[[asset]], 0]);
+    // C23: Remove shows only for the upload's owner, or the tab that sent it; Replace video for any manager.
+    const notMine = treeOf(propsWith({ frame: { ...PROCESSING, canRemove: false } }));
+    expect(elementsOf(notMine).filter((element) => typeof propsOf(element).onClick === "function").map((button) => textIn(button))).toEqual([VIDEO_BUTTONS.replace]);
+    // Both wait while the tab is busy (a pick, a save or Try again) or a cancel is out.
+    for (const over of [{ busy: true }, { discarding: true }]) {
+      const waiting = treeOf(propsWith({ frame: PROCESSING, ...over }));
+      expect([VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove].map((name) => propsOf(buttonNamed(waiting, name)).disabled)).toEqual([true, true]);
+    }
+    expect([VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove].map((name) => propsOf(buttonNamed(tree, name)).disabled)).toEqual([false, false]);
+    // U5: Replace video after the file head, before "Learners can watch it once the lesson is published.", waiting as U4's does.
+    const ready = markupOf(propsWith({ frame: READY }));
+    expect(textOf(ready)).toContain(`42:18 ${VIDEO_BUTTONS.replace} ${READY_FRAME.whenPublished}`);
+    expect(propsOf(buttonNamed(treeOf(propsWith({ frame: READY })), VIDEO_BUTTONS.replace))).toMatchObject({ variant: "outline", size: "sm", disabled: false });
+    expect(propsOf(buttonNamed(treeOf(propsWith({ frame: READY, busy: true })), VIDEO_BUTTONS.replace)).disabled).toBe(true);
+  });
+
+  it("Replace asks before the picker", async () => {
+    const asset = UPLOAD.assetId;
+    const picked = new File(["v"], "week-3-supply-chains-v2.mp4", { type: "video/mp4" });
+    /** Replace video, with U6 m answering as given: how often the picker opened, and what the pick handed on. */
+    async function replaceWith(frame: UploadTabFrame, answer: boolean) {
+      const askReplace = jest.fn(async () => answer);
+      const onReplaceFile = jest.fn();
+      const onFile = jest.fn();
+      const tree = treeOf(propsWith({ frame, askReplace, onReplaceFile, onFile }));
+      const click = pickerOf(tree);
+      clickOn(tree, VIDEO_BUTTONS.replace);
+      // The picker waits for the answer.
+      const before = click.mock.calls.length;
+      await flush();
+      if (click.mock.calls.length > 0) pickIn(tree, picked);
+      return { asked: askReplace.mock.calls.length, before, clicks: click.mock.calls.length, replaced: onReplaceFile.mock.calls, plain: onFile.mock.calls };
+    }
+    // "Keep the current video": the picker never opens.
+    expect(await replaceWith(PROCESSING, false)).toEqual({ asked: 1, before: 0, clicks: 0, replaced: [], plain: [] });
+    // "Replace": it opens once, and the file replaces the upload U4 shows, with U6 m asked already.
+    expect(await replaceWith(PROCESSING, true)).toEqual({ asked: 1, before: 0, clicks: 1, replaced: [[picked, asset, true]], plain: [] });
+    // U5 shows no pending upload, so the file replaces none; the live video is replaced once the new one is ready.
+    expect(await replaceWith(READY, true)).toEqual({ asked: 1, before: 0, clicks: 1, replaced: [[picked, null, true]], plain: [] });
+    // A plain pick button opens the picker for a plain pick, which the wizard words and replaces as before.
+    const onFile = jest.fn();
+    const onReplaceFile = jest.fn();
+    const plain = treeOf(propsWith({ frame: CHOOSE, onFile, onReplaceFile }));
+    const click = pickerOf(plain);
+    clickOn(plain, CHOOSE_FRAME.choose);
+    pickIn(plain, picked);
+    expect([click.mock.calls.length, onFile.mock.calls, onReplaceFile.mock.calls]).toEqual([1, [[picked]], []]);
+  });
+
+  it("a plain pick button says so first, so a replacement never outlives a picker closed with no file", async () => {
+    // The wizard keeps the tab mounted while its frame changes, and React keeps the tab's refs between renders, so the
+    // two trees here share them: each useRef call hands back the ref made by the same call of the first render.
+    const react = jest.requireActual<typeof React>("react");
+    const refs: Array<{ current: unknown }> = [];
+    let next = 0;
+    const kept = jest.spyOn(react, "useRef").mockImplementation(((initial: unknown) => {
+      refs[next] ??= { current: initial };
+      next += 1;
+      return refs[next - 1];
+    }) as unknown as typeof React.useRef);
+    try {
+      // U5: Replace video, answered Replace, then the picker is closed with no file chosen.
+      const ready = treeOf(propsWith({ frame: READY, askReplace: jest.fn(async () => true) }));
+      const click = pickerOf(ready);
+      clickOn(ready, VIDEO_BUTTONS.replace);
+      await flush();
+      // The live video goes, from elsewhere, so U1 shows, on the same refs: its pick is a plain one.
+      next = 0;
+      const onFile = jest.fn();
+      const onReplaceFile = jest.fn();
+      const choose = treeOf(propsWith({ frame: CHOOSE, onFile, onReplaceFile }));
+      const picked = new File(["v"], "week-3-supply-chains-v2.mp4", { type: "video/mp4" });
+      clickOn(choose, CHOOSE_FRAME.choose);
+      pickIn(choose, picked);
+      expect([refs.length, click.mock.calls.length, onFile.mock.calls, onReplaceFile.mock.calls]).toEqual([2, 2, [[picked]], []]);
+    } finally {
+      kept.mockRestore();
+    }
+  });
+
+  it("U6 g, U6 b and U6 k", () => {
+    const asset = UPLOAD.assetId;
+    const picked = new File(["v"], "week-3-supply-chains.mov", { type: "video/quicktime" });
+    // U6 g: the file's box with a red Failed chip and its size, then a red alert with Try again (primary) and Choose another file.
+    const failed: UploadTabFrame = { kind: "failed", assetId: asset, fileName: UPLOAD.fileName, sizeBytes: UPLOAD.sizeBytes };
+    const onTryAgain = jest.fn();
+    const onReplaceFile = jest.fn();
+    const markup = markupOf(propsWith({ frame: failed }));
+    expect(textOf(markup)).toBe([
+      UPLOAD.fileName, FAILED_FRAME.chip, fileLine(UPLOAD.sizeBytes, null), FAILED_FRAME.title, FAILED_FRAME.body, FAILED_FRAME.tryAgain, FAILED_FRAME.chooseAnother,
+    ].join(" "));
+    expect(markup).toMatch(/red[^"]*">Failed</);
+    expect(markup).toMatch(/role="alert" class="[^"]*red/);
+    const tree = treeOf(propsWith({ frame: failed, onTryAgain, onReplaceFile }));
+    expect([FAILED_FRAME.tryAgain, FAILED_FRAME.chooseAnother].map((name) => [propsOf(buttonNamed(tree, name)).variant ?? "primary", propsOf(buttonNamed(tree, name)).size]))
+      .toEqual([["primary", "sm"], ["outline", "sm"]]);
+    clickOn(tree, FAILED_FRAME.tryAgain);
+    expect(onTryAgain.mock.calls).toEqual([[asset]]);
+    // Choose another file replaces the failed upload; U6 m asks only for a video learners would switch from (the wizard's call).
+    const click = pickerOf(tree);
+    clickOn(tree, FAILED_FRAME.chooseAnother);
+    pickIn(tree, picked);
+    expect([click.mock.calls.length, onReplaceFile.mock.calls]).toEqual([1, [[picked, asset, false]]]);
+    const busy = treeOf(propsWith({ frame: failed, busy: true }));
+    expect([FAILED_FRAME.tryAgain, FAILED_FRAME.chooseAnother].map((name) => propsOf(buttonNamed(busy, name)).disabled)).toEqual([true, true]);
+    // U6 b after processing: C18, then U6 b's second line from the limits, red, with Choose another file replacing the upload.
+    const tooLong: UploadTabFrame = { kind: "tooLong", assetId: asset, fileName: UPLOAD.fileName };
+    const tooLongMarkup = markupOf(propsWith({ frame: tooLong }));
+    expect(textOf(tooLongMarkup)).toBe([...tooLongAfterLines(LIMITS), DRAFT_FAILED_CARD.chooseAnother].join(" "));
+    expect(tooLongMarkup).toMatch(/role="alert" class="[^"]*red/);
+    const onTooLongFile = jest.fn();
+    const tooLongTree = treeOf(propsWith({ frame: tooLong, onReplaceFile: onTooLongFile }));
+    expect(propsOf(buttonNamed(tooLongTree, DRAFT_FAILED_CARD.chooseAnother))).toMatchObject({ variant: "outline", size: "sm", disabled: false });
+    const tooLongClick = pickerOf(tooLongTree);
+    clickOn(tooLongTree, DRAFT_FAILED_CARD.chooseAnother);
+    pickIn(tooLongTree, picked);
+    expect([tooLongClick.mock.calls.length, onTooLongFile.mock.calls]).toEqual([1, [[picked, asset, false]]]);
+    expect(propsOf(buttonNamed(treeOf(propsWith({ frame: tooLong, busy: true })), DRAFT_FAILED_CARD.chooseAnother)).disabled).toBe(true);
+    // U6 k: amber, Replace it with this file (primary) with the chosen file, then Keep the other one (outline), which drops it.
+    const other = "8e7d6c5b-4a39-4281-9f0e-1d2c3b4a5968";
+    const createdAt = new Date(T - 3 * 3_600_000).toISOString();
+    const chosen = { file: picked, seconds: 2538 };
+    const conflict = (waiting: boolean): UploadTabFrame => ({ kind: "card", card: { kind: "conflict", other: { assetId: other, createdAt }, chosen }, waiting });
+    const onReplaceOther = jest.fn();
+    const onKeepOther = jest.fn();
+    const card = markupOf(propsWith({ frame: conflict(false) }));
+    expect(textOf(card)).toBe([conflictLine(createdAt, T + 205_000), CONFLICT_CARD.replace, CONFLICT_CARD.keep].join(" "));
+    expect(card).toMatch(/role="alert" class="[^"]*amber/);
+    const cardTree = treeOf(propsWith({ frame: conflict(false), onReplaceOther, onKeepOther }));
+    expect([CONFLICT_CARD.replace, CONFLICT_CARD.keep].map((name) => [propsOf(buttonNamed(cardTree, name)).variant ?? "primary", propsOf(buttonNamed(cardTree, name)).size]))
+      .toEqual([["primary", "sm"], ["outline", "sm"]]);
+    clickOn(cardTree, CONFLICT_CARD.replace);
+    clickOn(cardTree, CONFLICT_CARD.keep);
+    expect([onReplaceOther.mock.calls, onKeepOther.mock.calls.length]).toEqual([[[chosen, other]], 1]);
+    expect(onReplaceOther.mock.calls[0][0]).toBe(chosen);
+    // Its replace waits as U1's picks do; keeping the other one starts nothing, so it stays on.
+    const waitingCard = treeOf(propsWith({ frame: conflict(true) }));
+    expect([CONFLICT_CARD.replace, CONFLICT_CARD.keep].map((name) => propsOf(buttonNamed(waitingCard, name)).disabled === true)).toEqual([true, false]);
+  });
+
+  it("U4 beside a ready live video: a text or code lesson's save switches it; an uploaded-video lesson's learners switch, and Remove reads Cancel", () => {
+    const asset = UPLOAD.assetId;
+    const replacing: ProcessingFrame = { ...PROCESSING, replacing: true };
+    // U4's text up to its buttons.
+    const plain = textOf(markupOf(propsWith({ frame: PROCESSING })));
+    const buttons = `${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}`;
+    expect(plain.endsWith(buttons)).toBe(true);
+    const head = plain.slice(0, -buttons.length).trim();
+    // (a) A text or code lesson: its next save switches it to the live video at once, so U5's line shows under the steps.
+    const text = markupOf(propsWith({ frame: replacing, keeps: "ready" }));
+    expect(textOf(text)).toBe(`${head} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove} ${KEPT_FRAME.ready}`);
+    expect(text.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p></div>`)).toBe(true);
+    // (b) An uploaded-video lesson: U5b's line, and its Cancel for Remove, so Remove isn't read as removing the live video.
+    const onRemove = jest.fn();
+    const props = propsWith({ frame: replacing, keeps: null, onRemove });
+    const video = markupOf(props);
+    expect(textOf(video)).toBe(`${head} ${VIDEO_BUTTONS.replace} ${REPLACEMENT_FRAME.cancel} ${REPLACEMENT_FRAME.switches}`);
+    // React writes the apostrophe as an entity.
+    expect(video.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${REPLACEMENT_FRAME.switches.replace("'", "&#x27;")}</p></div>`)).toBe(true);
+    const tree = treeOf(props);
+    const cancel = buttonNamed(tree, REPLACEMENT_FRAME.cancel);
+    expect([propsOf(cancel).variant, propsOf(cancel).size, elementsOf(cancel).some((element) => element.type === Trash2)]).toEqual(["ghost", "sm", false]);
+    clickOn(tree, REPLACEMENT_FRAME.cancel);
+    expect(onRemove.mock.calls).toEqual([[asset]]);
+    // Without a live video beside it, U4 is as before; and a YouTube or text lesson's own line wins, as its save keeps what learners see.
+    expect(textOf(markupOf(propsWith({ frame: PROCESSING, keeps: null })))).toBe(`${head} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}`);
+    for (const keeps of ["youtube", "text"] as const) {
+      expect(textOf(markupOf(propsWith({ frame: replacing, keeps })))).toBe(`${head} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove} ${KEPT_FRAME[keeps]}`);
+    }
+    // Remove still shows only for the upload's owner (C23), as Cancel too.
+    expect(textOf(markupOf(propsWith({ frame: { ...PROCESSING, replacing: true, canRemove: false }, keeps: null })))).toBe(`${head} ${VIDEO_BUTTONS.replace} ${REPLACEMENT_FRAME.switches}`);
+  });
+
   it("firstFile takes the first dropped file", () => {
     const first = new File(["a"], "first.mp4");
     expect(firstFile({ files: [first, new File(["b"], "second.mp4")] })).toBe(first);
@@ -325,12 +647,19 @@ describe("the Upload video tab", () => {
     // React needs the same hooks in the same order on every render, and the frame changes between
     // renders (U1 becomes U2 as an upload starts). Static markup draws each frame once and can't see
     // that, so this reads the file.
-    const hooks = ["before the first return: const inputRef = useRef<HTMLInputElement>(null);", "before the first return: const hintId = useId();"];
+    const hooks = [
+      "before the first return: const inputRef = useRef<HTMLInputElement>(null);",
+      "before the first return: const pickRef = useRef<PickFor>(PLAIN_PICK);",
+      "before the first return: const hintId = useId();",
+    ];
     expect(hooksOf(parsePage(TAB))).toEqual(hooks);
     // Moved down beside pick, where it's used, the ref would be made for U1 and the cards only, and React
     // would stop the wizard when a pick's start turns U1 into U2.
     expect(hooksOf(mutated(TAB, [[INPUT_REF, ""], [PICK_NOTE, `${INPUT_REF}${PICK_NOTE}`]])))
-      .toEqual([hooks[1], "after the first return: const inputRef = useRef<HTMLInputElement>(null);"]);
+      .toEqual([hooks[1], hooks[2], "after the first return: const inputRef = useRef<HTMLInputElement>(null);"]);
+    // So would the picker's purpose, which every picker button sets before it opens the picker (3.2d2).
+    expect(hooksOf(mutated(TAB, [[PICK_REF, ""], [PICK_NOTE, `${PICK_REF}${PICK_NOTE}`]])))
+      .toEqual([hooks[0], hooks[2], "after the first return: const pickRef = useRef<PickFor>(PLAIN_PICK);"]);
     // A hook in one frame's part would run only while that frame shows.
     expect(hooksOf(mutated(TAB, [["  const percent = uploadedPercent(upload);", "  const [percent] = useState(uploadedPercent(upload));"]])))
       .toEqual(["in uploadingView", ...hooks]);

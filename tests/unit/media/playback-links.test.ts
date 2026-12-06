@@ -1,9 +1,10 @@
 // What the playback routes hand out and check (plan task 2.9; build 2.9, amendments 2, 3 and 5):
-// the URLs of a token's playlists and key and of a lesson's poster, the version a learner sees,
-// whether the live video is still the one a token was issued for, and which poster key may be signed.
+// the URLs of a token's playlists and key and of a lesson's poster, the version and edit values a
+// session carries (E1 added edit), whether the live video is still the one a token was issued for,
+// and which poster key may be signed.
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import {
-  MASTER_PLAYLIST, isPlaylistName, keyPath, mediaVersion, playlistPath, posterPath, servedPosterKey, servesGrant,
+  MASTER_PLAYLIST, isPlaylistName, keyPath, mediaEdit, mediaVersion, playlistPath, posterPath, servedPosterKey, servesGrant,
 } from "@/lib/server/media/playback-links";
 import type { PlaybackClaims } from "@/lib/server/media/playback-token";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
@@ -96,6 +97,37 @@ describe("mediaVersion", () => {
 
   it.each(["", "not-a-uuid", ASSET_ID.toUpperCase(), null])("refuses the asset id %p", (assetId) => {
     expect(isRefusalOf(thrownBy(() => mediaVersion(loose<string>(assetId))), "assetId")).toBe(true);
+  });
+});
+
+// E1's per-edit value: the player tells an edit from a renewal by it, since the version stays.
+describe("mediaEdit", () => {
+  it("is a short hash: 16 lowercase hex digits", () => {
+    expect(mediaEdit(RENDER_ID)).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  // The agreed value, worked out once apart from this code (Python's hashlib).
+  it("is the first 16 hex digits of sha256(\"media-edit:\" + renderId), never the version's hash", () => {
+    expect(mediaEdit(RENDER_ID)).toBe("27fb3e42f162cf99");
+    expect(mediaEdit(RENDER_ID)).not.toBe(mediaVersion(RENDER_ID));
+  });
+
+  it("stays the same for the same render, so a renewed session keeps it", () => {
+    expect(mediaEdit(RENDER_ID)).toBe(mediaEdit(RENDER_ID));
+  });
+
+  it("changes when an edit makes another render live", () => {
+    expect(mediaEdit(OTHER_RENDER_ID)).not.toBe(mediaEdit(RENDER_ID));
+  });
+
+  it("never shows the render id or a piece of it", () => {
+    const edit = mediaEdit(RENDER_ID);
+    const pieces = RENDER_ID.split("-").filter((piece) => piece.length >= 4);
+    expect(pieces.some((piece) => edit.includes(piece))).toBe(false);
+  });
+
+  it.each(["", "not-a-uuid", RENDER_ID.toUpperCase(), null])("refuses the render id %p", (renderId) => {
+    expect(isRefusalOf(thrownBy(() => mediaEdit(loose<string>(renderId))), "renderId")).toBe(true);
   });
 });
 

@@ -3,6 +3,10 @@
 // typescript, and each rule is shown to fail on mutated(): the built page with one change. The page's
 // lines are checked, not run: the browser check (3.2e) runs them. 3.2c watches the lesson on step 5 too,
 // follows its video on step 2 only, from a read sent since the wizard opened, and hands the tab keeps.
+// 3.2d1 wires Retry, Cancel upload and OK to the provider, and has an end card's pick replace its upload.
+// 3.2d2 wires Try again and Remove to the provider, has Replace video ask U6 m once before its pick, sends
+// replaces from a replacement's pick and from U6 k's card, has a card's own pick carry on what the pick that left
+// the card was for, and hands the frame the render the provider follows.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -74,9 +78,10 @@ const START = [
   "const followedRef = useRef(false);",
   "const lessonEntry = uploads === null ? null : lessonEntryOf(uploads.state, wizardLessonId);",
   "const entries = uploads === null ? [] : uploadsOf(uploads.state, wizardLessonId);",
+  "const renderSince = uploads === null ? null : renderSinceOf(uploads.state, wizardLessonId);",
 ];
 const startOf = (source: Source): readonly string[] => statementsOf(wizardOf(source), source)
-  .filter((statement) => /^const (\[(savedHere|draftMade|preparing|durationTouched),|(followedRef|lessonEntry|entries) = )/.test(statement));
+  .filter((statement) => /^const (\[(savedHere|draftMade|preparing|durationTouched),|(followedRef|lessonEntry|entries|renderSince) = )/.test(statement));
 /** START as a mutant changes it. */
 const startWith = (from: string, to: string): readonly string[] => START.map((line) => line.replace(from, to));
 
@@ -206,17 +211,21 @@ const WRAPPER = [
   "return outcome;",
 ];
 
-const ASK = "lessonHasVideo(savedLesson, lessonEntry?.status ?? null) ? () => askConfirm(REPLACE_QUESTION.message, "
-  + "{ title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel }) : null";
+/** U6 m's question, and when a pick asks it: only for a lesson learners would switch from (S1, 3.2d2). */
+const ASK = [
+  "const askToReplace = () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel });",
+  "const pickAsk = lessonHasVideo(savedLesson, lessonEntry?.status ?? null) ? askToReplace : null;",
+];
 const PICK_DEPS = {
   limits: "lectureVideo",
   lessonId: "wizardLessonId",
   readSeconds: "readVideoSeconds",
   onLength: "(seconds) => { setChosenSeconds(seconds); setDuration((current) => filledDuration(current, durationTouched, seconds)); }",
   isOpen: "() => openRef.current",
-  askReplace: ASK,
+  askReplace: "pick.asked ? null : pickAsk",
   saveDraft: "needsDraft ? saveDraft : null",
   start: "uploads.start",
+  replaces: "pick.replaces",
 };
 const PICK = [
   "if (preparing || saving || uploads === null || lectureVideo === null) return;",
@@ -226,7 +235,9 @@ const PICK = [
   "const outcome = await run(...);",
   "if (!openRef.current) return;",
   "setPreparing(false);",
-  "setUploadCard(cardOf(outcome));",
+  "const card = cardOf(outcome);",
+  "setUploadCard(card);",
+  "setCardPick(card === null ? null : pick);",
   "if (outcome.kind === \"draft_failed\") setHeld({ file, seconds: outcome.seconds });",
   "if (outcome.kind === \"start_failed\") setFormError(outcome.message);",
 ];
@@ -240,15 +251,16 @@ function pickSummary(source: Source) {
     statements: statementsOf(prepare, source).map((statement) => statement.replace(/^const outcome = await run\(.*\);$/, "const outcome = await run(...);")),
     deps: Object.fromEntries(deps),
     callers: wizardStatements(source, "const chooseFile").concat(wizardStatements(source, "const retryFile")),
+    ask: wizardStatements(source, "const askToReplace").concat(wizardStatements(source, "const pickAsk")),
   };
 }
 const CALLERS = [
-  "const chooseFile = (file: File) => void prepareUpload(file, (deps) => chooseVideo(file, deps));",
-  "const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps)); };",
+  "const chooseFile = (file: File) => void prepareUpload(file, (deps) => chooseVideo(file, deps), cardPick ?? { replaces: replacesOf(entries), asked: false });",
+  "const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps), { replaces: replacesOf(entries), asked: true }); };",
 ];
 
 const PANEL_PROPS = [
-  "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry })",
+  "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })",
   "limits=lectureVideo",
   "now=Date.now()",
   "draftMade=draftMade",
@@ -258,6 +270,17 @@ const PANEL_PROPS = [
   "onFile=chooseFile",
   "onRetry=retryFile",
   "onReload=() => void onReloadCourse?.()",
+  "onRetryUpload=retryUpload",
+  "onCancelUpload=(assetId) => void cancelUpload(assetId)",
+  "onDismiss=dismissUpload",
+  "discarding=discarding",
+  "askReplace=askToReplace",
+  "onReplaceFile=replaceFile",
+  "onReplaceOther=replaceOtherFile",
+  "onKeepOther=keepOther",
+  "onTryAgain=(assetId) => void tryAgain(assetId)",
+  "onRemove=(assetId) => void cancelUpload(assetId)",
+  "busy=busy || tryingAgain",
 ];
 const NEXT = "{format === \"video\" && ( <Field label=\"Reading below the video (optional)\">";
 /** The tab's element: the condition it shows under, its props, and what comes after it. */
@@ -273,6 +296,73 @@ const panelOf = (source: Source) => tagged(wizardOf(source), source, "UploadVide
   };
 });
 const PANEL = [{ guard: "videoMode === \"upload\" && uploadOn", props: PANEL_PROPS, next: NEXT }];
+
+/** Cancel upload's handler, a refused cancel's red line, Retry's and OK's handlers, what the tab is handed for them, and a pick's replaces. */
+const CANCEL = [
+  "if (uploads === null || discarding) return;",
+  "setDiscarding(true);",
+  "setFormError(null);",
+  "const answer = await uploads.discard(assetId, wizardLessonId);",
+  "if (!openRef.current) return;",
+  "setDiscarding(false);",
+  "if (answer !== \"discarded\") setFormError(DISCARD_REFUSED[answer]);",
+];
+const ACTION_LINES = [
+  "const [discarding, setDiscarding] = useState(false);",
+  "const retryUpload = (assetId: string) => { setFormError(null); uploads?.retry(assetId); };",
+  "const dismissUpload = (assetId: string) => uploads?.dismiss(assetId);",
+];
+const ACTION_PROPS = ["onRetryUpload=retryUpload", "onCancelUpload=(assetId) => void cancelUpload(assetId)", "onDismiss=dismissUpload", "discarding=discarding"];
+const actionsOf = (source: Source) => ({
+  cancel: bodyOf(source, "LessonWizard", "cancelUpload"),
+  lines: statementsOf(wizardOf(source), source).filter((statement) => /^const (\[discarding,|retryUpload = |dismissUpload = )/.test(statement)),
+  props: panelOf(source).flatMap(({ props }) => props.filter((prop) => /^(onRetryUpload|onCancelUpload|onDismiss|discarding)=/.test(prop))),
+  replaces: pickSummary(source).callers[0],
+});
+const ACTIONS = { cancel: CANCEL, lines: ACTION_LINES, props: ACTION_PROPS, replaces: CALLERS[0] };
+
+/** 3.2d2's wiring: the replacement callers, Try again's handler and state, and what the tab is handed for them. */
+const REPLACE_CALLERS = [
+  "const replaceFile = (file: File, replaces: string | null, asked: boolean) => void prepareUpload(file, (deps) => chooseVideo(file, deps), { replaces, asked });",
+  "const replaceOtherFile = (chosen: ChosenVideo, otherAssetId: string) => void prepareUpload(chosen.file, (deps) => replaceOther(chosen, otherAssetId, deps), { replaces: otherAssetId, asked: true });",
+  "const keepOther = () => { setUploadCard(null); setCardPick(null); };",
+];
+const TRY_AGAIN = [
+  "if (uploads === null || tryingAgain) return;",
+  "setTryingAgain(true);",
+  "setFormError(null);",
+  "const outcome = await uploads.retryRender(assetId, wizardLessonId);",
+  "if (!openRef.current) return;",
+  "setTryingAgain(false);",
+  "setFormError(tryAgainLine(outcome, Date.now()));",
+];
+const REPLACE_PROPS = PANEL_PROPS.slice(-7);
+const replaceSummary = (source: Source) => ({
+  callers: statementsOf(wizardOf(source), source).filter((statement) => /^const (replaceFile|replaceOtherFile|keepOther) = /.test(statement)),
+  tryAgain: bodyOf(source, "LessonWizard", "tryAgain"),
+  state: wizardStatements(source, "const [tryingAgain"),
+  props: panelOf(source).flatMap(({ props }) => props.filter((prop) => /^(askReplace|onReplaceFile|onReplaceOther|onKeepOther|onTryAgain|onRemove|busy)=/.test(prop))),
+  deps: [pickSummary(source).deps.askReplace, pickSummary(source).deps.replaces],
+});
+const REPLACING = {
+  callers: REPLACE_CALLERS,
+  tryAgain: TRY_AGAIN,
+  state: ["const [tryingAgain, setTryingAgain] = useState(false);"],
+  props: REPLACE_PROPS,
+  deps: [PICK_DEPS.askReplace, PICK_DEPS.replaces],
+};
+
+/** What a card's own pick carries on (decision 5): the state, where it is set, and where it is read. */
+const cardPickOf = (source: Source) => ({
+  state: wizardStatements(source, "const [cardPick"),
+  set: usesIn(source, "setCardPick"),
+  read: usesIn(source, "cardPick"),
+});
+const CARD_PICK = {
+  state: ["const [cardPick, setCardPick] = useState<PickPurpose | null>(null);"],
+  set: ["prepareUpload: setCardPick(card === null ? null : pick)", "keepOther: setCardPick(null)"],
+  read: ["chooseFile: cardPick ?? { replaces: replacesOf(entries), asked: false }"],
+};
 
 describe("the Upload video tab in the lesson wizard", () => {
   it("the wizard calls useLectureVideo and useUploads on every render", () => {
@@ -303,6 +393,8 @@ describe("the Upload video tab in the lesson wizard", () => {
       ["lessonEntryOf(uploads.state, wizardLessonId)", "lessonEntryOf(uploads.state, lesson?.id ?? \"\")"],
       ["uploadsOf(uploads.state, wizardLessonId)", "uploadsOf(uploads.state, lesson?.id ?? \"\")"],
       ["lessonEntryOf(uploads.state, wizardLessonId)", "uploads.state.lessons[wizardLessonId] ?? null"],
+      // Followed under another id, a Try again's render would never show U4 until the next read (3.2d2).
+      ["renderSinceOf(uploads.state, wizardLessonId)", "renderSinceOf(uploads.state, lesson?.id ?? \"\")"],
     ];
     for (const [from, to] of flips) expect(startOf(mutated(PAGE, [[from, to]]))).toEqual(startWith(from, to));
   });
@@ -456,7 +548,7 @@ describe("the Upload video tab in the lesson wizard", () => {
 
   it("a pick clears the last card and red line, runs once at a time, and asks U6 m's question only for a lesson with a video", () => {
     const page = parsePage(PAGE);
-    expect(pickSummary(page)).toEqual({ statements: PICK, deps: PICK_DEPS, callers: CALLERS });
+    expect(pickSummary(page)).toEqual({ statements: PICK, deps: PICK_DEPS, callers: CALLERS, ask: ASK });
     // A second pick while one prepares would start a second draft save beside the first.
     expect(pickSummary(mutated(PAGE, [["if (preparing || saving || uploads === null", "if (saving || uploads === null"]])).statements[0])
       .toBe("if (saving || uploads === null || lectureVideo === null) return;");
@@ -465,10 +557,86 @@ describe("the Upload video tab in the lesson wizard", () => {
     expect(pickSummary(mutated(PAGE, [["if (preparing || saving || uploads === null", "if (preparing || uploads === null"]])).statements[0])
       .toBe("if (preparing || uploads === null || lectureVideo === null) return;");
     // Cancel is "Keep the current video", the confirm is "Replace", never the other way round.
-    expect(pickSummary(mutated(PAGE, [["confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel", "confirmLabel: REPLACE_QUESTION.cancel, cancelLabel: REPLACE_QUESTION.confirm"]])).deps.askReplace)
-      .toBe(ASK.replace("confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel", "confirmLabel: REPLACE_QUESTION.cancel, cancelLabel: REPLACE_QUESTION.confirm"));
-    // Never asked, a pick would replace a lesson's video silently.
-    expect(pickSummary(mutated(PAGE, [["askReplace: lessonHasVideo(", "askReplace: null && lessonHasVideo("]])).deps.askReplace).toMatch(/^null && lessonHasVideo/);
+    expect(pickSummary(mutated(PAGE, [["confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel", "confirmLabel: REPLACE_QUESTION.cancel, cancelLabel: REPLACE_QUESTION.confirm"]])).ask[0])
+      .toBe(ASK[0].replace("confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel", "confirmLabel: REPLACE_QUESTION.cancel, cancelLabel: REPLACE_QUESTION.confirm"));
+    // Never asked, a pick would replace a lesson's video silently; asked for any lesson, every first video would ask.
+    expect(pickSummary(mutated(PAGE, [["const pickAsk = lessonHasVideo(", "const pickAsk = null && lessonHasVideo("]])).ask[1]).toMatch(/^const pickAsk = null && lessonHasVideo/);
+    expect(pickSummary(mutated(PAGE, [["? askToReplace : null;", "? askToReplace : askToReplace;"]])).ask[1]).toMatch(/\? askToReplace : askToReplace;$/);
+    // A plain pick taken as asked already, or a pick that never asks, would replace a video silently too.
+    expect(pickSummary(mutated(PAGE, [["cardPick ?? { replaces: replacesOf(entries), asked: false }", "cardPick ?? { replaces: replacesOf(entries), asked: true }"]])).callers[0])
+      .toBe(CALLERS[0].replace("asked: false", "asked: true"));
+    expect(pickSummary(mutated(PAGE, [["askReplace: pick.asked ? null : pickAsk,", "askReplace: null,"]])).deps.askReplace).toBe("null");
+  });
+
+  it("Retry, Cancel upload and OK reach the provider; a refused cancel shows in the red line; an end card's pick sends its asset as replaces", () => {
+    expect(actionsOf(parsePage(PAGE))).toEqual(ACTIONS);
+    // A refused cancel that set no red line would leave the tutor thinking the upload had gone while it runs on.
+    expect(actionsOf(mutated(PAGE, [["    if (answer !== \"discarded\") setFormError(DISCARD_REFUSED[answer]);\n", ""]])).cancel).toEqual(CANCEL.slice(0, -1));
+    // Discarded under the lesson prop's id, a new lesson's status wouldn't be read again after the DELETE.
+    expect(actionsOf(mutated(PAGE, [["uploads.discard(assetId, wizardLessonId)", "uploads.discard(assetId, lesson?.id ?? \"\")"]])).cancel[3])
+      .toBe("const answer = await uploads.discard(assetId, lesson?.id ?? \"\");");
+    // A second Cancel while the first is out would send a second DELETE.
+    expect(actionsOf(mutated(PAGE, [["if (uploads === null || discarding) return;", "if (uploads === null) return;"]])).cancel[0]).toBe("if (uploads === null) return;");
+    // Retry restarts the upload; wired to OK's call, it would drop it instead.
+    expect(actionsOf(mutated(PAGE, [["uploads?.retry(assetId); };", "uploads?.dismiss(assetId); };"]])).lines[1])
+      .toBe("const retryUpload = (assetId: string) => { setFormError(null); uploads?.dismiss(assetId); };");
+    // OK that never reached the provider would leave the end card up for good, and a Cancel the tab can't
+    // call would leave U2 and U6 d without one.
+    expect(actionsOf(mutated(PAGE, [["onDismiss={dismissUpload}", "onDismiss={() => undefined}"]])).props).toEqual([ACTION_PROPS[0], ACTION_PROPS[1], "onDismiss=() => undefined", ACTION_PROPS[3]]);
+    expect(actionsOf(mutated(PAGE, [["onCancelUpload={(assetId) => void cancelUpload(assetId)}", "onCancelUpload={() => undefined}"]])).props[1]).toBe("onCancelUpload=() => undefined");
+    // Started as out, every Cancel would return at once.
+    expect(actionsOf(mutated(PAGE, [[ACTION_LINES[0], ACTION_LINES[0].replace("useState(false)", "useState(true)")]])).lines[0]).toBe(ACTION_LINES[0].replace("useState(false)", "useState(true)"));
+    // An end card's pick sending null would meet 409 upload_exists on the upload that ended (S4).
+    expect(actionsOf(mutated(PAGE, [["cardPick ?? { replaces: replacesOf(entries)", "cardPick ?? { replaces: null"]])).replaces)
+      .toBe(CALLERS[0].replace("replaces: replacesOf(entries)", "replaces: null"));
+  });
+
+  it("m is asked once; replaces reaches the start; Try again and Remove reach the provider", () => {
+    expect(replaceSummary(parsePage(PAGE))).toEqual(REPLACING);
+    // Asked again after Replace video's own question, the tutor would answer U6 m twice for one pick.
+    const REPLACE_PICK = "(deps) => chooseVideo(file, deps), { replaces, asked });";
+    expect(replaceSummary(mutated(PAGE, [[REPLACE_PICK, REPLACE_PICK.replace("asked }", "asked: false }")]])).callers[0])
+      .toBe(REPLACE_CALLERS[0].replace("{ replaces, asked }", "{ replaces, asked: false }"));
+    expect(replaceSummary(mutated(PAGE, [["askReplace: pick.asked ? null : pickAsk,", "askReplace: pickAsk,"]])).deps).toEqual(["pickAsk", PICK_DEPS.replaces]);
+    // A replacement that sent null would meet 409 upload_exists on the upload the tab shows; and the start would never get
+    // what a pick replaces if prepareUpload dropped it.
+    expect(replaceSummary(mutated(PAGE, [[REPLACE_PICK, REPLACE_PICK.replace("{ replaces,", "{ replaces: null,")]])).callers[0])
+      .toBe(REPLACE_CALLERS[0].replace("{ replaces, asked }", "{ replaces: null, asked }"));
+    expect(replaceSummary(mutated(PAGE, [["      replaces: pick.replaces,\n", "      replaces: null,\n"]])).deps).toEqual([PICK_DEPS.askReplace, "null"]);
+    // U6 k's Replace it with this file through chooseVideo would read the length and ask U6 m again (k asks itself), and so
+    // would one taken as not asked yet.
+    expect(replaceSummary(mutated(PAGE, [["(deps) => replaceOther(chosen, otherAssetId, deps)", "(deps) => chooseVideo(chosen.file, deps)"]])).callers[1])
+      .toBe(REPLACE_CALLERS[1].replace("replaceOther(chosen, otherAssetId, deps)", "chooseVideo(chosen.file, deps)"));
+    expect(replaceSummary(mutated(PAGE, [["{ replaces: otherAssetId, asked: true }", "{ replaces: otherAssetId, asked: false }"]])).callers[1])
+      .toBe(REPLACE_CALLERS[1].replace("asked: true", "asked: false"));
+    // Try again under the lesson prop's id would follow a new lesson's render under "", one at a time, and say why it was refused.
+    expect(replaceSummary(mutated(PAGE, [["uploads.retryRender(assetId, wizardLessonId)", "uploads.retryRender(assetId, lesson?.id ?? \"\")"]])).tryAgain[3])
+      .toBe("const outcome = await uploads.retryRender(assetId, lesson?.id ?? \"\");");
+    expect(replaceSummary(mutated(PAGE, [["if (uploads === null || tryingAgain) return;", "if (uploads === null) return;"]])).tryAgain[0]).toBe("if (uploads === null) return;");
+    expect(replaceSummary(mutated(PAGE, [["    setFormError(tryAgainLine(outcome, Date.now()));\n", ""]])).tryAgain).toEqual(TRY_AGAIN.slice(0, -1));
+    // Remove that never reached the provider would look done and change nothing; busy without the page's own would let
+    // Replace video and Try again run beside a save or a pick.
+    expect(replaceSummary(mutated(PAGE, [["onRemove={(assetId) => void cancelUpload(assetId)}", "onRemove={() => undefined}"]])).props[5]).toBe("onRemove=() => undefined");
+    expect(replaceSummary(mutated(PAGE, [["busy={busy || tryingAgain}", "busy={tryingAgain}"]])).props[6]).toBe("busy=tryingAgain");
+    // Without the followed render, Try again's U4 would wait for the next read.
+    expect(panelOf(mutated(PAGE, [["entries, lesson: lessonEntry, renderSince })}", "entries, lesson: lessonEntry, renderSince: null })}"]]))[0].props[0])
+      .toBe(PANEL_PROPS[0].replace("renderSince })", "renderSince: null })"));
+  });
+
+  it("a card's own pick carries on what the pick that left the card was for", () => {
+    expect(cardPickOf(parsePage(PAGE))).toEqual(CARD_PICK);
+    // Not read, or never kept, a replacement whose file the browser refused (U6 a, b or c) or whose start found too many
+    // uploads (U6 f) would leave a card whose next pick asks U6 m again and replaces nothing: its create would meet 409
+    // upload_exists on the very upload the tutor chose to replace, and U6 k would say another tab started it.
+    expect(cardPickOf(mutated(PAGE, [["cardPick ?? { replaces: replacesOf(entries), asked: false }", "{ replaces: replacesOf(entries), asked: false }"]])).read).toEqual([]);
+    expect(cardPickOf(mutated(PAGE, [["setCardPick(card === null ? null : pick);", "setCardPick(null);"]])).set).toEqual(["prepareUpload: setCardPick(null)", CARD_PICK.set[1]]);
+    // Kept with no card, a later plain pick on U1 would replace and skip U6 m; kept past Keep the other one, the next
+    // card's pick would carry the purpose of the file the tutor dropped.
+    expect(cardPickOf(mutated(PAGE, [["setCardPick(card === null ? null : pick);", "setCardPick(pick);"]])).set).toEqual(["prepareUpload: setCardPick(pick)", CARD_PICK.set[1]]);
+    expect(cardPickOf(mutated(PAGE, [[REPLACE_CALLERS[2], "const keepOther = () => setUploadCard(null);"]])).set).toEqual([CARD_PICK.set[0]]);
+    // Begun as one, the wizard's first plain pick would skip U6 m too.
+    expect(cardPickOf(mutated(PAGE, [["useState<PickPurpose | null>(null)", "useState<PickPurpose | null>({ replaces: null, asked: true })"]])).state)
+      .toEqual(["const [cardPick, setCardPick] = useState<PickPurpose | null>({ replaces: null, asked: true });"]);
   });
 
   it("the wizard knows when it has closed, on every mount", () => {

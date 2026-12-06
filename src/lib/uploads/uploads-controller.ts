@@ -1,8 +1,12 @@
-import { requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
+import { isUuid } from "@/lib/media/keys";
+import type { PartRecord } from "@/lib/media/parts";
+import { RENDER_CONFLICTS, requestRender, type EmptyRequestBody, type RenderOutcome } from "@/lib/media/render-request";
+import { limitTo, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
+import { requestDiscard } from "@/lib/uploads/upload-requests";
 import { applyUploadsEvent, emptyUploads, lessonsToRead, nextReadAt } from "@/lib/uploads/uploads-store";
 import type {
-  CreateResult, Created, LessonRead, RunHooks, RunOutcome, RunUpload, StartJob, StartResult, UploadsController, UploadsDependencies,
-  UploadsEvent, UploadsState,
+  CreateResult, Created, DiscardResult, LessonRead, RunHooks, RunOutcome, RunUpload, StartJob, StartResult, UploadEntry, UploadsController,
+  UploadsDependencies, UploadsEvent, UploadsState,
 } from "@/lib/uploads/types";
 
 // The uploads provider's controller (plan task 3.2a, decision 9). It reads the lesson status for
@@ -10,7 +14,11 @@ import type {
 // background and follows it to go-live. Timers are the global setTimeout and clearTimeout and
 // times come from Date.now(), so tests can run it on fake timers. Once disposed, apply ignores
 // every event, so a late answer changes nothing and tells no one; start also checks after each of
-// its awaits, since it would otherwise go on to create or send.
+// its awaits, since it would otherwise go on to create or send. Plan task 3.2d1: each upload's job
+// is kept while it sends or stays stopped, so Retry runs it again from the parts the server holds
+// with no new create or pick; Cancel upload sends the DELETE first and stops the upload only once
+// it went through; and OK drops an end card. Plan task 3.2d2: Try again posts {} to a failed video's
+// renders route, and a render that started is followed until a read since shows it settled.
 
 /** How long a status read may take, its body included, before it counts as failed. */
 export const READ_LIMIT_MS = 20_000;
@@ -31,13 +39,32 @@ export const CREATE_LIMIT_MS = 20_000;
 // Frozen, as they are handed out to every caller.
 const NOT_STARTED: StartResult = Object.freeze({ ok: false, refusal: null });
 const NOTHING = (): void => undefined;
+// A new upload's first run: the server holds no part yet.
+const NO_PARTS: readonly PartRecord[] = Object.freeze([]);
 // uploadParts rejects only on bad arguments (3.1's step 4): a fault on this side that Retry would meet again.
 const UNEXPECTED: RunOutcome = Object.freeze({
   kind: "refused", reason: "unexpected", rejectReason: null, httpStatus: null, done: Object.freeze([]),
 });
+// Try again's body: the empty JSON object the renders route takes (renders/route.ts:62-69).
+const EMPTY_BODY: EmptyRequestBody = Object.freeze({});
+const NOT_SENT: RenderOutcome = Object.freeze({ kind: "aborted" });
+const NO_ANSWER: RenderOutcome = Object.freeze({ kind: "offline" });
 
 /** One upload's open progress window: the newest report not yet applied, and the timer that ends the window. */
 type ProgressWindow = { readonly held: number | null; readonly timer: ReturnType<typeof setTimeout> };
+/** What a Retry runs again without a new create or pick (decision 1), and the controller of the upload's latest run. */
+type Job = { readonly run: RunUpload; readonly created: Created; readonly job: StartJob; readonly control: AbortController };
+/** How a run ended, and when. */
+type RunEnd = { readonly outcome: RunOutcome; readonly at: number };
+
+/**
+ * Whether Retry carries an upload on: only after a network or sign-out stop. Only a stopped entry holds a
+ * stop as its failure (uploads-store.ts). A locked stop goes on to the status (decision 4).
+ */
+function retryable(entry: UploadEntry | undefined): entry is UploadEntry {
+  const failure = entry?.failure;
+  return failure?.kind === "stopped" && (failure.why === "network" || failure.why === "signed_out");
+}
 
 /** Whether statusPath takes the id: it throws a TypeError for "", "." and "..", and encodeURIComponent a URIError for a lone surrogate. */
 function accepts(lessonId: string): boolean {
@@ -70,15 +97,24 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   // The lessons with a read on its way, so none gets a second.
   const inFlight = new Set<string>();
   const windows = new Map<string, ProgressWindow>();
-  // Every read gets this signal; each start has its own controller, for its create and its upload.
+  // Every read and DELETE gets this signal; each start has its own controller, for its create and its
+  // upload, and each Retry one for its run.
   const life = new AbortController();
   const jobs = new Set<AbortController>();
+  // Each upload's job, by asset id, from its start while it sends or stays stopped.
+  const kept = new Map<string, Job>();
+  // Each upload's Cancel while its DELETE is out, one at a time, and the end its run reached meanwhile.
+  const discards = new Map<string, Promise<DiscardResult>>();
+  const heldEnds = new Map<string, RunEnd>();
   // Each create's time limit, while its create is out.
   const createLimits = new Set<ReturnType<typeof setTimeout>>();
   let state: UploadsState = emptyUploads();
   let runner: Promise<RunUpload> | null = null;
   let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+
+  /** This tab's upload, by own key only. */
+  const entryOf = (assetId: string): UploadEntry | undefined => (Object.hasOwn(state.uploads, assetId) ? state.uploads[assetId] : undefined);
 
   function apply(event: UploadsEvent): void {
     if (disposed) return;
@@ -173,7 +209,13 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     }
   }
 
-  async function follow(run: RunUpload, created: Created, job: StartJob, control: AbortController): Promise<void> {
+  /** A run's end shows, and its job stays only for a stop, which Retry may carry on. */
+  function settle(assetId: string, { outcome, at }: RunEnd): void {
+    if (outcome.kind !== "stopped") kept.delete(assetId);
+    apply({ type: "finished", assetId, outcome, at });
+  }
+
+  async function follow(run: RunUpload, created: Created, job: StartJob, control: AbortController, done: readonly PartRecord[]): Promise<void> {
     const { assetId } = created;
     let running = true;
     const hooks: RunHooks = {
@@ -187,14 +229,18 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     };
     let outcome: RunOutcome;
     try {
-      outcome = await run.sendUpload(created, job, hooks);
+      outcome = await run.sendUpload(created, job, hooks, done);
     } catch {
       outcome = UNEXPECTED;
     }
     running = false;
     jobs.delete(control);
     flushProgress(assetId);
-    apply({ type: "finished", assetId, outcome, at: Date.now() });
+    const end: RunEnd = { outcome, at: Date.now() };
+    // While a Cancel's DELETE is out, its answer decides: the DELETE itself can end the run with 409
+    // replaced, which must not flash U6 l before the upload shows as canceled.
+    if (discards.has(assetId)) heldEnds.set(assetId, end);
+    else settle(assetId, end);
   }
 
   /** Resolves once the create call answers; the upload then runs in the background. A refused create holds nothing. */
@@ -221,8 +267,91 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     const { created } = result;
     const upload = { assetId: created.assetId, lessonId: job.lessonId, fileName: job.file.name, sizeBytes: job.file.size, source: job.source };
     apply({ type: "started", upload, at: Date.now() });
-    void follow(run, created, job, control);
+    // A new upload for the lesson takes over from its stopped ones, so their jobs go (decision 1); one whose
+    // run is still out keeps its job, so its Cancel can still stop it.
+    for (const [assetId, held] of kept) {
+      if (held.job.lessonId === job.lessonId && !jobs.has(held.control)) kept.delete(assetId);
+    }
+    kept.set(created.assetId, { run, created, job, control });
+    void follow(run, created, job, control, NO_PARTS);
     return { ok: true, assetId: created.assetId };
+  }
+
+  /** Retry: a stopped upload's kept job runs again on a new signal, from the parts the server holds. False when there is nothing to carry on. */
+  function retry(assetId: string): boolean {
+    const entry = entryOf(assetId);
+    const held = kept.get(assetId);
+    if (!retryable(entry) || held === undefined || discards.has(assetId)) return false;
+    const control = new AbortController();
+    jobs.add(control);
+    kept.set(assetId, { ...held, control });
+    apply({ type: "restarted", assetId, at: Date.now() });
+    void follow(held.run, held.created, held.job, control, entry.done);
+    return true;
+  }
+
+  /**
+   * Cancel upload: the DELETE first. Once it went through, or the upload was gone already, the upload is
+   * canceled, its run aborted and its job dropped, and the lesson read at once. Refused, nothing changes
+   * here but an end its run reached meanwhile, which shows then; the caller says why. An upload this tab
+   * never sent works the same, with no job or run to stop. A second Cancel while one is out gets its answer.
+   */
+  function discard(assetId: string, lessonId: string): Promise<DiscardResult> {
+    const out = discards.get(assetId);
+    if (out !== undefined) return out;
+    if (disposed || !accepts(lessonId)) return Promise.resolve("failed");
+    const answer = sendDiscard(assetId, lessonId);
+    discards.set(assetId, answer);
+    return answer;
+  }
+
+  async function sendDiscard(assetId: string, lessonId: string): Promise<DiscardResult> {
+    // requestDiscard never rejects: every fault comes back as failed.
+    const answer = await requestDiscard(assetId, life.signal, fetchFn, READ_LIMIT_MS);
+    discards.delete(assetId);
+    const held = heldEnds.get(assetId);
+    heldEnds.delete(assetId);
+    // An unanswered DELETE may still have gone through: the route saves the discard before it waits on
+    // storage, and the run then meets 409 replaced. So a replaced end held under it is the DELETE's own
+    // doing, not a newer video. After a 401 or 409 live the DELETE never ran, and U6 l stays true.
+    const lostButDone = answer === "failed" && held?.outcome.kind === "refused" && held.outcome.reason === "replaced";
+    if (answer === "discarded" || answer === "gone" || lostButDone) {
+      apply({ type: "discarded", assetId, lessonId, at: Date.now() });
+      kept.get(assetId)?.control.abort();
+      kept.delete(assetId);
+      return "discarded";
+    }
+    if (held !== undefined) settle(assetId, held);
+    return answer;
+  }
+
+  /**
+   * Try again on a failed video: {} to its renders route on a signal of its own under the read's time limit,
+   * which a dispose aborts too. A render that started is followed until a read since shows it settled, and a
+   * refusal that means the status has moved on has the lesson read at once; the caller words the rest. A
+   * disposed controller or a bad id sends nothing; no answer within the limit is no answer, as offline is.
+   */
+  async function retryRender(assetId: string, lessonId: string): Promise<RenderOutcome> {
+    if (disposed || !isUuid(assetId) || !accepts(lessonId)) return NOT_SENT;
+    const limit = limitTo(READ_LIMIT_MS, life.signal);
+    let outcome: RenderOutcome;
+    try {
+      // requestRender never rejects: every fault comes back as an outcome.
+      outcome = await requestRender(rendersPath(assetId), EMPTY_BODY, limit.signal, fetchFn);
+    } finally {
+      limit.release();
+    }
+    if (outcome.kind === "aborted") return disposed ? outcome : NO_ANSWER;
+    if (outcome.kind === "started") apply({ type: "render_requested", assetId, lessonId, at: Date.now() });
+    // The video has moved on, so the status shows what it is now once read (decision 4).
+    if (outcome.kind === "refused" && RENDER_CONFLICTS.includes(outcome.reason)) apply({ type: "due", lessonId, at: Date.now() });
+    return outcome;
+  }
+
+  /** OK on an end card: the card goes, and any job its upload kept with it. */
+  function dismiss(assetId: string): void {
+    kept.delete(assetId);
+    apply({ type: "dismissed", assetId });
   }
 
   function subscribe(listener: () => void): () => void {
@@ -232,7 +361,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     };
   }
 
-  /** Clears every timer and aborts every read, create and upload, which releases each read's limit timer. */
+  /** Clears every timer and aborts every read, DELETE, Try again, create and upload, which releases each one's limit timer. */
   function dispose(): void {
     disposed = true;
     clearTimeout(scheduleTimer);
@@ -240,7 +369,8 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     for (const limit of createLimits) clearTimeout(limit);
     life.abort();
     for (const control of jobs) control.abort();
+    kept.clear();
   }
 
-  return Object.freeze({ subscribe, getSnapshot: () => state, start, watchLesson, dispose });
+  return Object.freeze({ subscribe, getSnapshot: () => state, start, watchLesson, retry, discard, dismiss, retryRender, dispose });
 }

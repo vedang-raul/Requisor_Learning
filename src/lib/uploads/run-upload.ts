@@ -1,7 +1,7 @@
 import { isUuid } from "@/lib/media/keys";
 import { xhrPutPart } from "@/lib/media/part-put";
 import { uploadParts, type UploadOutcome } from "@/lib/media/part-uploader";
-import { S3_MAX_PARTS } from "@/lib/media/parts";
+import { S3_MAX_PARTS, type PartRecord } from "@/lib/media/parts";
 import { retryAfterMsOf, type StopReason } from "@/lib/media/upload-answers";
 import type { CreateRefusal, CreateResult, Created, FetchFn, RunHooks, RunOutcome, StartJob } from "@/lib/uploads/types";
 
@@ -118,15 +118,16 @@ function outcomeOf(outcome: UploadOutcome): RunOutcome {
 }
 
 /**
- * Sends the created upload's parts through 3.1's uploadParts and maps how the run ended. done is
- * [] because every start in 3.2a is a new upload. A rejection, which only bad arguments give
- * (3.1's step 4), is let through for the controller to map.
+ * Sends the created upload's parts through 3.1's uploadParts and maps how the run ended. done is the
+ * parts the server holds, which uploadParts sends no more: [] for a new upload, and a stop's done for
+ * a Retry (plan task 3.2d1), so a Retry carries on rather than sending again. A rejection, which only
+ * bad arguments give (3.1's step 4), is let through for the controller to map.
  */
-export async function sendUpload(created: Created, job: StartJob, hooks: RunHooks): Promise<RunOutcome> {
+export async function sendUpload(created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[]): Promise<RunOutcome> {
   const outcome = await uploadParts({
     upload: {
       assetId: created.assetId, blob: job.file, sizeBytes: job.file.size,
-      partSize: created.partSize, maxParts: created.maxParts, done: [],
+      partSize: created.partSize, maxParts: created.maxParts, done,
     },
     // With the trailing slash (next.config.mjs:6): without it Next answers 308, redirect "error"
     // rejects that, and every call would end as offline. The id is a checked UUID, so it needs no encoding.

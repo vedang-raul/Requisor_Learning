@@ -8,8 +8,10 @@
 /** A checked playback session: what the player takes from the route's answer. */
 export type PlaybackSession = {
   /**
-   * The master playlist's path under a fresh token. A bearer credential: whoever holds it can play
-   * the video until expiresAt, so it is never logged, stored or shown (security review F2).
+   * The master playlist's path under a fresh token. A bearer credential: the token alone opens the
+   * playlists and the encrypted segments until expiresAt, never the key, which needs the same
+   * learner's session. On Safari's own path (task 4.3) it sits in the video's src, which native HLS
+   * needs. Otherwise it is never logged, stored or shown (security review F2).
    */
   readonly src: string;
   /** The poster route's path, or null when the render has no poster. */

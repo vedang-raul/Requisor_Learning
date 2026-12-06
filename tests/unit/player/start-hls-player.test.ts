@@ -4,10 +4,13 @@
 // request and on unmount is tested here. startHlsPlayer hands the work to the hls.js controller,
 // whose own behaviour is hls-controller.test.ts's. Here the controller is the real one, watched
 // through a stand-in that calls it, with attach-hls.test.ts's fake hls.js and a stand-in element
-// with listeners: Jest runs in node, with no DOM.
+// with listeners: Jest runs in node, with no DOM. Since task 4.3, where hls.js can't run and the
+// element plays HLS itself, it hands the element to Safari's own HLS instead, whose controller is
+// native-controller.test.ts's; the test of that hand-over uses native-video.ts's stand-in element.
 import { startHlsController, type Playback, type PlayerLink, type PlayerReport } from "@/lib/player/hls-controller";
 import { startHlsPlayer } from "@/lib/player/start-hls-player";
 import { PLAYLIST_SRC, destroys, fakeHls, type Step } from "./fixtures/fake-hls";
+import { FakeNativeVideo } from "./fixtures/native-video";
 
 // The real controller, watched, so a test sees what startHlsPlayer handed it and what came back.
 jest.mock("@/lib/player/hls-controller", () => {
@@ -19,9 +22,21 @@ const controller = jest.mocked(startHlsController);
 
 type Listening = readonly [type: string, listener: unknown];
 
-/** Stands in for the video element. Until it loads, the controller only adds and removes listeners. */
-function fakeVideo(): { readonly element: HTMLMediaElement; readonly listening: () => readonly string[] } {
+type FakeVideoElement = {
+  readonly element: HTMLMediaElement;
+  readonly listening: () => readonly string[];
+  /** The types canPlayType was asked about, in order. */
+  readonly asked: readonly string[];
+};
+
+/**
+ * Stands in for the video element. Until it loads, the hls.js controller only adds and removes
+ * listeners. canPlayType writes down the type it is asked about and gives the answer given: "", as
+ * a browser that can't play HLS itself gives, unless told otherwise.
+ */
+function fakeVideo(answer = ""): FakeVideoElement {
   let listeners: readonly Listening[] = [];
+  const asked: string[] = [];
   const element = {
     nodeName: "VIDEO",
     addEventListener: (type: string, listener: unknown): void => {
@@ -30,15 +45,36 @@ function fakeVideo(): { readonly element: HTMLMediaElement; readonly listening: 
     removeEventListener: (type: string, listener: unknown): void => {
       listeners = listeners.filter(([t, l]) => t !== type || l !== listener);
     },
+    canPlayType: (type: string): string => {
+      asked.push(type);
+      return answer;
+    },
   };
-  return { element: element as unknown as HTMLMediaElement, listening: () => listeners.map(([type]) => type) };
+  return { element: element as unknown as HTMLMediaElement, listening: () => listeners.map(([type]) => type), asked };
 }
 
-/** A link that writes down every report. Nothing here fails, so renewalDue is never asked. */
-function fakeLink(): { readonly link: PlayerLink; readonly reports: readonly PlayerReport[] } {
+// The type the playlist route sends, which the element is asked about (native-controller.test.ts
+// holds HLS_TYPE to it).
+const PLAYLIST_TYPE = "application/vnd.apple.mpegurl";
+
+type FakeLink = {
+  readonly link: PlayerLink;
+  readonly reports: readonly PlayerReport[];
+  /** The playback each report named, in order. */
+  readonly froms: readonly Playback[];
+};
+
+/**
+ * A link that writes down every report and the playback it named. Nothing here fails, so
+ * renewalDue is never asked.
+ */
+function fakeLink(): FakeLink {
   const reports: PlayerReport[] = [];
-  const link: PlayerLink = { carry: null, media: null, report: (report) => { reports.push(report); }, renewalDue: () => false };
-  return { link, reports };
+  const froms: Playback[] = [];
+  const link: PlayerLink = {
+    carry: null, media: null, report: (report, from) => { reports.push(report); froms.push(from); }, renewalDue: () => false,
+  };
+  return { link, reports, froms };
 }
 
 const START: Playback = { src: PLAYLIST_SRC, resume: "start" };
@@ -94,13 +130,16 @@ describe("startHlsPlayer", () => {
   // No startLoad among the steps: the controller waits for the manifest and the first play
   // (hls-controller.test.ts). The fake hls.js loads nothing by itself, so only the settings step
   // pins autoStartLoad off, which keeps real hls.js from loading on its own too (hls-options.ts).
+  // hls.js is asked twice whether it runs: here first, to pick Safari's own HLS where it can't
+  // (task 4.3), then by attachHls.
   it("attaches hls.js and hands React a cleanup that destroys the player, once however often it runs", () => {
     const { Hls, steps } = fakeHls();
     const video = fakeVideo();
     const { link } = fakeLink();
     const cleanup = startHlsPlayer(Hls, video.element, START, link);
     expect(withoutListeners(steps)).toEqual([
-      ["isSupported"], ["new", { enableWorker: false, autoStartLoad: false }], ["loadSource", PLAYLIST_SRC], ["attachMedia", video.element],
+      ["isSupported"], ["isSupported"], ["new", { enableWorker: false, autoStartLoad: false }], ["loadSource", PLAYLIST_SRC],
+      ["attachMedia", video.element],
     ]);
     expect(link.media).toBe(video.element);
     expect(destroys(steps)).toBe(0);
@@ -123,13 +162,50 @@ describe("startHlsPlayer", () => {
     expect(order).toEqual([["loadSource", PLAYLIST_SRC], ["destroy"], ["loadSource", next.src]]);
   });
 
-  // The container then shows "This video couldn't be played." (D8); Safari's native HLS is task 4.3.
-  it("starts nothing and hands React no cleanup where hls.js can't play, and says so", () => {
+  // iPhones before iOS 17.1 have neither MediaSource nor ManagedMediaSource, so hls.js can't run
+  // there, and Safari plays the playlist itself (task 4.3). The hls.js controller never starts. The
+  // request goes on as the very object the effect passed, since the reducer drops a report naming
+  // any other, and React gets the native controller's own cleanup.
+  it("hands the element to Safari's own HLS where hls.js can't run and the element can play HLS", () => {
     const { Hls, steps } = fakeHls({ supported: false });
-    const { link, reports } = fakeLink();
-    expect(startHlsPlayer(Hls, fakeVideo().element, START, link)).toBeUndefined();
+    const video = new FakeNativeVideo({ answer: "maybe" });
+    const { link, reports, froms } = fakeLink();
+    const cleanup = startHlsPlayer(Hls, video.element, START, link);
+    expect(cleanup).toBeInstanceOf(Function);
     expect(steps).toEqual([["isSupported"]]);
+    expect(controller).not.toHaveBeenCalled();
+    expect(video.asked).toEqual([PLAYLIST_TYPE]);
+    expect(video.getAttribute("src")).toBe(PLAYLIST_SRC);
+    expect(reports).toEqual([{ kind: "ready" }]);
+    expect(froms).toEqual([START]);
+    expect(froms[0]).toBe(START);
+    expect(link.media).toBe(video.element);
+    cleanup?.();
+    expect({ src: video.getAttribute("src"), media: link.media, listening: video.listening() })
+      .toEqual({ src: null, media: null, listening: [] });
+  });
+
+  // Where neither hls.js nor Safari's own HLS can play, the container shows "This video couldn't
+  // be played." (D8).
+  it("starts nothing and hands React no cleanup where neither hls.js nor the element can play, and says so", () => {
+    const { Hls, steps } = fakeHls({ supported: false });
+    const video = fakeVideo();
+    const { link, reports } = fakeLink();
+    expect(startHlsPlayer(Hls, video.element, START, link)).toBeUndefined();
+    expect(steps).toEqual([["isSupported"], ["isSupported"]]);
+    expect(video.asked).toEqual([PLAYLIST_TYPE]);
     expect(reports).toEqual([{ kind: "unsupported" }]);
+  });
+
+  // Desktop Safari and iPhones from iOS 17.1 answer "maybe" too, and must keep hls.js, so the
+  // element is asked only where hls.js can't run.
+  it("keeps hls.js first where both could play, and never asks the element", () => {
+    const { Hls } = fakeHls();
+    const video = fakeVideo("maybe");
+    const { link } = fakeLink();
+    startHlsPlayer(Hls, video.element, START, link);
+    expect(controller).toHaveBeenCalledTimes(1);
+    expect(video.asked).toEqual([]);
   });
 
   it("passes an attach error on, with the half-made player already destroyed", () => {

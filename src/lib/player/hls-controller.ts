@@ -18,12 +18,15 @@ export type Carry = { readonly time: number; readonly paused: boolean; readonly 
  * What the controller tells the player's container. refused and failed come from the first fatal
  * hls.js error (D3, D4), with the start of the fragment it came with, or null without one. Since
  * task 4.2.7a they can also come from a non-fatal refusal once hls.js has no rendition left.
+ * nativeError is the element's own error on Safari's native path (task 4.3, native-controller.ts),
+ * with where playback stood; it carries no status, since the element never gives one.
  */
 export type PlayerReport =
   | { readonly kind: "ready" | "play" | "playing" | "pause" | "ended" | "unsupported" }
   | { readonly kind: "buffered"; readonly start: number }
   | { readonly kind: "refused"; readonly status: HlsRefusalStatus; readonly at: number | null }
-  | { readonly kind: "failed"; readonly status: number | null; readonly at: number | null };
+  | { readonly kind: "failed"; readonly status: number | null; readonly at: number | null }
+  | { readonly kind: "nativeError"; readonly at: number | null };
 
 /**
  * The one object the container shares with every hls.js instance it starts (D6), so its fields are

@@ -2,9 +2,11 @@
 // browser's checks, then the length read, then U6 m's question for a lesson that already has a
 // video, then the draft save for a never-saved lesson, then the start. Each step waits for the one
 // before it, and nothing goes on once the wizard has closed. The steps are stand-ins that write down
-// each call, so the order is checked as a list.
+// each call, so the order is checked as a list. 3.2d1: an end card's pick names the upload it replaces.
+// 3.2d2: a create refused because another upload waits gives U6 k's conflict, holding the chosen file, and
+// "Replace it with this file" starts with it, replacing that upload, without reading or asking again.
 import type { LessonSaveOutcome } from "@/lib/courses/course-save";
-import { chooseVideo, retryChosen, type ChooseDeps } from "@/lib/uploads/choose-video";
+import { chooseVideo, replaceOther, retryChosen, type ChooseDeps } from "@/lib/uploads/choose-video";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
 import { openUploadsLines, START_REFUSED } from "@/lib/uploads/upload-words";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
@@ -13,6 +15,9 @@ import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 const LIMITS: LectureVideoLimits = Object.freeze({ maxUploadBytes: 5000, maxDurationSeconds: 1800 });
 const LESSON = "intro-course-lesson-1764936000000";
 const ASSET = "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607";
+const ENDED_ASSET = "8e7d6c5b-4a39-4281-9f0e-1d2c3b4a5968";
+const OTHER_ASSET = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
+const OTHER_STARTED = "2026-12-05T10:42:00.000Z";
 const SECONDS = 1500;
 const FILE = new File([new Uint8Array(3000)], "lecture.mp4", { type: "video/mp4" });
 const LESSONS = [
@@ -51,7 +56,7 @@ function setUp(over: Partial<ChooseDeps> = {}) {
     return { ok: true, assetId: ASSET };
   });
   const deps: ChooseDeps = {
-    limits: LIMITS, lessonId: LESSON, readSeconds, onLength, isOpen: () => open, askReplace: null, saveDraft, start, ...over,
+    limits: LIMITS, lessonId: LESSON, readSeconds, onLength, isOpen: () => open, askReplace: null, saveDraft, start, replaces: null, ...over,
   };
   return { deps, calls, close, readSeconds, onLength, askReplace, saveDraft, start };
 }
@@ -209,6 +214,79 @@ describe("choosing a video", () => {
     const refused = setUp();
     await expect(retryChosen({ file: new File(["x"], "notes.txt"), seconds: null }, refused.deps)).resolves.toEqual({ kind: "refused", refusal: { kind: "not_video" } });
     expect(refused.calls).toEqual([]);
+  });
+
+  it("a replacement sends replaces", async () => {
+    // An end card's pick names the upload that ended, so the create replaces it instead of meeting 409 upload_exists.
+    const replacing = setUp({ replaces: ENDED_ASSET, saveDraft: null });
+    await expect(chooseVideo(FILE, replacing.deps)).resolves.toEqual({ kind: "started", assetId: ASSET });
+    expect(replacing.start.mock.calls).toEqual([[{ lessonId: LESSON, file: FILE, container: "mp4", source: "file", replaces: ENDED_ASSET }]]);
+    // Try again carries it too.
+    const again = setUp({ replaces: ENDED_ASSET });
+    await retryChosen({ file: FILE, seconds: SECONDS }, again.deps);
+    expect(again.start.mock.calls[0][0].replaces).toBe(ENDED_ASSET);
+    // A plain pick names none, so a newer upload from elsewhere is never replaced silently.
+    const plain = setUp();
+    await chooseVideo(FILE, plain.deps);
+    expect(plain.start.mock.calls[0][0].replaces).toBeNull();
+  });
+
+  it("upload_exists gives the conflict; malformed extra keeps the line", async () => {
+    // The route's refusal (uploads/route.ts:89-94): the waiting upload's id and start, whoever's it is.
+    const extra = { assetId: OTHER_ASSET, status: "uploading", source: "file", createdAt: OTHER_STARTED, mine: false };
+    const exists = (fields: Record<string, unknown>): StartResult =>
+      ({ ok: false, refusal: refusal(409, "This lesson already has an upload in progress.", "upload_exists", fields) });
+    const conflict = { kind: "conflict", other: { assetId: OTHER_ASSET, createdAt: OTHER_STARTED }, chosen: { file: FILE, seconds: SECONDS } };
+    const run = setUp();
+    run.start.mockResolvedValueOnce(exists(extra));
+    const outcome = await chooseVideo(FILE, run.deps);
+    expect(outcome).toEqual(conflict);
+    // The very file chosen, for "Replace it with this file".
+    expect(outcome.kind === "conflict" && outcome.chosen.file).toBe(FILE);
+    // Try again's start gets it too.
+    const again = setUp();
+    again.start.mockResolvedValueOnce(exists({ ...extra, mine: true }));
+    await expect(retryChosen({ file: FILE, seconds: null }, again.deps)).resolves.toEqual({ ...conflict, chosen: { file: FILE, seconds: null } });
+    // An id that isn't a canonical UUID, or a start that isn't toISOString's form, or neither: the line, as before.
+    const malformed: readonly Record<string, unknown>[] = [
+      { ...extra, assetId: "not-a-uuid" }, { ...extra, assetId: OTHER_ASSET.toUpperCase() }, { ...extra, assetId: undefined },
+      { ...extra, createdAt: "2026-12-05 10:42" }, { ...extra, createdAt: 1764931320000 }, { ...extra, createdAt: undefined }, {},
+    ];
+    for (const fields of malformed) {
+      const each = setUp();
+      each.start.mockResolvedValueOnce(exists(fields));
+      await expect(chooseVideo(FILE, each.deps)).resolves.toEqual({ kind: "start_failed", message: START_REFUSED.inProgress });
+    }
+    // Not every 409: another code beside the same fields gives its own words.
+    const other = setUp();
+    other.start.mockResolvedValueOnce({ ok: false, refusal: refusal(409, "No.", "replaced", extra) });
+    await expect(chooseVideo(FILE, other.deps)).resolves.toEqual({ kind: "start_failed", message: START_REFUSED.failed });
+  });
+
+  it("replaceOther starts with replaces and asks nothing", async () => {
+    // U6 k's "Replace it with this file": the file the conflict held, replacing the upload that waits, with no
+    // second length read, fill or question (k asked already), whatever the wizard's own pick would send.
+    const run = setUp({ askReplace: jest.fn(async () => true), replaces: ENDED_ASSET, saveDraft: null });
+    await expect(replaceOther({ file: FILE, seconds: SECONDS }, OTHER_ASSET, run.deps)).resolves.toEqual({ kind: "started", assetId: ASSET });
+    expect(run.start.mock.calls).toEqual([[{ lessonId: LESSON, file: FILE, container: "mp4", source: "file", replaces: OTHER_ASSET }]]);
+    expect([run.readSeconds, run.onLength, run.deps.askReplace].map((fn) => (fn as jest.Mock).mock.calls.length)).toEqual([0, 0, 0]);
+    // A second 409 shows k again, for the newer upload.
+    const newer = "77777777-7777-4777-8777-777777777777";
+    const twice = setUp({ saveDraft: null });
+    twice.start.mockResolvedValueOnce({ ok: false, refusal: refusal(409, "In progress.", "upload_exists", { assetId: newer, createdAt: OTHER_STARTED }) });
+    await expect(replaceOther({ file: FILE, seconds: SECONDS }, OTHER_ASSET, twice.deps)).resolves.toEqual({
+      kind: "conflict", other: { assetId: newer, createdAt: OTHER_STARTED }, chosen: { file: FILE, seconds: SECONDS },
+    });
+    // The browser's checks still hold, and a closed wizard is told nothing more.
+    const refused = setUp();
+    await expect(replaceOther({ file: new File(["x"], "notes.txt"), seconds: null }, OTHER_ASSET, refused.deps)).resolves.toEqual({ kind: "refused", refusal: { kind: "not_video" } });
+    expect(refused.calls).toEqual([]);
+    const closing = setUp({ saveDraft: null });
+    closing.start.mockImplementationOnce(async () => {
+      closing.close();
+      return { ok: true, assetId: ASSET };
+    });
+    await expect(replaceOther({ file: FILE, seconds: SECONDS }, OTHER_ASSET, closing.deps)).resolves.toEqual({ kind: "closed" });
   });
 
   it("asks before replacing a lesson's video, only when the wizard says it has one (U6 m)", async () => {

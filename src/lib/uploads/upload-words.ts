@@ -4,8 +4,13 @@
 // recorder writes them. A refused size or length rounds up and a cap rounds down, so a refused file never
 // reads as within the cap. Apostrophes are straight, as the mock writes them. 3.2b2 adds U4's started
 // line, U6 m's question, and the words for a start the server refused with no card of its own. 3.2c adds
-// U4's and U5's lines for what learners keep.
+// U4's and U5's lines for what learners keep. 3.2d1 adds U2's Cancel upload, U6 d, e, h and l, and the
+// composed cards and lines C1 to C9 for how this tab's upload ended, which the product owner may veto;
+// and U2's time left counts only the bytes sent since the run began, so it stays right after a Retry.
+// 3.2d2 adds U6 g, U6 k with its hand-built clock (C16, C17), U6 b after processing (C18), Try again's red
+// lines (C10 to C15), U4's and U5's buttons, and U5b's line and Cancel for U4 beside a ready live video.
 import { formatClock } from "@/lib/courses/transcript";
+import { RENDER_CONFLICTS, type RenderOutcome } from "@/lib/media/render-request";
 import type { CreateRefusal } from "@/lib/uploads/types";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 
@@ -52,10 +57,23 @@ export const capLengthText = (seconds: number): string => lengthWords(Math.max(1
 export const limitsLine = (limits: LectureVideoLimits): string =>
   `MP4, MOV, WebM or MKV, up to ${capLengthText(limits.maxDurationSeconds)} and ${capSizeText(limits.maxUploadBytes)}.`;
 
+/** U6 b's second line: the cap, and what to do. */
+const tooLongNextLine = (limits: LectureVideoLimits): string =>
+  `Videos can be up to ${capLengthText(limits.maxDurationSeconds)}. Trim it in your editing app, or split it into two lessons.`;
+
 /** U6 b: a video whose stated length is over the cap. */
 export const tooLongLines = (seconds: number, limits: LectureVideoLimits): readonly string[] => [
   `This video is ${videoLengthText(seconds)} long.`,
-  `Videos can be up to ${capLengthText(limits.maxDurationSeconds)}. Trim it in your editing app, or split it into two lessons.`,
+  tooLongNextLine(limits),
+];
+
+/**
+ * U6 b after processing found the video too long (plan task 3.2d2, decision 9): the status read sends no
+ * length, so C18's first line names the cap, as U1's line writes it, before U6 b's second line.
+ */
+export const tooLongAfterLines = (limits: LectureVideoLimits): readonly string[] => [
+  `This video is longer than ${capLengthText(limits.maxDurationSeconds)}.`,
+  tooLongNextLine(limits),
 ];
 
 /** U6 c: a file over the size cap. */
@@ -71,8 +89,8 @@ export function fileLine(sizeBytes: number | null, seconds: number | null): stri
   return [size, length].filter(Boolean).join(DOT);
 }
 
-/** An upload under way, as the progress line reads it. */
-export type UploadProgress = { readonly sizeBytes: number; readonly uploadedBytes: number; readonly startedAt: number };
+/** An upload under way, as the progress line reads it. startBytes is what the run began with: 0 when left out, as for a first run. */
+export type UploadProgress = { readonly sizeBytes: number; readonly uploadedBytes: number; readonly startedAt: number; readonly startBytes?: number };
 
 /**
  * How far the upload has got, in whole percent, for the progress line and U2's progress bar. Floored,
@@ -83,16 +101,18 @@ export const uploadedPercent = ({ sizeBytes, uploadedBytes }: Pick<UploadProgres
   Math.floor((uploadedBytes * 100) / sizeBytes);
 
 /**
- * U2: how far the upload has got, with uploadedPercent's percent. The time left comes from the speed so
- * far (U2's note), to the nearest minute and at least one, and shows only after 5 seconds and once bytes
- * have gone up, when that speed means something. Once every byte is sent it shows no time left: the run
+ * U2: how far the upload has got, with uploadedPercent's percent. The time left comes from this run's speed
+ * so far (U2's note), counting only the bytes sent since it began, so a Retry's held parts don't make it
+ * look fast; to the nearest minute and at least one. It shows only after 5 seconds and once bytes have gone
+ * up in this run, when that speed means something. Once every byte is sent it shows no time left: the run
  * may still be finishing (the complete call).
  */
-export function progressLine({ sizeBytes, uploadedBytes, startedAt }: UploadProgress, now: number): string {
+export function progressLine({ sizeBytes, uploadedBytes, startedAt, startBytes = 0 }: UploadProgress, now: number): string {
   const line = `${uploadedPercent({ sizeBytes, uploadedBytes })}%${DOT}${sizeText(uploadedBytes)} of ${sizeText(sizeBytes)}`;
   const elapsed = now - startedAt;
-  if (elapsed < TIME_LEFT_AFTER_MS || uploadedBytes <= 0 || uploadedBytes >= sizeBytes) return line;
-  const minutesLeft = Math.max(1, Math.round(((sizeBytes - uploadedBytes) * elapsed) / uploadedBytes / 60_000));
+  const sent = uploadedBytes - startBytes;
+  if (elapsed < TIME_LEFT_AFTER_MS || sent <= 0 || uploadedBytes >= sizeBytes) return line;
+  const minutesLeft = Math.max(1, Math.round(((sizeBytes - uploadedBytes) * elapsed) / sent / 60_000));
   return `${line}${DOT}about ${plural(minutesLeft, "minute")} left`;
 }
 
@@ -131,6 +151,7 @@ export const CHOOSE_FRAME = Object.freeze({
 export const UPLOADING_FRAME = Object.freeze({
   chip: "Uploading",
   progressLabel: "Upload progress",
+  cancel: "Cancel upload",
   draftMade: "This lesson was saved as a draft, so the video can be added to it.",
   keepOpen: "Keep this tab open until the upload finishes. You can carry on with the other steps while it runs.",
 });
@@ -177,6 +198,171 @@ export const DRAFT_FAILED_CARD = Object.freeze({
 
 /** U6 j's variant: the draft's save found the course changed in another tab (the course save's 409). */
 export const COURSE_CHANGED_CARD = Object.freeze({ title: "This course was changed in another tab.", body: "Reload it, then choose the file again.", reload: "Reload course" });
+
+/** U6 d: this tab's upload stopped, in U2's box, with Retry and U2's Cancel upload. C1 words a stop the server caused. */
+export const STOPPED_FRAME = Object.freeze({
+  chip: "Stopped",
+  progressLabel: UPLOADING_FRAME.progressLabel,
+  connection: "The upload stopped because the connection dropped.",
+  server: "The upload stopped because of a problem on the server.",
+  retry: "Retry",
+  cancel: UPLOADING_FRAME.cancel,
+});
+
+/** U6 d's second line: where Retry carries on from, the share of the upload the server holds. */
+export const retryLine = (percent: number): string => `Retry carries on from ${percent}%.`;
+
+/** U6 e, drawn in U6 d's box with Retry only (C2): a Cancel's DELETE would be refused while signed out. */
+export const signedOutLines = (percent: number): readonly string[] => [
+  "You were signed out, so the upload stopped.",
+  `Sign in again in a new tab, then come back and press Retry. It carries on from ${percent}%.`,
+];
+
+/** U6 l: another tab, another browser or the recorder put a newer video on the lesson. */
+export const REPLACED_CARD = Object.freeze({
+  title: "This upload stopped because a newer video was added to this lesson, from another tab, another browser or the recorder.",
+  ok: "OK",
+});
+
+// What U6 h calls the video each extension names: the mock's MP4, and C8's other three. A Map, so a name
+// such as "x.constructor" finds nothing on the prototype.
+const CONTAINER_WORDS: ReadonlyMap<string, string> = new Map([["mp4", "an MP4 video"], ["mov", "a MOV video"], ["webm", "a WebM video"], ["mkv", "an MKV video"]]);
+
+/**
+ * U6 h: the server's check found the file isn't the video its name says. The extension is read from the
+ * name as containerOf reads it (video-file.ts) and shown as it is written; C8 words a name with none of
+ * the four.
+ */
+export function wrongFileLines(fileName: string): readonly string[] {
+  const dot = fileName.lastIndexOf(".");
+  const extension = dot > 0 ? fileName.slice(dot + 1) : "";
+  const named = CONTAINER_WORDS.get(extension.toLowerCase());
+  return [
+    "This file isn't the video it says it is.",
+    named === undefined
+      ? "Its contents aren't the kind of video its name says, so it was removed. Choose the original file."
+      : `It's named .${extension}, but its contents aren't ${named}, so it was removed. Choose the original file.`,
+  ];
+}
+
+/** C3: the server rejected the upload for a reason other than its type. */
+export const REJECTED_CARD = Object.freeze({ title: "The server refused this upload, so it was removed.", body: "Choose the file again to start over.", choose: "Choose file" });
+
+/** C4: storage no longer holds the upload; the first line is the route's own (complete/route.ts:126). */
+export const GONE_CARD = Object.freeze({ title: "This upload is no longer in storage.", body: "Choose the file again to start over.", choose: "Choose file" });
+
+/** C5: the tutor may no longer upload for this lesson. */
+export const NOT_ALLOWED_CARD = Object.freeze({
+  title: "You can no longer upload for this lesson, so the upload stopped.",
+  body: "Ask your university's admin to check your access.",
+  ok: "OK",
+});
+
+/** C6: any other end: the lesson or the upload missing, storage refusing a part, or a fault on either side. */
+export const ENDED_CARD = Object.freeze({ title: "The upload stopped because of a problem.", body: "Choose the file again to start over.", choose: "Choose file" });
+
+/** C7: this tab's run met the 3-day limit, in U3's expired words, as an amber card. */
+export const EXPIRED_CARD = Object.freeze({ title: "This upload started more than 3 days ago and can't carry on.", body: "Choose the file again.", choose: "Choose file" });
+
+/** C9: Cancel upload refused, in the wizard's red line, keyed by the controller's answer. */
+export const DISCARD_REFUSED = Object.freeze({
+  live: "This video is already live, so it can't be cancelled.",
+  signed_out: "You were signed out, so the upload wasn't cancelled. Sign in again in a new tab, then try again.",
+  failed: "Couldn't cancel the upload just now. Check your connection, then try again.",
+});
+
+/** U4's and U5's buttons (plan task 3.2d2). */
+export const VIDEO_BUTTONS = Object.freeze({ replace: "Replace video", remove: "Remove" });
+
+/**
+ * U5b's line and its Cancel, which U4 shows for an uploaded-video lesson beside its ready live video while U5b
+ * waits (decision 10, the product owner's ruling): Remove would read as removing the live video.
+ */
+export const REPLACEMENT_FRAME = Object.freeze({ switches: "Learners switch to the new video when it's ready.", cancel: "Cancel" });
+
+/** U6 g: the video failed to process, in its box, with Try again first. */
+export const FAILED_FRAME = Object.freeze({
+  chip: "Failed",
+  title: "Couldn't prepare this video.",
+  body: "Try again. If it fails again, export it from your editing app as an MP4 and upload that.",
+  tryAgain: "Try again",
+  chooseAnother: "Choose another file",
+});
+
+/** U6 k's buttons; its line is conflictLine's. */
+export const CONFLICT_CARD = Object.freeze({ replace: "Replace it with this file", keep: "Keep the other one" });
+
+const MONTHS: readonly string[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A time of day as the mocks write it, built by hand (decision 8): hours 1 to 12, minutes padded, am or pm, in local time. */
+export function clockText(at: number): string {
+  const date = new Date(at);
+  const hours = date.getHours();
+  return `${hours % 12 === 0 ? 12 : hours % 12}:${String(date.getMinutes()).padStart(2, "0")} ${hours < 12 ? "am" : "pm"}`;
+}
+
+/** A day as the mocks write it, "Nov 18", in local time. */
+export function dayText(at: number): string {
+  const date = new Date(at);
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+/** Whether two times fall on the same day in local time. */
+const sameDay = (one: number, other: number): boolean => new Date(one).toDateString() === new Date(other).toDateString();
+
+/** The day after the given time's, at the same time, in local time. */
+function nextDay(at: number): number {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, date.getHours(), date.getMinutes()).getTime();
+}
+
+/** U6 k: when the other upload started, with C16's am or pm, and C17's date when that wasn't today. */
+export function conflictLine(createdAt: string, now: number): string {
+  const at = Date.parse(createdAt);
+  const day = sameDay(at, now) ? "" : `on ${dayText(at)} `;
+  return `Another upload for this lesson started ${day}at ${clockText(at)}, in another tab, another browser or the recorder.`;
+}
+
+/** C10, C11, C13, C14 and C15: Try again refused, in the wizard's red line (decision 4). C12 is waitLine's. */
+export const TRY_AGAIN_REFUSED = Object.freeze({
+  notAllowed: "You can no longer upload for this lesson, so it wasn't tried again. Ask your university's admin to check your access.",
+  signedOut: "You were signed out, so the video wasn't tried again. Sign in again in a new tab, then press Try again.",
+  tooOften: "Too many tries just now. Wait a minute, then press Try again.",
+  noAnswer: "Couldn't reach the server, so the video wasn't tried again. Check your connection, then press Try again.",
+  failed: "The video couldn't be tried again because of a problem on the server. Wait a minute, then press Try again.",
+});
+
+/**
+ * C12: when Try again may go again, modelled on editor.html E4's line, for the route's limiter and plan 1083's daily
+ * limit. The wait's end goes up to the next whole minute, so the minute named never comes before it ends.
+ */
+function waitLine(end: number, now: number): string {
+  const until = Math.ceil(end / 60_000) * 60_000;
+  const day = sameDay(until, now) ? "today" : sameDay(until, nextDay(now)) ? "tomorrow" : `on ${dayText(until)}`;
+  return `You can try again ${day} at ${clockText(until)}.`;
+}
+
+/**
+ * Try again's red line, or null when the tab says it: a render that started (U4) or whose job couldn't start
+ * (U6 g again), a 409 the status read the controller makes at once shows, or a call the provider gave up as it
+ * went away.
+ */
+export function tryAgainLine(outcome: RenderOutcome, now: number): string | null {
+  switch (outcome.kind) {
+    case "started":
+    case "failed":
+    case "aborted":
+      return null;
+    case "offline":
+      return TRY_AGAIN_REFUSED.noAnswer;
+    case "rate_limited":
+      return outcome.retryAfterMs === null ? TRY_AGAIN_REFUSED.tooOften : waitLine(now + outcome.retryAfterMs, now);
+    case "refused":
+      if (RENDER_CONFLICTS.includes(outcome.reason)) return null;
+      if (outcome.reason === "forbidden") return TRY_AGAIN_REFUSED.notAllowed;
+      return outcome.reason === "signed_out" ? TRY_AGAIN_REFUSED.signedOut : TRY_AGAIN_REFUSED.failed;
+  }
+}
 
 /** U6 m: asked before a file replaces a lesson's video, as the app's confirm box, Cancel first. */
 export const REPLACE_QUESTION = Object.freeze({

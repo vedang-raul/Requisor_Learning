@@ -1,7 +1,8 @@
 // Attaches hls.js to a video element (plan task 4.1). The hls.js class comes in as an argument,
 // so this module never loads hls.js: only the player component does, and only its loader names
 // that component, inside next/dynamic with ssr: false (tests/unit/player/player-boundary.test.ts).
-// Where hls.js can't play, it says so and leaves the element alone; Safari's native HLS is task 4.3.
+// Where hls.js can't play, it says so and leaves the element alone; before it is called there,
+// start-hls-player.ts tries Safari's own HLS (native-controller.ts, task 4.3).
 import { hlsOptions, type HlsPlayerOptions } from "./hls-options";
 
 /**

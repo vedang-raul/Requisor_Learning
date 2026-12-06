@@ -13,6 +13,7 @@ import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { GET as getPoster, runtime as posterRuntime } from "@/app/api/media/lessons/[lessonId]/poster/route";
 import { GET as startSession, runtime as sessionRuntime } from "@/app/api/media/lessons/[lessonId]/playback/route";
+import { mediaEdit } from "@/lib/server/media/playback-links";
 import { verifyPlaybackToken } from "@/lib/server/media/playback-token";
 import { readPlaybackSession } from "@/lib/player/playback-session";
 import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watchRow } from "./fixtures/authorization";
@@ -169,7 +170,7 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
   const NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
   const sessionOf = async (response: Response): Promise<Record<string, unknown>> => response.json() as Promise<Record<string, unknown>>;
 
-  it("starts a session: the master playlist under a fresh token, the poster route, no captions yet, the expiry and the version", async () => {
+  it("starts a session: the master playlist under a fresh token, the poster route, no captions yet, the expiry, the version and the edit", async () => {
     jest.spyOn(Date, "now").mockReturnValue(NOW);
     answerPool();
     const response = await call(startSession);
@@ -183,6 +184,7 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     expect(session).toEqual({
       src: `/api/media/play/${token}/master.m3u8`, poster: `/api/media/lessons/${LESSON}/poster/`, captions: [],
       expiresAt: new Date(NOW + 600_000).toISOString(), version: expect.stringMatching(/^[0-9a-f]{16}$/),
+      edit: mediaEdit(RENDER_ID),
     });
     // The player's own reader takes this answer: a field renamed here and above together would pass
     // this file while every session failed in the player.
@@ -211,6 +213,17 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     const before = await versionWith({});
     expect(await versionWith({ render_id: EDIT_RENDER_ID, content_key_wrapped: Buffer.alloc(45, 1) })).toBe(before);
     expect(await versionWith({ asset_id: REPLACEMENT_ASSET_ID })).not.toBe(before);
+  });
+
+  // The version stays across an edit, so the player tells an edit from a renewal by this value.
+  it("the session's edit changes when an edit makes another render live, and stays for the same render", async () => {
+    const editWith = async (live: Record<string, unknown>): Promise<unknown> => {
+      answerPool({ live: liveRow(live) });
+      return (await sessionOf(await call(startSession))).edit;
+    };
+    const before = await editWith({});
+    expect(await editWith({})).toBe(before);
+    expect(await editWith({ render_id: EDIT_RENDER_ID, content_key_wrapped: Buffer.alloc(45, 1) })).not.toBe(before);
   });
 
   it("offers no poster, and logs nothing, when the render has none", async () => {

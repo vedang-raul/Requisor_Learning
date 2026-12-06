@@ -227,7 +227,8 @@ function onBuffered(state: PlayerState, start: number): PlayerState {
  * A refused link, or a 0 counted as one (D3, D4); either way that hls.js instance has stopped
  * loading. While a request is out, its answer brings new links, so the refusal only marks hls.js
  * halted. Otherwise it asks for one new session, unless a refusal already asked since the last
- * buffered fragment, or this one is at the same place: then P4 a, instead of a loop.
+ * buffered fragment, or this one is at the same place: then P4 a, instead of a loop. Safari's own
+ * player's error counts as one too (task 4.3), with where playback stood as its place.
  */
 function onRefusal(state: PlayerState, at: number | null): PlayerState {
   if (state.request !== null) return update(state, { halted: true });
@@ -246,7 +247,8 @@ function onRefusal(state: PlayerState, at: number | null): PlayerState {
  * but a new session's answer; with nothing to play, hls.js has been stopped, and null matches no
  * report at all. A 403 goes through the refusal rule, and so does a 0, but only when the renewal is
  * due or the session has expired (D3); every other refusal or failure maps through errorForStatus,
- * as the session's answers do.
+ * as the session's answers do. A native error always goes through the refusal rule (task 4.3): it
+ * carries no status, so the one new session's answer tells the causes apart.
  */
 function onReport(state: PlayerState, { report, from, at }: PlayerReportAction): PlayerState {
   if (from !== state.playback) return state;
@@ -272,6 +274,8 @@ function onReport(state: PlayerState, { report, from, at }: PlayerReportAction):
       return report.status === 0 && renewalDueOrExpired(state, at) ? onRefusal(state, report.at) : toError(state, errorForStatus(report.status));
     case "unsupported":
       return toError(state, "a");
+    case "nativeError":
+      return onRefusal(state, report.at);
   }
 }
 

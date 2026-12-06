@@ -13,11 +13,12 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   video is replaced while someone watches, it starts again from the beginning with the note "This
   video was updated, so it starts from the beginning."; if it can't play, a plain message says
   why, with one button to try again or sign in, and when the video waits for fresh playback links
-  that don't come within 20 seconds, it shows that message instead of spinning for ever; if it can
-  no longer play because the lesson itself changed, it shows what the lesson is now, with the note
-  "This lesson was updated." above a YouTube video, reading or code lesson. Playback needs the media
-  pipeline on (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right
-  now. No database change.
+  that don't come within 20 seconds, it shows that message instead of spinning for ever; if it
+  can no longer play because the lesson itself changed, it shows what the lesson is now, with the
+  note "This lesson was updated." above a YouTube video, reading or code lesson. On iPhones older
+  than iOS 17.1 it plays in Safari's own player. Playback needs the media pipeline on
+  (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right now. No
+  database change.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
   Record. Choosing or dropping a video file checks its type, size and length in the browser,
@@ -25,16 +26,23 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   shows the upload's progress, its processing and the ready video, and the other steps stay
   usable while it runs. Choosing a file for a lesson that already has a video first asks "Replace
   the current video?", and a file or upload that is refused says what happened and what to do
-  next. While a lecture video uploads, closing or reloading the tab, or a link that loads a new
-  page, first brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone and
-  iPad Safari never show it). Logging out from the menu still stops the upload without asking.
-  While a lesson's uploaded video is still uploading or processing, saving the lesson keeps what
-  learners see now, its YouTube video or its text, and the Upload video tab says so. Once the
-  video is ready, the tab asks for one more save, which switches a text or code lesson to the
-  video. A ready uploaded video counts as the lesson's video when publishing; while a lesson's
-  first video is still on its way, the publish step shows "Video (still processing)" and asks for
-  the lesson to be saved as a draft until it is ready. With lecture video off, step 2 and the
-  publish step look and save as before. No database change.
+  next. If an upload stops, the tab says why and offers Retry, which carries on from the parts
+  already sent, and Cancel upload. It also says when the server refused the file once it was
+  sent, or when a newer video replaced the upload. A video that failed to process can be tried
+  again. A video can be replaced, after a question when learners would switch, and one still
+  processing can be removed. When another upload for the lesson is waiting, the tab asks before
+  replacing it. A video found to be too long while processing says so. While a lecture video
+  uploads, closing or reloading the tab, or a link that loads a new page, first brings up the
+  browser's own "Leave site?" warning (on desktop browsers; iPhone and iPad Safari never show
+  it). Logging out from the menu still stops the upload without asking. While a lesson's uploaded
+  video is still uploading or processing, saving the lesson keeps what learners see now, its
+  YouTube video or its text, and the Upload video tab says so. Once the video is ready, the tab
+  asks for one more save, which switches a text or code lesson to the video. A ready uploaded
+  video counts as the lesson's video when publishing; while a lesson's first video is still on
+  its way, the publish step shows "Video (still processing)" and asks for the lesson to be saved
+  as a draft until it is ready. A video upload counts as activity, so you stay signed in until it
+  finishes. With lecture video off, step 2 and the publish step look and save as before. No
+  database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
@@ -105,6 +113,9 @@ given for every refused attach and for nothing else (additive; the app also crea
 first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 ### Fixed
+- **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
+  the recorder is recording or paused, no open tab signs you out for inactivity, and your sign-in
+  is renewed every 10 minutes. No database change.
 - **Course editor after a lesson save** (tutors): saving a lesson no longer reloads the whole
   course editor. The "added to the course" note now shows, a failed quiz or rubric save keeps the
   lesson form open with its message (unless that save moved the lesson to another module), and

@@ -42,8 +42,10 @@ const made = jest.mocked(createUploadsController);
 const TUTOR: UserState = { id: 7, name: "Ada", email: "ada@example.edu", role: "tutor" };
 
 /** A controller over the fixture's hand-driven store, with spies for the rest. */
-const controllerOver = (source: UploadsByHand): UploadsController =>
-  ({ subscribe: source.subscribe, getSnapshot: source.getSnapshot, start: jest.fn(), watchLesson: jest.fn(), dispose: jest.fn() });
+const controllerOver = (source: UploadsByHand): UploadsController => ({
+  subscribe: source.subscribe, getSnapshot: source.getSnapshot, start: jest.fn(), watchLesson: jest.fn(), retry: jest.fn(), discard: jest.fn(),
+  dismiss: jest.fn(), retryRender: jest.fn(), dispose: jest.fn(),
+});
 
 /** Renders the provider as a server would, and gives the one effect it asked for: the owner effect. */
 function ownerEffect(): AskedEffect {

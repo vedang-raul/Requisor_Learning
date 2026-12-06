@@ -1,9 +1,10 @@
 "use client";
 
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { RenderOutcome } from "@/lib/media/render-request";
 import { useStore } from "@/lib/store";
 import { warnWhileSending, type LeaveTarget } from "@/lib/uploads/leave-warning";
-import type { StartJob, StartResult, UploadsController, UploadsDependencies, UploadsState } from "@/lib/uploads/types";
+import type { DiscardResult, StartJob, StartResult, UploadsController, UploadsDependencies, UploadsState } from "@/lib/uploads/types";
 import { createUploadsController } from "@/lib/uploads/uploads-controller";
 import { uploadsOwnerOf } from "@/lib/uploads/uploads-store";
 
@@ -57,11 +58,18 @@ export function UploadsProvider({ children }: { readonly children: ReactNode }) 
   return <UploadsContext.Provider value={controller}>{children}</UploadsContext.Provider>;
 }
 
-/** What useUploads gives: the uploads state, and the controller's start and watchLesson. */
+/**
+ * What useUploads gives: the uploads state, and the controller's start and watchLesson, its Retry, Cancel upload
+ * and OK (plan task 3.2d1), and its Try again on a failed video (plan task 3.2d2).
+ */
 export type Uploads = {
   readonly state: UploadsState;
   readonly start: (job: StartJob) => Promise<StartResult>;
   readonly watchLesson: (lessonId: string) => () => void;
+  readonly retry: (assetId: string) => boolean;
+  readonly discard: (assetId: string, lessonId: string) => Promise<DiscardResult>;
+  readonly dismiss: (assetId: string) => void;
+  readonly retryRender: (assetId: string, lessonId: string) => Promise<RenderOutcome>;
 };
 
 // A hook can't be skipped, so with no controller the store hook gets these.
@@ -75,7 +83,10 @@ export function useUploads(): Uploads | null {
   const state = useSyncExternalStore(controller?.subscribe ?? subscribeToNothing, getSnapshot, getSnapshot);
   // One object per state, so a caller can list it in effect deps.
   return useMemo(
-    () => (controller === null || state === null ? null : { state, start: controller.start, watchLesson: controller.watchLesson }),
+    () => (controller === null || state === null ? null : {
+      state, start: controller.start, watchLesson: controller.watchLesson, retry: controller.retry, discard: controller.discard, dismiss: controller.dismiss,
+      retryRender: controller.retryRender,
+    }),
     [controller, state],
   );
 }

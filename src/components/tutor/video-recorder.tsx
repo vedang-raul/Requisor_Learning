@@ -10,6 +10,7 @@ import { defaultScriptMinutes, followSpeech, lessonBriefKey, normalizeWord, pars
 import { lessonBrief } from "@/lib/courses/lesson-brief";
 import { cn } from "@/lib/utils";
 import { askConfirm } from "@/components/ui/confirm-dialog";
+import { useSessionHold } from "@/lib/session/session-holds";
 
 /**
  * Lesson recording. The wizard's Record tab (RecordStudio) opens the recorder
@@ -493,6 +494,9 @@ export function VideoRecorder({
     const timer = setInterval(() => { secondsRef.current += 1; setSeconds(secondsRef.current); }, 1000);
     return () => clearInterval(timer);
   }, [phase]);
+
+  // The take lives only in this tab's memory, so recording and pausing keep the session alive (plan 3.4).
+  useSessionHold(phase === "recording" || phase === "paused");
 
   function track(stream: MediaStream) {
     cleanupRef.current.push(() => stream.getTracks().forEach((t) => t.stop()));

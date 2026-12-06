@@ -75,6 +75,10 @@ jest.mock("@/lib/uploads/uploads-controller", () => ({
     getSnapshot: jest.fn(() => null),
     start: jest.fn(),
     watchLesson: jest.fn(),
+    retry: jest.fn(),
+    discard: jest.fn(),
+    dismiss: jest.fn(),
+    retryRender: jest.fn(),
     dispose: jest.fn(),
   })),
 }));
@@ -136,8 +140,10 @@ function lastOf<T>(calls: readonly T[]): T {
 }
 
 /** A controller of the test's own, as a later owner's effect would make. */
-const otherController = (): UploadsController =>
-  ({ subscribe: jest.fn(), getSnapshot: jest.fn(), start: jest.fn(), watchLesson: jest.fn(), dispose: jest.fn() });
+const otherController = (): UploadsController => ({
+  subscribe: jest.fn(), getSnapshot: jest.fn(), start: jest.fn(), watchLesson: jest.fn(), retry: jest.fn(), discard: jest.fn(), dismiss: jest.fn(),
+  retryRender: jest.fn(), dispose: jest.fn(),
+});
 
 beforeEach(() => {
   made.mockClear();
@@ -228,9 +234,10 @@ describe("UploadsProvider, with its effect run by hand", () => {
   });
 
   it("useUploads gives the controller's state inside the provider and null outside", () => {
-    const state: UploadsState = { uploads: {}, lessons: {}, watching: { "intro-course-lesson-1": 1 }, pausedUntil: 0 };
+    const state: UploadsState = { uploads: {}, lessons: {}, watching: { "intro-course-lesson-1": 1 }, pausedUntil: 0, renders: {} };
     const controller: UploadsController = {
-      subscribe: () => () => undefined, getSnapshot: () => state, start: jest.fn(), watchLesson: jest.fn(), dispose: jest.fn(),
+      subscribe: () => () => undefined, getSnapshot: () => state, start: jest.fn(), watchLesson: jest.fn(), retry: jest.fn(), discard: jest.fn(),
+      dismiss: jest.fn(), retryRender: jest.fn(), dispose: jest.fn(),
     };
     let seen: unknown = "not rendered";
     const Probe = (): null => {
@@ -247,9 +254,12 @@ describe("UploadsProvider, with its effect run by hand", () => {
     const unsubscribe = outside.subscribe(() => undefined);
     expect([typeof unsubscribe, unsubscribe()]).toEqual(["function", undefined]);
     renderToStaticMarkup(createElement(UploadsContext.Provider, { value: controller }, createElement(Probe)));
-    const uploads = seen as { state: unknown; start: unknown; watchLesson: unknown };
-    expect(Object.keys(uploads)).toEqual(["state", "start", "watchLesson"]);
+    const uploads = seen as { state: unknown; start: unknown; watchLesson: unknown; retry: unknown; discard: unknown; dismiss: unknown; retryRender: unknown };
+    // Retry, Cancel upload and OK reach the controller's own functions (plan task 3.2d1), and so does Try again (3.2d2).
+    expect(Object.keys(uploads)).toEqual(["state", "start", "watchLesson", "retry", "discard", "dismiss", "retryRender"]);
+    expect(uploads.retryRender).toBe(controller.retryRender);
     expect([uploads.state === state, uploads.start === controller.start, uploads.watchLesson === controller.watchLesson]).toEqual([true, true, true]);
+    expect([uploads.retry === controller.retry, uploads.discard === controller.discard, uploads.dismiss === controller.dismiss]).toEqual([true, true, true]);
     // A browser subscribes to the controller and reads its snapshot after the first render, which a
     // server render never does, so what the hook was handed is checked instead.
     const inside = lastOf(mockStoreHooks);

@@ -5,104 +5,16 @@
 // run on Jest's fake timers and count the live ones. fetch is a stand-in that writes down each
 // call and, as fetch does, rejects once its signal aborts. The runner is a stand-in too: the test
 // settles each upload and holds the hooks it was given; run-upload.test.ts covers the real one.
+// 3.2d1 adds Retry, which runs a stopped upload's kept job again from the parts the server holds,
+// Cancel upload's DELETE, which the controller sends before it aborts the run, and OK on an end card.
 import { createUpload as realCreateUpload } from "@/lib/uploads/run-upload";
-import type {
-  CreateRefusal, CreateResult, Created, FetchFn, LessonStatus, PendingUpload, RunHooks, RunOutcome, RunUpload, StartJob,
-  StartResult, UploadsDependencies,
-} from "@/lib/uploads/types";
+import type { CreateRefusal, CreateResult, PendingUpload, RunOutcome, RunUpload, StartResult } from "@/lib/uploads/types";
 import { CREATE_LIMIT_MS, createUploadsController, PROGRESS_MS, READ_LIMIT_MS } from "@/lib/uploads/uploads-controller";
 import { POLL_MS } from "@/lib/uploads/uploads-store";
-
-const LESSON = "intro-course-lesson-1";
-const OTHER_LESSON = "intro-course-lesson-2";
-const THIRD_LESSON = "intro-course-lesson-3";
-const LESSON_PATH = "/api/media/lessons/intro-course-lesson-1/";
-const OTHER_PATH = "/api/media/lessons/intro-course-lesson-2/";
-const ASSETS: readonly string[] = [
-  "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607", "8e7d6c5b-4a39-4281-9f0e-1d2c3b4a5968", "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718",
-];
-const [ASSET, OTHER_ASSET] = ASSETS;
-// Friday 4 December 2026, 12:00:00 UTC.
-const T = Date.UTC(2026, 11, 4, 12, 0, 0);
-const SIZE = 3000;
-const FILE = new File([new Uint8Array(SIZE)], "lecture.mp4", { type: "video/mp4" });
-const JOB: StartJob = { lessonId: LESSON, file: FILE, container: "mp4", source: "file", replaces: null };
-const LOCKS = { request: jest.fn(), query: jest.fn() } as unknown as LockManager;
-
-const PENDING: PendingUpload = {
-  assetId: ASSET, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
-  sizeBytes: SIZE, uploadedBytes: SIZE, createdAt: "2026-12-04T11:59:00.000Z", expired: false, mine: true,
-};
-const statusWith = (pending: PendingUpload | null): LessonStatus =>
-  ({ lesson: { title: "Week 1", courseTitle: "Intro" }, live: null, pending });
-const createdFor = (assetId: string): Created => ({ assetId, partSize: 16 * 1024 * 1024, maxParts: 10_000, partCount: 1 });
-const NOT_STARTED = { ok: false, refusal: null };
-const STOPPED: RunOutcome = { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [] };
-
-type FetchCall = { readonly url: string; readonly init: RequestInit };
-/** What a read gets: a Response, an error to reject with, or null to hold it until the test answers it. */
-type Answer = Response | Error | null;
-
-/** A stand-in for fetch: it writes down each call, answers it as the test says, and rejects once its signal aborts. */
-function fakeFetch(answer: (url: string) => Answer) {
-  const calls: FetchCall[] = [];
-  const held: Array<(response: Response) => void> = [];
-  const fetchFn: FetchFn = (url, init) => {
-    calls.push({ url, init });
-    return new Promise<Response>((resolve, reject) => {
-      const { signal } = init;
-      if (signal?.aborted) {
-        reject(signal.reason);
-        return;
-      }
-      signal?.addEventListener("abort", () => reject(signal.reason));
-      const answered = answer(url);
-      if (answered === null) held.push(resolve);
-      else if (answered instanceof Error) reject(answered);
-      else resolve(answered);
-    });
-  };
-  return { fetchFn, calls, held, urls: (): readonly string[] => calls.map((call) => call.url) };
-}
-
-/** One upload the stand-in runner was handed, which the test ends. */
-type Send = {
-  readonly created: Created;
-  readonly job: StartJob;
-  readonly hooks: RunHooks;
-  readonly end: (outcome: RunOutcome) => void;
-  readonly fail: (error: unknown) => void;
-};
-
-/** A stand-in runner: each create answers with the next asset id, and each upload waits for the test. */
-function fakeRunner() {
-  const sends: Send[] = [];
-  let next = 0;
-  const createUpload = jest.fn(async (_job: StartJob, _io: { fetch: FetchFn; signal: AbortSignal }): Promise<CreateResult> => {
-    const assetId = ASSETS[next];
-    next += 1;
-    return { ok: true, created: createdFor(assetId) };
-  });
-  const sendUpload = jest.fn((created: Created, job: StartJob, hooks: RunHooks) => new Promise<RunOutcome>((resolve, reject) => {
-    sends.push({ created, job, hooks, end: resolve, fail: reject });
-  }));
-  const runner: RunUpload = { createUpload, sendUpload };
-  return { runner, createUpload, sendUpload, sends };
-}
-
-type SetUp = { readonly answer?: (url: string) => Answer; readonly locks?: LockManager | null };
-
-function setUp({ answer = () => Response.json(statusWith(null)), locks = LOCKS }: SetUp = {}) {
-  const net = fakeFetch(answer);
-  const run = fakeRunner();
-  const loadRunner = jest.fn((): Promise<RunUpload> => Promise.resolve(run.runner));
-  const deps: UploadsDependencies = { fetch: net.fetchFn, loadRunner, locks };
-  const controller = createUploadsController(deps);
-  return { controller, deps, net, loadRunner, ...run };
-}
-
-/** Lets every promise callback run without moving the clock. */
-const settle = (): Promise<void> => jest.advanceTimersByTimeAsync(0);
+import {
+  ASSET, FILE, JOB, LESSON, LESSON_PATH, LOCKS, NOT_STARTED, OTHER_ASSET, OTHER_LESSON, OTHER_PATH, OTHER_UPLOAD_PATH, PART, PENDING, SIZE, STOPPED,
+  T, THIRD_LESSON, UPLOAD_PATH, createdFor, holdDeletes, settle, setUp, statusWith, type Answer,
+} from "./fixtures/controller";
 
 beforeEach(() => {
   jest.useFakeTimers({ now: T });
@@ -118,7 +30,7 @@ describe("the uploads controller", () => {
     expect(jest.getTimerCount()).toBe(0);
     await jest.advanceTimersByTimeAsync(60_000);
     expect([net.calls.length, loadRunner.mock.calls.length, jest.getTimerCount()]).toEqual([0, 0, 0]);
-    expect(controller.getSnapshot()).toEqual({ uploads: {}, lessons: {}, watching: {}, pausedUntil: 0 });
+    expect(controller.getSnapshot()).toEqual({ uploads: {}, lessons: {}, watching: {}, pausedUntil: 0, renders: {} });
     expect([READ_LIMIT_MS, PROGRESS_MS]).toEqual([20_000, 250]);
     controller.dispose();
   });
@@ -419,7 +331,7 @@ describe("the uploads controller", () => {
     expect(sends).toHaveLength(1);
     expect(controller.getSnapshot().uploads[ASSET]).toEqual({
       assetId: ASSET, lessonId: LESSON, fileName: "lecture.mp4", sizeBytes: SIZE, source: "file", state: "sending", uploadedBytes: 0,
-      failure: null, done: [], startedAt: T, uploadedAt: null,
+      startBytes: 0, failure: null, done: [], startedAt: T, uploadedAt: null,
     });
     // Its lesson is read while it sends, though nothing watches it.
     await settle();
@@ -453,9 +365,11 @@ describe("the uploads controller", () => {
     expect(io.signal).toBeInstanceOf(AbortSignal);
     expect(io.signal.aborted).toBe(false);
     expect(sends).toHaveLength(1);
-    const [{ created, job: sentJob, hooks }] = sends;
+    const [{ created, job: sentJob, hooks, done }] = sends;
     expect(created).toEqual(createdFor(ASSET));
     expect(sentJob).toBe(JOB);
+    // A new upload: the server holds no part yet.
+    expect(done).toEqual([]);
     expect(Object.keys(hooks).sort()).toEqual(["fetch", "locks", "onProgress", "signal"]);
     expect(hooks.fetch).toBe(deps.fetch);
     expect(hooks.locks).toBe(LOCKS);
@@ -652,6 +566,364 @@ describe("the uploads controller", () => {
     sends[0].end(STOPPED);
     await jest.advanceTimersByTimeAsync(POLL_MS);
     expect(listener).toHaveBeenCalledTimes(3);
+    controller.dispose();
+  });
+
+  it("Retry resends the same job and file with the done parts", async () => {
+    const { controller, sends, createUpload, loadRunner } = setUp();
+    await controller.start(JOB);
+    await settle();
+    sends[0].hooks.onProgress(1500);
+    sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART] });
+    await settle();
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "stopped", uploadedBytes: 1500, done: [PART] });
+    await jest.advanceTimersByTimeAsync(3000);
+    expect(controller.retry(ASSET)).toBe(true);
+    // No new create and no new pick: the same created upload, job and file, carrying on from the part the server holds.
+    expect([loadRunner.mock.calls.length, createUpload.mock.calls.length, sends.length]).toEqual([1, 1, 2]);
+    const [first, second] = sends;
+    expect([second.created === first.created, second.job === JOB, second.job.file === FILE]).toEqual([true, true, true]);
+    expect(second.done).toEqual([PART]);
+    // A signal of its own, as every run has.
+    expect([second.hooks.signal === first.hooks.signal, second.hooks.signal.aborted]).toEqual([false, false]);
+    // Sending again from the part's bytes, timed from the Retry.
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "sending", failure: null, startBytes: 1000, uploadedBytes: 1000, startedAt: T + 3000 });
+    // Its progress and its end reach the store as a first run's do.
+    second.hooks.onProgress(2000);
+    expect(controller.getSnapshot().uploads[ASSET].uploadedBytes).toBe(2000);
+    second.end({ kind: "uploaded" });
+    await settle();
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "uploaded", uploadedBytes: SIZE });
+    controller.dispose();
+
+    // A sign-out's stop is retried the same way.
+    const signedOut = setUp();
+    await signedOut.controller.start(JOB);
+    signedOut.sends[0].end({ kind: "stopped", why: "signed_out", reason: "signed_out", retryAfterMs: null, done: [] });
+    await settle();
+    expect(signedOut.controller.retry(ASSET)).toBe(true);
+    expect([signedOut.sends.length, signedOut.sends[1].done]).toEqual([2, []]);
+    signedOut.controller.dispose();
+  });
+
+  it("Cancel upload and dispose stop a Retry's run, not the stopped one before it", async () => {
+    // Cancel after a Retry: once the DELETE went through, the run the Retry started stops sending.
+    const cancelled = setUp();
+    await cancelled.controller.start(JOB);
+    cancelled.sends[0].end(STOPPED);
+    await settle();
+    expect(cancelled.controller.retry(ASSET)).toBe(true);
+    await expect(cancelled.controller.discard(ASSET, LESSON)).resolves.toBe("discarded");
+    expect([cancelled.controller.getSnapshot().uploads[ASSET].state, cancelled.sends[1].hooks.signal.aborted]).toEqual(["canceled", true]);
+    cancelled.controller.dispose();
+    // dispose, at a sign-out or a new owner, aborts a Retry's run that still sends.
+    const disposed = setUp();
+    await disposed.controller.start(JOB);
+    disposed.sends[0].end(STOPPED);
+    await settle();
+    expect(disposed.controller.retry(ASSET)).toBe(true);
+    disposed.controller.dispose();
+    expect(disposed.sends[1].hooks.signal.aborted).toBe(true);
+  });
+
+  it("only a stopped upload keeps its job", async () => {
+    const network: RunOutcome = { kind: "stopped", why: "network", reason: "server_error", retryAfterMs: null, done: [] };
+    /** A controller whose first upload ended as given. */
+    const endedWith = async (outcome: RunOutcome) => {
+      const run = setUp();
+      await run.controller.start(JOB);
+      run.sends[0].end(outcome);
+      await settle();
+      return run;
+    };
+    // Uploaded, refused, canceled, or a stop on another tab's lock: nothing to retry.
+    const ends: readonly RunOutcome[] = [
+      { kind: "uploaded" },
+      { kind: "refused", reason: "replaced", rejectReason: null, httpStatus: 409, done: [] },
+      { kind: "canceled", done: [] },
+      { kind: "stopped", why: "locked", reason: null, retryAfterMs: null, done: [] },
+    ];
+    for (const outcome of ends) {
+      const run = await endedWith(outcome);
+      expect([outcome.kind, run.controller.retry(ASSET), run.sends.length]).toEqual([outcome.kind, false, 1]);
+      run.controller.dispose();
+    }
+    // A network stop keeps it, until OK drops it, or a new start for the lesson does.
+    const dismissed = await endedWith(network);
+    dismissed.controller.dismiss(ASSET);
+    expect(dismissed.controller.retry(ASSET)).toBe(false);
+    dismissed.controller.dispose();
+    const same = await endedWith(network);
+    await same.controller.start(JOB);
+    expect([same.controller.retry(ASSET), same.sends.length]).toEqual([false, 2]);
+    same.controller.dispose();
+    // A start for another lesson leaves it.
+    const other = await endedWith(network);
+    await other.controller.start({ ...JOB, lessonId: OTHER_LESSON });
+    expect(other.controller.retry(ASSET)).toBe(true);
+    other.controller.dispose();
+    // A new start for the lesson leaves an upload that still sends its job too, so its Cancel still stops its run.
+    const both = setUp();
+    await both.controller.start(JOB);
+    await both.controller.start(JOB);
+    await expect(both.controller.discard(ASSET, LESSON)).resolves.toBe("discarded");
+    expect([both.sends[0].hooks.signal.aborted, both.sends[1].hooks.signal.aborted]).toEqual([true, false]);
+    both.controller.dispose();
+    // Nothing to retry: an upload still sending, a second Retry while the first runs, an id never sent, or a disposed controller.
+    const live = setUp();
+    await live.controller.start(JOB);
+    expect(live.controller.retry(ASSET)).toBe(false);
+    live.controller.dispose();
+    const twice = await endedWith(network);
+    expect([twice.controller.retry(ASSET), twice.controller.retry(ASSET), twice.controller.retry(OTHER_ASSET)]).toEqual([true, false, false]);
+    expect(twice.sends).toHaveLength(2);
+    twice.controller.dispose();
+    const disposed = await endedWith(network);
+    disposed.controller.dispose();
+    expect([disposed.controller.retry(ASSET), disposed.sends.length]).toEqual([false, 1]);
+  });
+
+  it("OK drops an end card from the store and tells subscribers", async () => {
+    // U6 l and C5 offer only OK, so an OK that left the entry would leave the tutor on the card.
+    const cards: ReadonlyArray<readonly [card: string, outcome: RunOutcome]> = [
+      ["U6 l", { kind: "refused", reason: "replaced", rejectReason: null, httpStatus: 409, done: [] }],
+      ["C5", { kind: "refused", reason: "forbidden", rejectReason: null, httpStatus: 403, done: [] }],
+    ];
+    for (const [card, outcome] of cards) {
+      const { controller, sends } = setUp();
+      await controller.start(JOB);
+      sends[0].end(outcome);
+      await settle();
+      const listener = jest.fn();
+      controller.subscribe(listener);
+      controller.dismiss(ASSET);
+      expect([card, controller.getSnapshot().uploads, listener.mock.calls.length]).toEqual([card, {}, 1]);
+      controller.dispose();
+    }
+  });
+
+  it("Cancel sends the DELETE first and aborts only once discarded", async () => {
+    const answers: ReadonlyArray<readonly [label: string, answer: () => Response | Error, result: string]> = [
+      ["200", () => Response.json({ status: "deleting" }), "discarded"],
+      ["404, already gone", () => Response.json({ error: "No such upload." }, { status: 404 }), "discarded"],
+      ["409 live", () => Response.json({ error: "This video is live on a lesson and can't be cancelled.", code: "live" }, { status: 409 }), "live"],
+      ["401", () => Response.json({ error: "Unauthorized" }, { status: 401 }), "signed_out"],
+      ["no answer", () => new TypeError("Failed to fetch"), "failed"],
+    ];
+    for (const [label, answer, expected] of answers) {
+      const { controller, net, sends } = setUp({ answer: holdDeletes });
+      controller.watchLesson(LESSON);
+      await settle();
+      await controller.start(JOB);
+      await settle();
+      const reads = net.calls.length;
+      const result = controller.discard(ASSET, LESSON);
+      await settle();
+      // The DELETE goes first, and while it is out the upload still runs.
+      expect([label, net.urls().slice(reads), net.calls[reads].init.method]).toEqual([label, [UPLOAD_PATH], "DELETE"]);
+      expect([label, sends[0].hooks.signal.aborted, controller.getSnapshot().uploads[ASSET].state]).toEqual([label, false, "sending"]);
+      const answered = answer();
+      if (answered instanceof Error) net.heldFails[0](answered);
+      else net.held[0](answered);
+      await expect(result).resolves.toBe(expected);
+      await settle();
+      const { state } = controller.getSnapshot().uploads[ASSET];
+      if (expected === "discarded") {
+        // Canceled, so nothing is left to retry; the run aborted, and the lesson read at once.
+        expect([label, state, sends[0].hooks.signal.aborted, controller.retry(ASSET), net.urls().slice(reads)]).toEqual([label, "canceled", true, false, [UPLOAD_PATH, LESSON_PATH]]);
+      } else {
+        // Refused: only the red line changes, and the upload runs on.
+        expect([label, state, sends[0].hooks.signal.aborted, net.urls().slice(reads)]).toEqual([label, "sending", false, [UPLOAD_PATH]]);
+        sends[0].hooks.onProgress(900);
+        expect(controller.getSnapshot().uploads[ASSET].uploadedBytes).toBe(900);
+      }
+      controller.dispose();
+    }
+
+    // U6 d's Cancel: a stopped upload is discarded, so nothing is left to retry.
+    const stopped = setUp();
+    await stopped.controller.start(JOB);
+    stopped.sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART] });
+    await settle();
+    await expect(stopped.controller.discard(ASSET, LESSON)).resolves.toBe("discarded");
+    expect([stopped.controller.getSnapshot().uploads[ASSET].state, stopped.controller.retry(ASSET)]).toEqual(["canceled", false]);
+    // An id the path refuses, or a lesson id the status path refuses, sends nothing.
+    const sent = stopped.net.calls.length;
+    await expect(stopped.controller.discard("not-a-uuid", LESSON)).resolves.toBe("failed");
+    await expect(stopped.controller.discard(ASSET, "")).resolves.toBe("failed");
+    expect(stopped.net.calls).toHaveLength(sent);
+    stopped.controller.dispose();
+  });
+
+  it("a run that ends during the DELETE shows canceled, not replaced", async () => {
+    const { controller, net, sends } = setUp({ answer: holdDeletes });
+    await controller.start(JOB);
+    await settle();
+    const states: string[] = [];
+    controller.subscribe(() => states.push(controller.getSnapshot().uploads[ASSET].state));
+    const result = controller.discard(ASSET, LESSON);
+    await settle();
+    // The DELETE moves the upload on, so its run ends with 409 replaced while the DELETE is out: that end is held.
+    sends[0].end({ kind: "refused", reason: "replaced", rejectReason: null, httpStatus: 409, done: [] });
+    await settle();
+    expect(controller.getSnapshot().uploads[ASSET].state).toBe("sending");
+    net.held[0](Response.json({ status: "deleting" }));
+    await expect(result).resolves.toBe("discarded");
+    await settle();
+    // U6 l never showed: the upload went from sending to canceled.
+    expect([states.includes("refused"), controller.getSnapshot().uploads[ASSET].state]).toEqual([false, "canceled"]);
+    controller.dispose();
+
+    // A refused DELETE lets the held end through: here a stop, whose job stays for Retry.
+    const refused = setUp({ answer: holdDeletes });
+    await refused.controller.start(JOB);
+    await settle();
+    const answer = refused.controller.discard(ASSET, LESSON);
+    await settle();
+    refused.sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART] });
+    await settle();
+    expect(refused.controller.getSnapshot().uploads[ASSET].state).toBe("sending");
+    refused.net.held[0](Response.json({ error: "Unauthorized" }, { status: 401 }));
+    await expect(answer).resolves.toBe("signed_out");
+    expect(refused.controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "stopped", done: [PART] });
+    expect(refused.controller.retry(ASSET)).toBe(true);
+    // A second Cancel, refused too, leaves the Retry's run sending: the first DELETE's held end is spent.
+    const again = refused.controller.discard(ASSET, LESSON);
+    await settle();
+    refused.net.held[1](Response.json({ error: "Unauthorized" }, { status: 401 }));
+    await expect(again).resolves.toBe("signed_out");
+    expect(refused.controller.getSnapshot().uploads[ASSET].state).toBe("sending");
+    refused.controller.dispose();
+
+    // While a Cancel's DELETE is out, a stopped upload doesn't restart under it; once the DELETE is refused, it retries.
+    const waiting = setUp({ answer: holdDeletes });
+    await waiting.controller.start(JOB);
+    waiting.sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [] });
+    await settle();
+    const pending = waiting.controller.discard(ASSET, LESSON);
+    await settle();
+    expect(waiting.controller.retry(ASSET)).toBe(false);
+    waiting.net.heldFails[0](new TypeError("Failed to fetch"));
+    await expect(pending).resolves.toBe("failed");
+    expect([waiting.controller.retry(ASSET), waiting.sends.length]).toEqual([true, 2]);
+    waiting.controller.dispose();
+  });
+
+  it("an unanswered DELETE over a run that ended replaced shows canceled, not U6 l", async () => {
+    const { controller, sends } = setUp({ answer: holdDeletes });
+    await controller.start(JOB);
+    await settle();
+    const states: string[] = [];
+    controller.subscribe(() => states.push(controller.getSnapshot().uploads[ASSET].state));
+    const result = controller.discard(ASSET, LESSON);
+    await settle();
+    // The route saves the discard before it waits on storage, so the run meets 409 replaced; the DELETE's
+    // own answer then misses its 20 s limit. The replaced end is the DELETE's doing, not a newer video.
+    sends[0].end({ kind: "refused", reason: "replaced", rejectReason: null, httpStatus: 409, done: [] });
+    await settle();
+    await jest.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await expect(result).resolves.toBe("discarded");
+    await settle();
+    expect([states.includes("refused"), controller.getSnapshot().uploads[ASSET].state]).toEqual([false, "canceled"]);
+    controller.dispose();
+
+    // A stop held under an unanswered DELETE still shows as a stop: only a replaced end reads as the DELETE's own.
+    const stopped = setUp({ answer: holdDeletes });
+    await stopped.controller.start(JOB);
+    await settle();
+    const answer = stopped.controller.discard(ASSET, LESSON);
+    await settle();
+    stopped.sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [] });
+    await settle();
+    await jest.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await expect(answer).resolves.toBe("failed");
+    expect(stopped.controller.getSnapshot().uploads[ASSET].state).toBe("stopped");
+    stopped.controller.dispose();
+
+    // Any other refusal held under an unanswered DELETE isn't the DELETE's doing, so its card shows.
+    const forbidden = setUp({ answer: holdDeletes });
+    await forbidden.controller.start(JOB);
+    await settle();
+    const lost = forbidden.controller.discard(ASSET, LESSON);
+    await settle();
+    forbidden.sends[0].end({ kind: "refused", reason: "forbidden", rejectReason: null, httpStatus: 403, done: [] });
+    await settle();
+    await jest.advanceTimersByTimeAsync(READ_LIMIT_MS);
+    await expect(lost).resolves.toBe("failed");
+    expect(forbidden.controller.getSnapshot().uploads[ASSET].state).toBe("refused");
+    forbidden.controller.dispose();
+
+    // After a refused DELETE (401), the DELETE never ran, so a held replaced end came from elsewhere: U6 l shows.
+    const refused = setUp({ answer: holdDeletes });
+    await refused.controller.start(JOB);
+    await settle();
+    const no = refused.controller.discard(ASSET, LESSON);
+    await settle();
+    refused.sends[0].end({ kind: "refused", reason: "replaced", rejectReason: null, httpStatus: 409, done: [] });
+    await settle();
+    refused.net.held[0](Response.json({ error: "Unauthorized" }, { status: 401 }));
+    await expect(no).resolves.toBe("signed_out");
+    expect(refused.controller.getSnapshot().uploads[ASSET].state).toBe("refused");
+    refused.controller.dispose();
+  });
+
+  it("dispose aborts a DELETE in flight", async () => {
+    const { controller, net, sends } = setUp({ answer: holdDeletes });
+    await controller.start(JOB);
+    await settle();
+    const result = controller.discard(ASSET, LESSON);
+    await settle();
+    const [deletion] = net.calls.filter((call) => call.url === UPLOAD_PATH);
+    const listener = jest.fn();
+    controller.subscribe(listener);
+    const snapshot = controller.getSnapshot();
+    controller.dispose();
+    expect([deletion.init.signal?.aborted, sends[0].hooks.signal.aborted]).toEqual([true, true]);
+    await expect(result).resolves.toBe("failed");
+    await settle();
+    // Nothing changes, no one is told, and no timer is left: the DELETE's limit went with it.
+    expect([listener.mock.calls.length, controller.getSnapshot() === snapshot, jest.getTimerCount()]).toEqual([0, true, 0]);
+    // A late end of the run changes nothing, and neither do Cancel, Retry or OK now.
+    sends[0].end({ kind: "canceled", done: [] });
+    await settle();
+    await expect(controller.discard(ASSET, LESSON)).resolves.toBe("failed");
+    controller.dismiss(ASSET);
+    expect([controller.retry(ASSET), controller.getSnapshot() === snapshot, net.calls.filter((call) => call.url === UPLOAD_PATH).length]).toEqual([false, true, 1]);
+  });
+
+  it("discarding an asset this tab never sent sends one DELETE, then the lesson is read", async () => {
+    const { controller, net, loadRunner } = setUp();
+    controller.watchLesson(LESSON);
+    await settle();
+    expect(net.urls()).toEqual([LESSON_PATH]);
+    await expect(controller.discard(OTHER_ASSET, LESSON)).resolves.toBe("discarded");
+    await settle();
+    // One DELETE, then the lesson read at once; no uploader loaded and no entry made.
+    expect(net.urls()).toEqual([LESSON_PATH, OTHER_UPLOAD_PATH, LESSON_PATH]);
+    expect(net.calls[1].init.method).toBe("DELETE");
+    expect([loadRunner.mock.calls.length, controller.getSnapshot().uploads]).toEqual([0, {}]);
+    controller.dispose();
+  });
+
+  it("sends one DELETE at a time for an upload, and gives one up after 20 seconds", async () => {
+    const { controller, net, sends } = setUp({ answer: holdDeletes });
+    await controller.start(JOB);
+    await settle();
+    const deletes = (): number => net.calls.filter((call) => call.url === UPLOAD_PATH).length;
+    // A second Cancel while the first is out sends nothing more and gets the same answer.
+    const first = controller.discard(ASSET, LESSON);
+    const second = controller.discard(ASSET, LESSON);
+    await settle();
+    expect(deletes()).toBe(1);
+    await jest.advanceTimersByTimeAsync(READ_LIMIT_MS - 1);
+    expect(net.calls.find((call) => call.url === UPLOAD_PATH)?.init.signal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await expect(Promise.all([first, second])).resolves.toEqual(["failed", "failed"]);
+    // Unanswered, the upload runs on, and a later Cancel sends a new DELETE.
+    expect([sends[0].hooks.signal.aborted, controller.getSnapshot().uploads[ASSET].state]).toEqual([false, "sending"]);
+    void controller.discard(ASSET, LESSON);
+    await settle();
+    expect(deletes()).toBe(2);
     controller.dispose();
   });
 

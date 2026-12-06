@@ -1,13 +1,14 @@
 // GET /api/media/lessons/<lessonId>/playback/ (plan task 2.9; ARCHITECTURE.md 8.4): starts a
 // playback session for the lesson's live video. It answers the master playlist's URL under a fresh
-// token, the poster route's URL, the captions (none before Phase 5), when the token ends, and a
-// version that changes only when another video goes live. Every session is audited.
+// token, the poster route's URL, the captions (none before Phase 5), when the token ends, a
+// version that changes only when another video goes live, and an edit value that changes whenever
+// another render goes live, so the player can tell an edit from a renewal. Every session is audited.
 import { requireAccess } from "@/lib/server/access";
 import { writeAudit } from "@/lib/server/media/audit";
 import { canWatchLessonMedia } from "@/lib/server/media/authorization";
 import { isLessonId } from "@/lib/server/media/fields";
 import { getLiveMedia } from "@/lib/server/media/lesson-media";
-import { MASTER_PLAYLIST, mediaVersion, playlistPath, posterPath } from "@/lib/server/media/playback-links";
+import { MASTER_PLAYLIST, mediaEdit, mediaVersion, playlistPath, posterPath } from "@/lib/server/media/playback-links";
 import { issuePlaybackToken } from "@/lib/server/media/playback-token";
 import {
   NO_STORE, devGuardRefusal, posterKeyOrWarn, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf,
@@ -55,6 +56,7 @@ async function startSession(request: Request, params: Params): Promise<Response>
     captions: [],
     expiresAt: new Date(claims.exp).toISOString(),
     version: mediaVersion(live.assetId),
+    edit: mediaEdit(live.renderId),
   };
   return Response.json(session, { headers: { "Cache-Control": NO_STORE } });
 }

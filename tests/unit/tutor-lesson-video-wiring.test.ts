@@ -3,7 +3,8 @@
 // step 2's publish row and the transcript all read that one answer, so a rule lives in one place:
 // src/lib/courses/lesson-video.ts, which lesson-video.test.ts tests. Jest renders no page, so these tests
 // read page.tsx with typescript, and each rule is shown to fail on mutated(): the built page with one
-// change. The lines are checked, not run: the browser check (3.2e) runs them.
+// change. The lines are checked, not run: the browser check (3.2e) runs them. 3.2d2 hands uploadUnderWay
+// the render the provider follows, so a Try again on a failed first video makes the publish row wait.
 import { join } from "node:path";
 import * as ts from "typescript";
 import { ancestorsOf, functionNamed, importedNames, mutated, nodesOf, parsePage, statementsOf, written } from "./fixtures/page-ast";
@@ -24,7 +25,7 @@ const declared = (root: ts.Node, source: Source, name: string): readonly string[
   .map((statement) => written(statement, source));
 
 const WAS_PUBLISHED = "const wasPublished = savedLesson !== null && savedLesson.published !== false;";
-const ON_ITS_WAY = "const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry });";
+const ON_ITS_WAY = "const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });";
 const VIDEO = "const video = lessonVideoSave({ tab: videoMode, uploadOn, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, "
   + "onItsWay: videoOnItsWay, answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage } });";
 const SAVED_AT = "const [savedAt, setSavedAt] = useState<number | null>(null);";
@@ -126,6 +127,9 @@ describe("what a lesson save sends for its video, in the lesson wizard", () => {
     // Without the provider's read, a video that went live after the course loaded would never count, and a
     // read that found none would lose to the course read's media.
     expect(answerSummary(mutated(PAGE, [["entry: lessonEntry, detectedId", "entry: null, detectedId"]])).after).toEqual([ON_ITS_WAY, VIDEO.replace("entry: lessonEntry", "entry: null")]);
+    // Without the followed render, a Try again on a failed first video would leave the row unmet until the next read.
+    expect(answerSummary(mutated(PAGE, [["lesson: lessonEntry, renderSince });", "lesson: lessonEntry, renderSince: null });"]])).after)
+      .toEqual([ON_ITS_WAY.replace("renderSince })", "renderSince: null })"), VIDEO]);
   });
 
   it("the save sets aside a read sent before the wizard opened or last saved", () => {

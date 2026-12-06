@@ -1,6 +1,7 @@
 // What the playback routes hand out and check (plan task 2.9; ARCHITECTURE.md 8.4): the URLs of
-// a token's playlists and key and of a lesson's poster, the version a learner sees, whether the
-// live video is still the one a token was issued for, and which poster key may be signed.
+// a token's playlists and key and of a lesson's poster, the version and edit values a session
+// carries, whether the live video is still the one a token was issued for, and which poster key
+// may be signed.
 import { createHash } from "node:crypto";
 import { postersPrefix } from "@/lib/media/keys";
 import type { MediaConfig } from "@/lib/media/types";
@@ -51,11 +52,23 @@ export function posterPath(lessonId: string): string {
 
 /**
  * A short hash of the live asset's id: it changes when another video goes live, and not when an
- * edit completes, which makes a new render of the same asset (D14). Learners never see the id.
+ * edit completes, which makes a new render of the same asset (D14). It has a fixed form and is
+ * not a secret: the token in the session's src carries the asset id in readable claims.
  */
 export function mediaVersion(assetId: string): string {
   const id = uuidOf("assetId", assetId);
   return createHash("sha256").update(`media-version:${id}`, "utf8").digest("hex").slice(0, 16);
+}
+
+/**
+ * A short hash of the live render's id (E1, decision 24): it changes whenever another render goes
+ * live, an edit's included, and stays across a renewed session, so the player can tell an edit
+ * from a renewal. Like the version, it has a fixed form and is not a secret: the token in the
+ * session's src carries the render id in readable claims.
+ */
+export function mediaEdit(renderId: string): string {
+  const id = uuidOf("renderId", renderId);
+  return createHash("sha256").update(`media-edit:${id}`, "utf8").digest("hex").slice(0, 16);
 }
 
 /**

@@ -1,11 +1,15 @@
 import type { PartRecord } from "@/lib/media/parts";
+import type { RenderOutcome } from "@/lib/media/render-request";
 import type { AssetStatus, Container, RenderStatus, UploadSource } from "@/lib/media/types";
 import type { StopReason } from "@/lib/media/upload-answers";
 
 // The shapes the uploads provider in the app shell works with (plan task 3.2a): the lesson status
 // it reads, the jobs it starts, the uploader it loads on demand, and its store's state and events.
 // Types only, so it adds nothing to any chunk. It names neither 3.1's part uploader nor its PUT:
-// only run-upload.ts may, so that the uploader stays out of the shell chunk.
+// only run-upload.ts may, so that the uploader stays out of the shell chunk. 3.2d1 adds Retry, which
+// sends a stopped upload's parts on from those the server holds, Cancel upload and OK on an end card.
+// 3.2d2 adds Try again, which asks the renders route to process a failed video again, and the renders
+// the store follows until a read shows them settled.
 
 /** The lesson's live video, as the lesson status route answers it (route.ts:105). */
 export type LiveVideo = {
@@ -111,10 +115,10 @@ export type RunHooks = {
   readonly onProgress: (uploadedBytes: number) => void;
 };
 
-/** run-upload.ts, which the provider loads with import() at the first start. */
+/** run-upload.ts, which the provider loads with import() at the first start. done is the parts the server holds: [] for a new upload. */
 export type RunUpload = {
   createUpload(job: StartJob, io: { readonly fetch: FetchFn; readonly signal: AbortSignal }): Promise<CreateResult>;
-  sendUpload(created: Created, job: StartJob, hooks: RunHooks): Promise<RunOutcome>;
+  sendUpload(created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[]): Promise<RunOutcome>;
 };
 
 /** What the controller reaches the world through; the browser's are browserUploadsDependencies(). */
@@ -134,7 +138,11 @@ export type UploadFailure =
       readonly retryAfterMs: number | null;
     };
 
-/** One upload this tab started. done stays [] until the run ends. */
+/**
+ * One upload this tab started. done is the parts the server is known to hold: [] until the first run
+ * ends, and a Retry keeps its stop's done while it runs. startBytes and startedAt are when the current
+ * run began: 0 bytes for a new upload, the done parts' bytes for a Retry.
+ */
 export type UploadEntry = {
   readonly assetId: string;
   readonly lessonId: string;
@@ -143,6 +151,7 @@ export type UploadEntry = {
   readonly source: UploadSource;
   readonly state: "sending" | "uploaded" | "stopped" | "refused" | "canceled";
   readonly uploadedBytes: number;
+  readonly startBytes: number;
   readonly failure: UploadFailure | null;
   readonly done: readonly PartRecord[];
   readonly startedAt: number;
@@ -157,12 +166,19 @@ export type LessonEntry = {
   readonly missing: boolean;
 };
 
-/** The store's state: uploads by asset id, lessons and watcher counts by lesson id, and the end of a 429's pause. */
+/** A Try again's render the store follows: the lesson it is for, and when the route answered that it started. */
+export type FollowedRender = { readonly lessonId: string; readonly requestedAt: number };
+
+/**
+ * The store's state: uploads by asset id, lessons and watcher counts by lesson id, the end of a 429's pause,
+ * and the renders Try again started, by asset id, until a read since shows each settled.
+ */
 export type UploadsState = {
   readonly uploads: Readonly<Record<string, UploadEntry>>;
   readonly lessons: Readonly<Record<string, LessonEntry>>;
   readonly watching: Readonly<Record<string, number>>;
   readonly pausedUntil: number;
+  readonly renders: Readonly<Record<string, FollowedRender>>;
 };
 
 /** What changes the store, told apart by type. Times are Date.now() milliseconds. */
@@ -184,13 +200,34 @@ export type UploadsEvent =
       readonly result: { readonly kind: "ok"; readonly status: LessonStatus } | { readonly kind: "missing" };
     }
   | { readonly type: "read_failed"; readonly lessonId: string; readonly at: number }
-  | { readonly type: "limited"; readonly at: number; readonly waitMs: number | null };
+  | { readonly type: "limited"; readonly at: number; readonly waitMs: number | null }
+  /** Retry: a stopped upload sends again from the parts the server holds. */
+  | { readonly type: "restarted"; readonly assetId: string; readonly at: number }
+  /** Cancel upload's DELETE went through: the upload, held here or not, is gone, so its lesson is read at once. */
+  | { readonly type: "discarded"; readonly assetId: string; readonly lessonId: string; readonly at: number }
+  /** OK on an end card. */
+  | { readonly type: "dismissed"; readonly assetId: string }
+  /** The lesson is read at once. */
+  | { readonly type: "due"; readonly lessonId: string; readonly at: number }
+  /** Try again went through: the asset's render is followed from now, and its lesson read at once. */
+  | { readonly type: "render_requested"; readonly assetId: string; readonly lessonId: string; readonly at: number };
 
-/** What the provider hands its context. Each function is made once, so callers may list them in effect deps. */
+/** What Cancel upload's DELETE came to: the upload is gone, or it is live, the session ended, or no answer said either. */
+export type DiscardResult = "discarded" | "live" | "signed_out" | "failed";
+
+/**
+ * What the provider hands its context. Each function is made once, so callers may list them in effect
+ * deps. retry answers whether a run started; discard sends the DELETE first and stops the upload only
+ * once it went through; dismiss drops an end card; retryRender is Try again on a failed video.
+ */
 export type UploadsController = {
   readonly subscribe: (listener: () => void) => () => void;
   readonly getSnapshot: () => UploadsState;
   readonly start: (job: StartJob) => Promise<StartResult>;
   readonly watchLesson: (lessonId: string) => () => void;
+  readonly retry: (assetId: string) => boolean;
+  readonly discard: (assetId: string, lessonId: string) => Promise<DiscardResult>;
+  readonly dismiss: (assetId: string) => void;
+  readonly retryRender: (assetId: string, lessonId: string) => Promise<RenderOutcome>;
   readonly dispose: () => void;
 };

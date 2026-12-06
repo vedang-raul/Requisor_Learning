@@ -2,9 +2,13 @@
 // the length read, then U6 m's question for a lesson that already has a video, then the draft save
 // for a never-saved lesson, then the start. Nothing is saved before the file and its length pass, and
 // nothing is saved or started after a "Keep the current video". Each step is handed in, so the wizard
-// keeps its state and its own saves, and this module names neither the page nor the uploader.
+// keeps its state and its own saves, and this module names neither the page nor the uploader. Plan task
+// 3.2d2: a create refused because another upload for the lesson waits gives U6 k's conflict, holding the
+// chosen file, and its "Replace it with this file" starts that file, replacing the waiting upload.
 import type { LessonSaveOutcome } from "@/lib/courses/course-save";
+import { isUuid } from "@/lib/media/keys";
 import type { Container } from "@/lib/media/types";
+import { isIsoTime } from "@/lib/uploads/lesson-status";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
 import { openUploadsLines, startRefusalLine } from "@/lib/uploads/upload-words";
 import { containerOf, fileRefusal, lengthRefusal, type FileRefusal, type LectureVideoLimits, type VideoRefusal } from "@/lib/uploads/video-file";
@@ -27,6 +31,11 @@ export type ChooseDeps = {
   /** The automatic save, for a never-saved lesson only. */
   readonly saveDraft: ((seconds: number | null) => Promise<LessonSaveOutcome>) | null;
   readonly start: (job: StartJob) => Promise<StartResult>;
+  /**
+   * The pending upload this pick replaces (S4): an end card's ended upload (plan task 3.2d1), the upload a
+   * replacement's pick or U6 k's card names (3.2d2), or null for a plain pick.
+   */
+  readonly replaces: string | null;
 };
 
 export type ChooseOutcome =
@@ -34,6 +43,8 @@ export type ChooseOutcome =
   | { readonly kind: "kept" }
   | { readonly kind: "draft_failed"; readonly stale: boolean; readonly seconds: number | null }
   | { readonly kind: "too_many"; readonly lines: readonly string[] }
+  /** U6 k: another upload for the lesson waits, started at createdAt; the chosen file is held for "Replace it with this file". */
+  | { readonly kind: "conflict"; readonly other: { readonly assetId: string; readonly createdAt: string }; readonly chosen: ChosenVideo }
   | { readonly kind: "start_failed"; readonly message: string }
   | { readonly kind: "started"; readonly assetId: string }
   | { readonly kind: "closed" };
@@ -51,23 +62,31 @@ function checked(file: File, limits: LectureVideoLimits): { readonly container: 
   return refusal === null ? { container } : { refusal };
 }
 
-/** A refused create: U6 f's lines when the route named the lessons holding the open uploads, else the red line's words. */
-function refusedStart(refusal: CreateRefusal | null): ChooseOutcome {
+/**
+ * A refused create: U6 k for an upload_exists that names the waiting upload's id and start (decision 7), U6 f's
+ * lines when the route named the lessons holding the open uploads, else the red line's words.
+ */
+function refusedStart(refusal: CreateRefusal | null, chosen: ChosenVideo): ChooseOutcome {
+  if (refusal?.code === "upload_exists") {
+    const { assetId, createdAt } = refusal.extra;
+    if (isUuid(assetId) && isIsoTime(createdAt)) return { kind: "conflict", other: { assetId, createdAt }, chosen };
+  }
   const lines = refusal?.code === "too_many_uploads" ? openUploadsLines(refusal.extra.lessons) : null;
   return lines === null ? { kind: "start_failed", message: startRefusalLine(refusal) } : { kind: "too_many", lines };
 }
 
-/** The draft save a never-saved lesson needs, then the start. replaces stays null until 3.2d's Replace. */
-async function saveAndStart({ file, seconds }: ChosenVideo, container: Container, deps: ChooseDeps): Promise<ChooseOutcome> {
+/** The draft save a never-saved lesson needs, then the start, replacing only the upload the wizard names. */
+async function saveAndStart(chosen: ChosenVideo, container: Container, deps: ChooseDeps): Promise<ChooseOutcome> {
+  const { file, seconds } = chosen;
   if (deps.saveDraft !== null) {
     const saved = await deps.saveDraft(seconds);
     if (!deps.isOpen()) return CLOSED;
     if (saved !== "saved") return { kind: "draft_failed", stale: saved === "stale", seconds };
   }
-  const result = await deps.start({ lessonId: deps.lessonId, file, container, source: "file", replaces: null });
+  const result = await deps.start({ lessonId: deps.lessonId, file, container, source: "file", replaces: deps.replaces });
   // A start that went through runs on in the provider; a closed wizard is told nothing more.
   if (!deps.isOpen()) return CLOSED;
-  return result.ok ? { kind: "started", assetId: result.assetId } : refusedStart(result.refusal);
+  return result.ok ? { kind: "started", assetId: result.assetId } : refusedStart(result.refusal, chosen);
 }
 
 /** A file the tutor picked or dropped. */
@@ -92,4 +111,9 @@ export async function retryChosen(chosen: ChosenVideo, deps: ChooseDeps): Promis
   const check = checked(chosen.file, deps.limits);
   if ("refusal" in check) return { kind: "refused", refusal: check.refusal };
   return saveAndStart(chosen, check.container, deps);
+}
+
+/** U6 k's "Replace it with this file": the file the card holds, replacing the upload that waits, with no length read and no U6 m (k asked). */
+export async function replaceOther(chosen: ChosenVideo, otherAssetId: string, deps: ChooseDeps): Promise<ChooseOutcome> {
+  return retryChosen(chosen, { ...deps, replaces: otherAssetId });
 }

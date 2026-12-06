@@ -28,7 +28,8 @@ export class FakeVideo {
   paused = true;
   playbackRate = 1;
   plays = 0;
-  private listeners: ReadonlyArray<readonly [type: string, listener: () => void]> = [];
+  /** Protected, so native-video.ts's stand-in can fire the events Safari's own HLS listens to (task 4.3). */
+  protected listeners: ReadonlyArray<readonly [type: string, listener: () => void]> = [];
 
   constructor(private readonly playResult: PlayResult = "resolve") {}
 

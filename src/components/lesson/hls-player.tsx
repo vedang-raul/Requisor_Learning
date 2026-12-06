@@ -1,9 +1,10 @@
 "use client";
 
 // The player for uploaded lecture videos (plan tasks 4.1 and 4.2.8): a <video> with the browser's
-// own controls, played through hls.js. This is the only file that loads hls.js, and only
-// lazy-hls-player.tsx loads this file, through next/dynamic with ssr: false, so hls.js stays out
-// of every server bundle and every page's first bundle (tests/unit/player/player-boundary.test.ts).
+// own controls, played through hls.js, or through Safari's own HLS where hls.js can't run
+// (task 4.3). This is the only file that loads hls.js, and only lazy-hls-player.tsx loads this
+// file, through next/dynamic with ssr: false, so hls.js stays out of every server bundle and every
+// page's first bundle (tests/unit/player/player-boundary.test.ts).
 // Its one effect hands all the work to startHlsPlayer, where Jest can test it without a DOM. The
 // container (task 4.2's uploaded-video branch) owns the playback request and the link; the types
 // live in src/lib/player, since only the loader may name this file (D14).

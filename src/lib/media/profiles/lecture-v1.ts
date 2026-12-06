@@ -6,6 +6,15 @@ import type {
   Output,
   OutputGroup,
 } from "@aws-sdk/client-mediaconvert";
+import {
+  CLIP_FRAMES_PER_SECOND,
+  frameTimecode,
+  inputClippingsOf,
+  keptFrameCount,
+  normalizeKeptSpans,
+  readKeptSpans,
+  type KeptSpan,
+} from "../clips";
 import { keyPlaceholderUrl } from "../key-url";
 import { audioPrefix, hlsPrefix, isContainer, isUuid, originalKey, postersPrefix } from "../keys";
 import {
@@ -28,7 +37,8 @@ import type { MediaConfig } from "../types";
 
 // The lecture-v1 job settings (ARCHITECTURE.md 14.2): field for field the A.26 job file in
 // AWS_SETUP.md, which the dev spike validates. Every name and number in the job is A.26's, so a
-// change starts there and in tests/unit/media/fixtures/lecture-v1-expected.ts. The ingest
+// change starts there and in tests/unit/media/fixtures/lecture-v1-expected.ts. An edit render's
+// job differs only in its input clips, which come from its kept spans through clips.ts. The ingest
 // helpers at the end read the job's own names, and the over-cap tolerance is theirs alone.
 
 /** What one render of one asset needs. */
@@ -40,10 +50,18 @@ export type LectureV1Input = {
   /** The render's own AES-128 key, as contentKeyHex() writes it: 32 lowercase hex digits. */
   readonly contentKeyHex: string;
   /**
-   * The lecture cap: whole seconds, from 1 to the settings' maxDurationSeconds. The input clip
-   * ends LECTURE_V1_CLIP_MARGIN_SECONDS past it.
+   * The lecture cap: whole seconds, from 1 to the settings' maxDurationSeconds. Without kept, the
+   * input clip ends LECTURE_V1_CLIP_MARGIN_SECONDS past it; with kept, the last span ends at most
+   * that far past it.
    */
   readonly maxDurationSeconds: number;
+  /**
+   * An edit render's kept spans of the original, as normalizeKeptSpans writes them: one
+   * InputClipping each, in place of the cap clip. They hold at most maxDurationSeconds of frames
+   * and end at most LECTURE_V1_CLIP_MARGIN_SECONDS past it, so the hard cost cap still holds.
+   * Left out, the job clips at the cap as before: a first transcode or its retry.
+   */
+  readonly kept?: readonly KeptSpan[];
 };
 
 /** The keys a lecture-v1 render writes that ingest reads, built as the job's Destinations are (K6c). */
@@ -89,8 +107,9 @@ export const LECTURE_V1_RENDITION_PLAYLISTS: readonly string[] = Object.freeze(
 );
 
 /**
- * How far past the cap the input clip ends, in seconds (K6a option b). An upload over the cap
- * then gives an output over it, which isOverDurationCap catches; an upload at the cap does not.
+ * How far past the cap the input clip ends, in seconds (K6a option b), and the furthest past it an
+ * edit render's last kept span may end. An upload over the cap then gives an output over it, which
+ * isOverDurationCap catches; an upload at the cap does not.
  */
 export const LECTURE_V1_CLIP_MARGIN_SECONDS = 1;
 
@@ -139,7 +158,7 @@ function inputOf(cfg: MediaConfig, input: unknown): LectureV1Input {
   if (!isObject(input)) {
     throw new TypeError("input must be an object with assetId, renderId, sourceKey, contentKeyHex and maxDurationSeconds");
   }
-  const { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds } = input;
+  const { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds, kept } = input;
   if (!isUuid(assetId)) throw new TypeError(`assetId ${UUID_RULE}`);
   if (!isUuid(renderId)) throw new TypeError(`renderId ${UUID_RULE}`);
   if (!isOriginalOf(cfg, assetId, sourceKey)) {
@@ -149,18 +168,28 @@ function inputOf(cfg: MediaConfig, input: unknown): LectureV1Input {
   if (!isWhole(maxDurationSeconds, 1, cfg.maxDurationSeconds)) {
     throw new TypeError("maxDurationSeconds must be a whole number from 1 to the settings' maxDurationSeconds");
   }
-  return { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds };
+  const job = { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds };
+  return kept === undefined ? job : { ...job, kept: keptOf(kept, maxDurationSeconds) };
 }
 
-const twoDigits = (value: number): string => String(value).padStart(2, "0");
-
-// HH:MM:SS:FF with zero frames. The clip ends at most 4 hours and a second in, so two digits of
-// hours suffice.
-function timecodeAt(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return `${twoDigits(hours)}:${twoDigits(minutes)}:${twoDigits(seconds % 60)}:00`;
+// An edit render's kept spans (E1, Decision 4). The route sends only lists that pass these, so a
+// refusal is a bug: one that would read past the cap's frames or its margin breaks the cost cap.
+function keptOf(kept: unknown, maxDurationSeconds: number): readonly KeptSpan[] {
+  const spans = readKeptSpans(kept);
+  if (spans === null) throw new TypeError("kept must be spans that readKeptSpans takes");
+  // Normalizing only merges spans, so a list it leaves at the same length is already normalized.
+  if (normalizeKeptSpans(spans).length !== spans.length) throw new TypeError("kept must be normalized, as normalizeKeptSpans writes it");
+  if (keptFrameCount(spans) > maxDurationSeconds * CLIP_FRAMES_PER_SECOND) {
+    throw new TypeError("kept must hold at most maxDurationSeconds of frames");
+  }
+  if (spans[spans.length - 1].endMs > (maxDurationSeconds + LECTURE_V1_CLIP_MARGIN_SECONDS) * 1000) {
+    throw new TypeError("kept must end at most LECTURE_V1_CLIP_MARGIN_SECONDS past maxDurationSeconds");
+  }
+  return spans;
 }
+
+// The cap clip's end: a whole number of seconds, so its frame digits are always 00.
+const timecodeAt = (seconds: number): string => frameTimecode(seconds * CLIP_FRAMES_PER_SECOND);
 
 // Freezes every object and array in a job built here, so nothing can change it after its checks.
 function deepFreeze<T>(value: T): T {
@@ -278,8 +307,11 @@ const sourceInput = (cfg: MediaConfig, job: LectureV1Input): Input => ({
   VideoSelector: { Rotate: "AUTO" },
   AudioSelectors: { [AUDIO_SELECTOR]: { DefaultSelection: "DEFAULT" } },
   // A hard cost cap: nothing past this point is transcoded, however long the upload is. It ends
-  // a margin past the lecture cap, so the output shows an upload over the cap (K6a option b).
-  InputClippings: [{ EndTimecode: timecodeAt(job.maxDurationSeconds + LECTURE_V1_CLIP_MARGIN_SECONDS) }],
+  // a margin past the lecture cap, so the output shows an upload over the cap (K6a option b). An
+  // edit render's clips are its kept spans instead, which inputOf held to the same bounds.
+  InputClippings: job.kept === undefined
+    ? [{ EndTimecode: timecodeAt(job.maxDurationSeconds + LECTURE_V1_CLIP_MARGIN_SECONDS) }]
+    : [...inputClippingsOf(job.kept)],
 });
 
 /**

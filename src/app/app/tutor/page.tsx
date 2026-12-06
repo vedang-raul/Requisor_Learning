@@ -47,9 +47,12 @@ import { lessonVideoSave, transcriptToSave, LESSON_VIDEO_WORDS } from "@/lib/cou
 import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
-import { chooseVideo, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
-import { cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor, type UploadCard } from "@/lib/uploads/upload-tab-frame";
-import { CHOOSE_FRAME, REPLACE_QUESTION } from "@/lib/uploads/upload-words";
+import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
+import {
+  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, renderSinceOf, replacesOf, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor,
+  type UploadCard,
+} from "@/lib/uploads/upload-tab-frame";
+import { CHOOSE_FRAME, DISCARD_REFUSED, REPLACE_QUESTION, tryAgainLine } from "@/lib/uploads/upload-words";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
@@ -1461,6 +1464,8 @@ const WIZARD_STEPS = [
   { key: "publish", label: "Publish" },
 ] as const;
 type WizardStep = (typeof WIZARD_STEPS)[number]["key"];
+/** What a pick in the Upload video tab replaces, and whether U6 m has asked about it already (plan task 3.2d2, decision 5). */
+type PickPurpose = { readonly replaces: string | null; readonly asked: boolean };
 
 const CODE_LESSON_PLACEHOLDER: Record<"python" | "javascript", string> = {
   python: "# Python Variables\n\nA variable is created the moment you assign it a value.\n\n```python\nx = 5\nprint(x)\n```",
@@ -1553,7 +1558,15 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const needsDraft = savedLesson === null;
   // From a pick until its start answers; the save buttons wait meanwhile.
   const [preparing, setPreparing] = useState(false);
+  // While Cancel upload's DELETE is out, so Retry and Cancel upload wait for its answer (plan task 3.2d1).
+  const [discarding, setDiscarding] = useState(false);
+  // While Try again's call is out, so the tab's buttons wait for its answer (plan task 3.2d2).
+  const [tryingAgain, setTryingAgain] = useState(false);
   const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
+  // What the pick that left the card was for, which the card's own pick carries on (plan task 3.2d2, decision 5): a
+  // replacement's next file, after the browser refused one or the start found too many uploads, replaces the same
+  // upload, and asks U6 m only if that replacement hadn't.
+  const [cardPick, setCardPick] = useState<PickPurpose | null>(null);
   // The file and length a failed draft save left, for Try again.
   const [held, setHeld] = useState<ChosenVideo | null>(null);
   const [chosenSeconds, setChosenSeconds] = useState<number | null>(null);
@@ -1578,6 +1591,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   useEffect(() => { saveDraftRef.current = onSaveDraft; });
   const lessonEntry = uploads === null ? null : lessonEntryOf(uploads.state, wizardLessonId);
   const entries = uploads === null ? [] : uploadsOf(uploads.state, wizardLessonId);
+  // When Try again's render for the lesson was asked for, while the provider follows it (plan task 3.2d2).
+  const renderSince = uploads === null ? null : renderSinceOf(uploads.state, wizardLessonId);
   // Step 2 — video, reading or code-tutorial content
   // Step 2 decides the lesson format: a YouTube video (pasted, or made by
   // recorded in the Record tab), a text lesson, or a live Python "Try it
@@ -1721,7 +1736,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const wasPublished = savedLesson !== null && savedLesson.published !== false;
   // What a save sends for the video, worked out once per render (plan task 3.2c): buildLesson, the link
   // check, the gate, the tracker, the refusal, step 2's publish row, the transcript and the tab all read it.
-  const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry });
+  const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });
   const video = lessonVideoSave({
     tab: videoMode, uploadOn, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, onItsWay: videoOnItsWay,
     answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage }
@@ -1978,10 +1993,15 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     }
     return outcome;
   }
-  // A pick, or Try again: one at a time and never while the page saves, so no draft goes beside another
+  // U6 m's question, as the app's confirm box, Cancel first. Replace video asks it before its picker opens (plan
+  // task 3.2d2), and any other pick asks it only when learners would switch from a video (S1), so once per pick.
+  const askToReplace = () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel });
+  const pickAsk = lessonHasVideo(savedLesson, lessonEntry?.status ?? null) ? askToReplace : null;
+  // A pick, or U6 j's Try again: one at a time and never while the page saves, so no draft goes beside another
   // save from this tab, clearing the last card and red line first. A refused start with no card of its
-  // own goes to the wizard's red line.
-  async function prepareUpload(file: File, run: (deps: ChooseDeps) => Promise<ChooseOutcome>) {
+  // own goes to the wizard's red line. The caller says what the pick replaces, and whether U6 m has asked about
+  // it already; a card the pick leaves keeps that, for the card's own pick.
+  async function prepareUpload(file: File, run: (deps: ChooseDeps) => Promise<ChooseOutcome>, pick: PickPurpose) {
     if (preparing || saving || uploads === null || lectureVideo === null) return;
     setUploadCard(null);
     setFormError(null);
@@ -1992,20 +2012,55 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       readSeconds: readVideoSeconds,
       onLength: (seconds) => { setChosenSeconds(seconds); setDuration((current) => filledDuration(current, durationTouched, seconds)); },
       isOpen: () => openRef.current,
-      askReplace: lessonHasVideo(savedLesson, lessonEntry?.status ?? null)
-        ? () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel })
-        : null,
+      askReplace: pick.asked ? null : pickAsk,
       saveDraft: needsDraft ? saveDraft : null,
       start: uploads.start,
+      replaces: pick.replaces,
     });
     if (!openRef.current) return;
     setPreparing(false);
-    setUploadCard(cardOf(outcome));
+    const card = cardOf(outcome);
+    setUploadCard(card);
+    setCardPick(card === null ? null : pick);
     if (outcome.kind === "draft_failed") setHeld({ file, seconds: outcome.seconds });
     if (outcome.kind === "start_failed") setFormError(outcome.message);
   }
-  const chooseFile = (file: File) => void prepareUpload(file, (deps) => chooseVideo(file, deps));
-  const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps)); };
+  // A plain pick: U1's, a card's or an end card's. A card's pick carries on what the pick that left the card was for;
+  // any other replaces only the upload an end card shows, which would otherwise block the create (S4).
+  const chooseFile = (file: File) => void prepareUpload(file, (deps) => chooseVideo(file, deps), cardPick ?? { replaces: replacesOf(entries), asked: false });
+  // A replacement (plan task 3.2d2): Replace video's pick, or U6 g's or U6 b's Choose another file, which replaces the
+  // upload the tab shows and asks U6 m only if Replace video hasn't.
+  const replaceFile = (file: File, replaces: string | null, asked: boolean) => void prepareUpload(file, (deps) => chooseVideo(file, deps), { replaces, asked });
+  const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps), { replaces: replacesOf(entries), asked: true }); };
+  // U6 k: Replace it with this file starts the file the card holds, replacing the upload that waits, with no length
+  // read or question (k asks itself); Keep the other one drops the file.
+  const replaceOtherFile = (chosen: ChosenVideo, otherAssetId: string) => void prepareUpload(chosen.file, (deps) => replaceOther(chosen, otherAssetId, deps), { replaces: otherAssetId, asked: true });
+  const keepOther = () => { setUploadCard(null); setCardPick(null); };
+  // Cancel upload (U2, U6 d): the DELETE goes first, so the upload stops only once it went through. A refused
+  // cancel leaves the upload as it was and says why in the red line (C9).
+  async function cancelUpload(assetId: string) {
+    if (uploads === null || discarding) return;
+    setDiscarding(true);
+    setFormError(null);
+    const answer = await uploads.discard(assetId, wizardLessonId);
+    if (!openRef.current) return;
+    setDiscarding(false);
+    if (answer !== "discarded") setFormError(DISCARD_REFUSED[answer]);
+  }
+  // Retry (U6 d, U6 e) and OK on an end card act at once; a refused cancel's red line no longer applies once the upload carries on.
+  const retryUpload = (assetId: string) => { setFormError(null); uploads?.retry(assetId); };
+  const dismissUpload = (assetId: string) => uploads?.dismiss(assetId);
+  // Try again on U6 g (plan task 3.2d2): one call at a time. The tab shows a render that started; a refusal the next
+  // read can't show says why in the red line (C10 to C15).
+  async function tryAgain(assetId: string) {
+    if (uploads === null || tryingAgain) return;
+    setTryingAgain(true);
+    setFormError(null);
+    const outcome = await uploads.retryRender(assetId, wizardLessonId);
+    if (!openRef.current) return;
+    setTryingAgain(false);
+    setFormError(tryAgainLine(outcome, Date.now()));
+  }
 
   function save(published: boolean) {
     try {
@@ -2247,7 +2302,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                 )}
                 {videoMode === "upload" && uploadOn && (
                   <UploadVideoTab
-                    frame={uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry })}
+                    frame={uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })}
                     limits={lectureVideo}
                     now={Date.now()}
                     draftMade={draftMade}
@@ -2257,6 +2312,17 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onFile={chooseFile}
                     onRetry={retryFile}
                     onReload={() => void onReloadCourse?.()}
+                    onRetryUpload={retryUpload}
+                    onCancelUpload={(assetId) => void cancelUpload(assetId)}
+                    onDismiss={dismissUpload}
+                    discarding={discarding}
+                    askReplace={askToReplace}
+                    onReplaceFile={replaceFile}
+                    onReplaceOther={replaceOtherFile}
+                    onKeepOther={keepOther}
+                    onTryAgain={(assetId) => void tryAgain(assetId)}
+                    onRemove={(assetId) => void cancelUpload(assetId)}
+                    busy={busy || tryingAgain}
                   />
                 )}
                 {format === "video" && (

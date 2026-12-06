@@ -11,6 +11,7 @@
 // action types, report kinds, session result kinds and phases below fail tsc when one is added or
 // removed, a test fails when sampleActions leaves a type or kind out, and the phase checks fail
 // when no sample state is in a phase. Its review (M3) added a sweep of every failed status but 0.
+// Task 4.3 adds Safari's own player's nativeError to the report kinds, the samples and mayAsk.
 import { isDeepStrictEqual } from "node:util";
 import type { PlayerReport } from "@/lib/player/hls-controller";
 import { errorForStatus } from "@/lib/player/playback-errors";
@@ -32,6 +33,7 @@ const ACTION_TYPES = Object.keys({
 // Every report kind, once each: tsc fails here when PlayerReport gains or loses one.
 const REPORT_KINDS = Object.keys({
   ready: true, play: true, playing: true, pause: true, ended: true, unsupported: true, buffered: true, refused: true, failed: true,
+  nativeError: true,
 } satisfies Record<PlayerReport["kind"], true>) as readonly PlayerReport["kind"][];
 
 // Every kind of session result, once each: tsc fails here when SessionResult gains or loses one.
@@ -121,6 +123,7 @@ describe("the player's state machine", () => {
         { kind: "buffered", start: 0 }, { kind: "buffered", start: 600 },
         refusal(12), refusal(null), refusal(12, 401), refusal(12, 429),
         zero(12), { kind: "failed", status: 503, at: 12 }, { kind: "failed", status: null, at: null },
+        { kind: "nativeError", at: 12 }, { kind: "nativeError", at: null },
       ];
       // One of each plain type, read from ACTION_TYPES, so a new plain type is sampled once it is
       // listed there. A new type that carries data fails tsc on { type } until it joins these three.
@@ -180,12 +183,13 @@ describe("the player's state machine", () => {
 
     /**
      * Whether the step's action may ask for a session: a tick, play or playing, which ask once the
-     * renewal is due (D2); a refused 403, or a 0 that counts as a refusal (D3, D4); or Try again (D9).
+     * renewal is due (D2); a refused 403, a 0 that counts as a refusal (D3, D4), or a native error
+     * from Safari's own player, which always counts as one (task 4.3); or Try again (D9).
      */
     function mayAsk({ action }: Step): boolean {
       if (action.type !== "player") return action.type === "tick" || action.type === "retry";
       const { report } = action;
-      return report.kind === "play" || report.kind === "playing"
+      return report.kind === "play" || report.kind === "playing" || report.kind === "nativeError"
         || (report.kind === "refused" && report.status === 403) || (report.kind === "failed" && report.status === 0);
     }
 
@@ -342,7 +346,7 @@ describe("the player's state machine", () => {
     it("only play, playing, a tick, a counted refusal and Try again ask for a session", () => {
       const asking = everyStep().filter(({ state, next }) => next.request !== null && next.request !== state.request);
       // Each of them asks somewhere among the samples, so the rule never passes with nothing to check.
-      expect(new Set(asking.filter(mayAsk).map(kindOf))).toEqual(new Set(["tick", "play", "playing", "refused", "failed", "retry"]));
+      expect(new Set(asking.filter(mayAsk).map(kindOf))).toEqual(new Set(["tick", "play", "playing", "refused", "failed", "nativeError", "retry"]));
       expect(shown(asking.filter((step) => !mayAsk(step)))).toEqual([]);
     });
 
