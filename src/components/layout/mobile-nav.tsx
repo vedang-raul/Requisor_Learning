@@ -101,7 +101,7 @@ export function MobileNav() {
               <div className="flex h-16 items-center gap-2.5 border-b border-zinc-200 px-4">
                 {partner?.logoUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={partner.logoUrl} alt={partner.name} className="h-11 w-11 shrink-0 rounded-xl object-contain" />
+                  <img src={partner.logoUrl} alt={partner.name} className="h-14 w-14 shrink-0 rounded-xl object-contain" />
                 ) : partner ? (
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-secondary text-base font-bold text-white">
                     {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}

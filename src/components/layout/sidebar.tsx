@@ -190,12 +190,12 @@ export function Sidebar() {
       className={cn("sticky top-0 z-40 hidden h-screen shrink-0 flex-col border-zinc-200 bg-sidebar/95 backdrop-blur-sm md:flex", onRight ? "border-l" : "border-r")}
     >
       {/* Logo */}
-      <div className={cn("relative overflow-hidden border-b border-zinc-100 mx-3 mt-3 mb-2 rounded-2xl shadow-sm", layout.topbar.compact ? "h-12" : "h-16")}>
+      <div className={cn("relative overflow-hidden border-b border-zinc-100 mx-3 mt-3 mb-2 rounded-2xl shadow-sm", layout.topbar.compact ? "h-16" : "h-24")}>
         {partner?.logoUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={partner.logoUrl} alt={partner.name} className="absolute inset-0 h-full w-full object-contain p-2" />
         ) : partner ? (
-          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary to-secondary text-lg font-bold text-white">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary to-secondary text-2xl font-bold text-white">
             {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}
           </span>
         ) : (

@@ -74,9 +74,9 @@ export default function DashboardPage() {
           >
             {partner.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={partner.logoUrl} alt={partner.name} className="h-16 w-auto max-w-[200px] shrink-0 object-contain" />
+              <img src={partner.logoUrl} alt={partner.name} className="h-24 w-auto max-w-[280px] shrink-0 object-contain" />
             ) : (
-              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-secondary text-xl font-bold text-white">
+              <span className="flex h-24 w-24 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-secondary text-2xl font-bold text-white">
                 {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}
               </span>
             )}
