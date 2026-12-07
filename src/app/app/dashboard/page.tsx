@@ -15,6 +15,8 @@ import { CourseCard } from "@/components/course/course-card";
 import { PageTransition, Reveal } from "@/components/ui/motion";
 import { ProgressBar } from "@/components/ui/progress";
 import { formatMinutes } from "@/lib/utils";
+import { usePartner } from "@/lib/branding-client";
+import { useUniversityLayout } from "@/components/layout/university-layout-context";
 
 interface LeaderboardEntry { rank: number; name: string; xp: number; isSelf: boolean; }
 interface LeaderboardResponse { top: LeaderboardEntry[]; self: LeaderboardEntry | null; total: number; }
@@ -27,6 +29,8 @@ export default function DashboardPage() {
   const { state } = useStore();
   const stats = useOverallStats();
   const watching = useContinueWatching();
+  const partner = usePartner();
+  const layout = useUniversityLayout();
 
   const [rankInfo, setRankInfo] = useState<{ rank: number; total: number } | null>(null);
 
@@ -61,6 +65,25 @@ export default function DashboardPage() {
     <PageTransition className="space-y-8">
       {/* Greeting */}
       <div className="flex flex-wrap items-end justify-between gap-4">
+        {layout.branding.dashboardLogo && partner && (
+          <motion.div
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.3 }}
+            className="flex w-full items-center gap-3 rounded-2xl border border-zinc-200 bg-card px-5 py-4 shadow-sm"
+          >
+            {partner.logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={partner.logoUrl} alt={partner.name} className="h-16 w-auto max-w-[200px] shrink-0 object-contain" />
+            ) : (
+              <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-secondary text-xl font-bold text-white">
+                {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <div className="h-8 w-px bg-zinc-200" aria-hidden="true" />
+            <p className="text-base font-semibold text-zinc-800">{partner.name}</p>
+          </motion.div>
+        )}
         <div>
           <motion.h1 initial={false} animate={{ opacity: 1, x: 0 }} className="text-2xl font-bold md:text-3xl">
             Welcome back{" "}
@@ -104,7 +127,7 @@ export default function DashboardPage() {
         <motion.div whileHover={{ y: -2 }} whileTap={{ scale: 0.97 }} transition={springHover}>
           <Link
             href="/app/paths/"
-            className="focus-ring group inline-flex items-center gap-2 rounded-xl border border-border bg-white px-4 py-2 text-sm font-medium text-zinc-800 shadow-sm transition-colors hover:border-primary/50 hover:text-zinc-900"
+            className="focus-ring group inline-flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2 text-sm font-medium text-zinc-800 shadow-sm transition-colors hover:border-primary/50 hover:text-zinc-900"
           >
             <motion.span
               className="inline-flex"

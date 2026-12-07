@@ -13,6 +13,7 @@ import { useStore } from "@/lib/store";
 import { adminPanelLabel } from "@/lib/auth/roles";
 import { cn } from "@/lib/utils";
 import { RequisorAI } from "@/components/ui/requisor-ai";
+import { usePartner } from "@/lib/branding-client";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
 import { getCategoryMeta } from "@/components/course/category-icon";
@@ -55,6 +56,7 @@ export function Sidebar() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const layout = useUniversityLayout();
+  const partner = usePartner();
   const onRight = layout.sidebarSide === "right";
   // A university may start its members' sidebar collapsed; once someone opens or collapses it themselves, that wins.
   const collapsed = state.sidebarTouched ? state.sidebarCollapsed : state.sidebarCollapsed || layout.sidebarStart === "collapsed";
@@ -141,14 +143,14 @@ export function Sidebar() {
           title={collapsed ? navLabel(item, superAdmin) : undefined}
           className={cn(
             "focus-ring group relative flex items-center gap-3 overflow-hidden rounded-xl px-3 py-2.5 text-sm transition-colors duration-150",
-            active ? "font-semibold text-white" : "font-medium text-zinc-600",
+            active ? "font-medium text-white" : "font-normal text-zinc-500",
             collapsed && "justify-center px-2"
           )}
         >
           {/* Active background — plain CSS transition, no FLIP measurement */}
           <span
             className={cn(
-              "absolute inset-0 rounded-xl bg-gradient-to-br from-primary to-secondary shadow-lg shadow-primary/30 transition-opacity duration-200",
+              "absolute inset-0 rounded-2xl bg-gradient-to-br from-primary to-secondary shadow-md shadow-primary/20 transition-opacity duration-200",
               active ? "opacity-100" : "opacity-0"
             )}
           />
@@ -188,28 +190,18 @@ export function Sidebar() {
       className={cn("sticky top-0 z-40 hidden h-screen shrink-0 flex-col border-zinc-200 bg-sidebar/95 backdrop-blur-sm md:flex", onRight ? "border-l" : "border-r")}
     >
       {/* Logo */}
-      <div className={cn("flex items-center gap-2.5 border-b border-zinc-200 px-4", layout.topbar.compact ? "h-12" : "h-16", collapsed && "justify-center px-2")}>
-        <motion.img
-          src="/requisor.png"
-          alt="Requisor logo"
-          whileHover={{ scale: 1.06, rotate: -2 }}
-          transition={springTransition}
-          className="h-9 w-9 shrink-0 rounded-lg object-contain shadow-sm"
-        />
-        <AnimatePresence>
-          {!collapsed && (
-            <motion.div
-              initial={{ opacity: 0, x: -6 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -6 }}
-              transition={{ duration: 0.2 }}
-              className="leading-tight"
-            >
-              <p className="text-sm font-bold text-zinc-900">Alma 41</p>
-              <p className="text-[11px] font-semibold text-zinc-500">by <RequisorAI className="text-zinc-700" /></p>
-            </motion.div>
-          )}
-        </AnimatePresence>
+      <div className={cn("relative overflow-hidden border-b border-zinc-100 mx-3 mt-3 mb-2 rounded-2xl shadow-sm", layout.topbar.compact ? "h-12" : "h-16")}>
+        {partner?.logoUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={partner.logoUrl} alt={partner.name} className="absolute inset-0 h-full w-full object-contain p-2" />
+        ) : partner ? (
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary to-secondary text-lg font-bold text-white">
+            {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}
+          </span>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src="/requisor.png" alt="Requisor logo" className="absolute inset-0 h-full w-full object-contain p-2" />
+        )}
       </div>
 
       {/* Nav */}
@@ -232,7 +224,7 @@ export function Sidebar() {
           >
             <span
               className={cn(
-                "absolute inset-0 rounded-xl bg-gradient-to-br from-primary to-secondary shadow-lg shadow-primary/30 transition-opacity duration-200",
+                "absolute inset-0 rounded-2xl bg-gradient-to-br from-primary to-secondary shadow-md shadow-primary/20 transition-opacity duration-200",
                 learningActive ? "opacity-100" : "opacity-0"
               )}
             />
@@ -328,7 +320,7 @@ export function Sidebar() {
             transition={{ duration: 0.2 }}
             className="mx-3 mb-2 flex items-center gap-2 rounded-xl border border-zinc-100 bg-zinc-50/60 px-3 py-2 transition-shadow duration-200 hover:shadow-sm"
           >
-            <PartnerBadge className="gap-2" logoClassName="h-7 w-7" textClassName="text-[10px] text-zinc-400" useShortName />
+            <PartnerBadge className="gap-2" logoClassName="h-9 w-9" textClassName="text-[10px] text-zinc-400" useShortName />
           </motion.div>
         )}
       </AnimatePresence>

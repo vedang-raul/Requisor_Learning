@@ -86,6 +86,7 @@ Before the user commits to GitHub or asks for a Replit deployment prompt, remind
 - Imports use `@/` for `src/`.
 - Many source files are CRLF. Preserve line endings when doing exact-string edits.
 - Record user-visible changes in `CHANGELOG.md` under `## [Unreleased]` (Added / Changed / Fixed), in plain language, and note any database change. Releases follow `docs/RELEASING.md`: the version in `package.json`, the CHANGELOG heading and the git tag must agree.
+- **Release notes** are HTML files saved to `docs/Release Notes/Alma41-Release-Notes-v<version>.html`. Use the same CSS/structure as the existing files in that folder. Each file must include: a version table (Version, Replaces, Release Commit, Database Changes), a summary box, sections for New features and Bug fixes (and UI improvements when relevant), and a footer with `Alma 41 by Requisor · <a href="https://learning.requisor.io">learning.requisor.io</a>` on the left and `v<version> · <date>` on the right. The live site is **https://learning.requisor.io**.
 - `.agents/memory/` holds design decisions and trust boundaries from earlier work (auth, assistant approvals, analytics privacy, test isolation and others). Read the relevant note before changing those areas.
 - `docs/REPLIT.md` is outdated (it describes an earlier localStorage version); hosting is described in `docs/DEPLOY.md` (Render + Supabase), security assumptions in `docs/THREAT_MODEL.md`. Live production currently runs on Replit.
 - Never commit `.env.local`, `public/vosk/` or `generated-artifacts/`.

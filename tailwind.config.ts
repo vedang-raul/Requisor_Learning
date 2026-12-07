@@ -10,8 +10,8 @@ const config: Config = {
         // Brand colours follow a university's theme (src/lib/theme/university-theme.ts); the fallbacks are Requisor's own.
         background: "rgb(var(--brand-background, 243 244 246) / <alpha-value>)",
         sidebar: "rgb(var(--brand-sidebar, 255 255 255) / <alpha-value>)",
-        card: "#FFFFFF",
-        "card-hover": "#F9FAFB",
+        card: "rgb(var(--brand-sidebar, 255 255 255) / <alpha-value>)",
+        "card-hover": "rgb(var(--brand-sidebar, 249 250 251) / 0.85)",
         border: "#E5E7EB",
         primary: { DEFAULT: "rgb(var(--brand-primary, 35 174 151) / <alpha-value>)", foreground: "#FFFFFF" },
         secondary: { DEFAULT: "rgb(var(--brand-secondary, 28 149 131) / <alpha-value>)", foreground: "#FFFFFF" },

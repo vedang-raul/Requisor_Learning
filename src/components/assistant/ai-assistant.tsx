@@ -1354,7 +1354,7 @@ export function AiAssistant() {
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</div>
       {/* Floating trigger */}
       <div
-        className="fixed bottom-4 right-4 z-40 flex h-16 w-16 items-center justify-center"
+        className="fixed bottom-4 right-4 z-40 flex h-16 w-16 items-center justify-center overflow-visible"
         onMouseEnter={() => setHintVisible(true)}
         onMouseLeave={() => setHintVisible(false)}
         onFocus={() => setHintVisible(true)}
@@ -1381,6 +1381,7 @@ export function AiAssistant() {
             </motion.div>
           )}
         </AnimatePresence>
+        {!open && <span className="ai-bot-blob" />}
         <motion.button
           ref={launcherRef}
           onClick={() => (open ? closePanel() : openPanel())}
@@ -1442,7 +1443,7 @@ export function AiAssistant() {
             className="fixed bottom-20 right-4 z-40 flex h-[min(42rem,calc(100dvh-8rem))] w-[28rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-3xl border border-zinc-100 bg-card shadow-[0_25px_60px_-15px_rgba(15,23,42,0.25)]"
           >
             {/* Header */}
-            <div className="relative flex items-center gap-1.5 overflow-hidden bg-gradient-to-r from-primary/[0.07] via-white to-white px-3 py-4 sm:gap-2 sm:px-4">
+            <div className="relative flex items-center gap-1.5 overflow-hidden bg-gradient-to-r from-primary/[0.07] via-card to-card px-3 py-4 sm:gap-2 sm:px-4">
               <motion.div
                 className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-primary via-secondary to-primary"
                 animate={{ backgroundPositionX: ["0%", "200%"] }}
@@ -1579,7 +1580,7 @@ export function AiAssistant() {
                             setTimeout(() => textareaRef.current?.focus(), 80);
                           } else void send(label);
                         }}
-                        className="focus-ring group flex items-center gap-3 rounded-xl border border-border bg-white px-3.5 py-3 text-left text-sm font-medium text-zinc-700 shadow-soft transition-colors hover:border-primary/50 hover:text-primary"
+                        className="focus-ring group flex items-center gap-3 rounded-xl border border-border bg-card px-3.5 py-3 text-left text-sm font-medium text-zinc-700 shadow-soft transition-colors hover:border-primary/50 hover:text-primary"
                       >
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary transition-colors group-hover:bg-gradient-to-br group-hover:from-primary group-hover:to-secondary group-hover:text-white">
                           <Icon className="h-[18px] w-[18px]" />
@@ -1627,7 +1628,7 @@ export function AiAssistant() {
                         "max-w-[82%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-[15px] font-light leading-relaxed",
                         isUser
                           ? "rounded-br-md bg-gradient-to-br from-primary to-secondary text-white shadow-glow-sm"
-                          : "rounded-bl-md bg-white text-zinc-800 shadow-soft"
+                          : "rounded-bl-md bg-card text-zinc-800 shadow-soft"
                       )}
                     >
                       {isLastAssistant && !m.content ? (

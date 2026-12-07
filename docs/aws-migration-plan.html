@@ -529,44 +529,6 @@
     </div>
   </div>
 
-  <!-- Architecture -->
-  <div class="section">
-    <div class="section-title">Target Architecture</div>
-
-    <div class="arch-box">
-<span class="comment">┌─ CI/CD ──────────────────────────────────────────────┐</span>
-<span class="yellow">  GitHub (main branch push)</span>
-<span class="comment">         │</span>
-<span class="yellow">  GitHub Actions</span>  <span class="comment">── build Docker image → push to ECR → deploy</span>
-<span class="comment">└──────────────────────────────────────────────────────┘</span>
-
-<span class="comment">┌─ Request path ───────────────────────────────────────┐</span>
-<span class="yellow">  User browser</span>
-<span class="comment">       │</span>
-<span class="highlight">  Route 53</span>  <span class="comment">── DNS  (or Cloudflare DNS → App Runner)</span>
-<span class="comment">       │</span>
-<span class="highlight">  ACM cert</span>  <span class="comment">── TLS termination (free, auto-renews)</span>
-<span class="comment">       │</span>
-<span class="green">  App Runner  ──  Next.js app  (Node 20, port 3000)</span>
-<span class="comment">       │                │</span>
-<span class="comment">       │         internal call (HTTPS)</span>
-<span class="comment">       │                │</span>
-<span class="green">       │       App Runner  ── FastAPI IMSCC service</span>
-<span class="comment">       │</span>
-<span class="orange">  Supabase PostgreSQL</span>  <span class="comment">── unchanged, stays external</span>
-<span class="comment">└──────────────────────────────────────────────────────┘</span>
-
-<span class="comment">┌─ Supporting services ────────────────────────────────┐</span>
-<span class="yellow">  ECR</span>          <span class="comment">── Docker image storage</span>
-<span class="yellow">  Secrets Mgr</span>  <span class="comment">── all env vars (injected at runtime)</span>
-<span class="yellow">  CloudWatch</span>   <span class="comment">── logs + alerts</span>
-<span class="yellow">  S3</span>           <span class="comment">── Vosk model + large public assets (optional)</span>
-<span class="yellow">  CloudFront</span>   <span class="comment">── CDN for S3 assets (optional)</span>
-<span class="yellow">  SES</span>          <span class="comment">── transactional email (optional swap)</span>
-<span class="comment">└──────────────────────────────────────────────────────┘</span>
-    </div>
-  </div>
-
   <!-- Phases -->
   <div class="section">
     <div class="section-title">Migration Phases</div>

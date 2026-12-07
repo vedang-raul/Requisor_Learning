@@ -70,8 +70,6 @@ export function Topbar() {
     <header className={cn("sticky top-0 z-30 flex items-center gap-3 border-b border-zinc-200 bg-sidebar px-4 md:px-6", bar.compact ? "h-12" : "h-16")}>
       {/* Mobile navigation drawer */}
       <MobileNav />
-      {/* The university's own logo, when it chose to show it here */}
-      {bar.logo && <PartnerBadge className="shrink-0" logoClassName={bar.compact ? "h-7 w-7" : "h-9 w-9"} textClassName="hidden" useShortName />}
 
       {/* Breadcrumbs */}
       <nav aria-label="Breadcrumb" className="hidden min-w-0 items-center gap-1 text-sm text-zinc-500 sm:flex">

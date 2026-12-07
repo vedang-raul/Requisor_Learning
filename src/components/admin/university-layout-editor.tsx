@@ -121,9 +121,12 @@ export function UniversityLayoutEditor({ value, onChange }: { value: UniversityL
           <Switch label="Search" on={value.topbar.search} onChange={(search) => set({ topbar: { ...value.topbar, search } })} />
           <Switch label="XP points" on={value.topbar.xp} onChange={(xp) => set({ topbar: { ...value.topbar, xp } })} />
           <Switch label="Tutor / student mode badge" on={value.topbar.mode} onChange={(mode) => set({ topbar: { ...value.topbar, mode } })} />
-          <Switch label="University logo" on={value.topbar.logo} onChange={(logo) => set({ topbar: { ...value.topbar, logo } })} />
+          <Switch label="University logo in top bar" on={value.topbar.logo} onChange={(logo) => set({ topbar: { ...value.topbar, logo } })} />
+          <Switch label="Partner logo on dashboard" on={value.branding.dashboardLogo} onChange={(dashboardLogo) => set({ branding: { ...value.branding, dashboardLogo } })} />
+          <Switch label="Partner logo in sidebar" on={value.branding.sidebarPartnerLogo} onChange={(sidebarPartnerLogo) => set({ branding: { ...value.branding, sidebarPartnerLogo } })} />
           <Switch label="Compact (shorter) bar" on={value.topbar.compact} onChange={(compact) => set({ topbar: { ...value.topbar, compact } })} />
         </div>
+        <p className="mt-1 text-[11px] text-zinc-500">Partner logo options apply only when a partner university is configured.</p>
       </div>
     </div>
   );

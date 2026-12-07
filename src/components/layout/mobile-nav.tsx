@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { RequisorAI } from "@/components/ui/requisor-ai";
+import { usePartner } from "@/lib/branding-client";
 import { navItems, navLabel, sidebarSurface } from "@/components/layout/sidebar";
 import { useUniversityLayout } from "@/components/layout/university-layout-context";
 import { arrangeNav, navHidden, navName } from "@/lib/theme/university-layout";
@@ -22,6 +23,7 @@ export function MobileNav() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const layout = useUniversityLayout();
+  const partner = usePartner();
   const onRight = layout.sidebarSide === "right";
   const pathsLabel = navName(layout, "paths");
   const currentSlug = searchParams.get("slug");
@@ -70,7 +72,7 @@ export function MobileNav() {
       <button
         onClick={() => setOpen(true)}
         aria-label="Open navigation menu"
-        className="focus-ring shrink-0 rounded-xl border border-border bg-white p-2 text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900"
+        className="focus-ring shrink-0 rounded-xl border border-border bg-card p-2 text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-900"
       >
         <Menu className="h-4 w-4" />
       </button>
@@ -97,10 +99,21 @@ export function MobileNav() {
               aria-label="Navigation menu"
             >
               <div className="flex h-16 items-center gap-2.5 border-b border-zinc-200 px-4">
-                <img src="/requisor.png" alt="Requisor logo" className="h-9 w-9 shrink-0 rounded-lg object-contain" />
-                <div className="leading-tight">
-                  <p className="text-sm font-bold text-zinc-900">Alma 41</p>
-                  <p className="text-[11px] font-semibold text-zinc-500">by <RequisorAI className="text-zinc-700" /></p>
+                {partner?.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={partner.logoUrl} alt={partner.name} className="h-11 w-11 shrink-0 rounded-xl object-contain" />
+                ) : partner ? (
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-secondary text-base font-bold text-white">
+                    {(partner.shortName || partner.name).slice(0, 2).toUpperCase()}
+                  </span>
+                ) : (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src="/requisor.png" alt="Requisor logo" className="h-11 w-11 shrink-0 rounded-xl object-contain" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold text-zinc-900">
+                    {partner ? (partner.shortName || partner.name) : <RequisorAI className="text-zinc-900" />}
+                  </p>
                 </div>
                 <div className="flex-1" />
                 <button onClick={() => setOpen(false)} aria-label="Close navigation menu" className="focus-ring rounded-lg p-1.5 text-zinc-500 hover:text-zinc-900">

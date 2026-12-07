@@ -15,6 +15,7 @@ export function PartnerBadge({
   textClassName = "text-[11px] text-zinc-400",
   nameClassName = "font-medium text-zinc-500",
   useShortName = false,
+  nameOnly = false,
 }: {
   className?: string;
   logoClassName?: string;
@@ -22,6 +23,8 @@ export function PartnerBadge({
   nameClassName?: string;
   /** "MSOE" rather than "Milwaukee School of Engineering", for tight spaces. */
   useShortName?: boolean;
+  /** Show only the name, without the "In association with" prefix. */
+  nameOnly?: boolean;
 }) {
   const partner = usePartner();
   if (!partner) return null;
@@ -32,8 +35,8 @@ export function PartnerBadge({
         <img src={partner.logoUrl} alt={partner.name} className={cn("shrink-0 object-contain", logoClassName)} width="32" height="32" />
       )}
       <span className={cn("text-left leading-tight", textClassName)}>
-        In association with
-        <span className={cn("block", nameClassName)}>{useShortName ? partner.shortName : partner.name}</span>
+        {!nameOnly && <span className="block">In association with</span>}
+        <span className={cn(nameOnly ? "" : "block", nameClassName)}>{useShortName ? partner.shortName : partner.name}</span>
       </span>
     </div>
   );

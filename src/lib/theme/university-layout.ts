@@ -27,6 +27,12 @@ export type UniversityLayout = {
   /** Every menu entry, in order. */
   nav: NavSetting[];
   topbar: { search: boolean; xp: boolean; mode: boolean; logo: boolean; compact: boolean };
+  branding: {
+    /** Show the partner logo prominently in the dashboard greeting row. */
+    dashboardLogo: boolean;
+    /** Replace the Requisor icon in the sidebar with the partner's logo. */
+    sidebarPartnerLogo: boolean;
+  };
 };
 
 export const DEFAULT_LAYOUT: UniversityLayout = {
@@ -35,6 +41,7 @@ export const DEFAULT_LAYOUT: UniversityLayout = {
   sidebarStart: "open",
   nav: NAV_ENTRIES.map((e) => ({ key: e.key })),
   topbar: { search: true, xp: true, mode: true, logo: false, compact: false },
+  branding: { dashboardLogo: true, sidebarPartnerLogo: false },
 };
 
 export const MAX_NAV_LABEL = 28;
@@ -58,12 +65,15 @@ export function readLayout(raw: unknown): UniversityLayout | null {
   for (const entry of NAV_ENTRIES) if (!seen.has(entry.key)) nav.push({ key: entry.key });
   const t = (v.topbar && typeof v.topbar === "object" ? v.topbar : {}) as Record<string, unknown>;
   const flag = (key: keyof UniversityLayout["topbar"]) => (typeof t[key] === "boolean" ? (t[key] as boolean) : DEFAULT_LAYOUT.topbar[key]);
+  const b = (v.branding && typeof v.branding === "object" ? v.branding : {}) as Record<string, unknown>;
+  const bflag = (key: keyof UniversityLayout["branding"]) => (typeof b[key] === "boolean" ? (b[key] as boolean) : DEFAULT_LAYOUT.branding[key]);
   return {
     sidebarSide: pick(v.sidebarSide, ["left", "right"] as const, "left"),
     sidebarStyle: pick(v.sidebarStyle, ["light", "tinted", "dark"] as const, "light"),
     sidebarStart: pick(v.sidebarStart, ["open", "collapsed"] as const, "open"),
     nav,
     topbar: { search: flag("search"), xp: flag("xp"), mode: flag("mode"), logo: flag("logo"), compact: flag("compact") },
+    branding: { dashboardLogo: bflag("dashboardLogo"), sidebarPartnerLogo: bflag("sidebarPartnerLogo") },
   };
 }
 
