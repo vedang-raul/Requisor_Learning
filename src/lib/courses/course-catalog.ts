@@ -27,7 +27,7 @@ type CourseRow = {
   published: boolean;
   syllabus: Course["syllabus"];
   modules: unknown;
-  course_thumbnail_url: string | null;
+  course_thumbnail_url?: string | null;
 };
 type LessonRow = {
   course_slug: string | null; id: string | null; lesson_title: string | null; lesson_description: string | null; youtube_id: string | null;
@@ -221,7 +221,7 @@ async function saveModules(client: CatalogClient, course: Course): Promise<void>
 export async function getCourses(where = "", params: unknown[] = []): Promise<Course[]> {
   const { rows } = await db.query<CourseRow & LessonRow>(
     `SELECT c.slug, c.title, c.tagline, c.category, c.level, c.tags, c.cover, c.added_at,
-             c.base_assessment, c.owner_user_id, c.revision, c.published, c.syllabus, c.modules, c.university_id, c.thumbnail_url AS course_thumbnail_url, u.name AS tutor_name,
+             c.base_assessment, c.owner_user_id, c.revision, c.published, c.syllabus, c.modules, c.university_id, u.name AS tutor_name,
             l.id, l.course_slug, l.title AS lesson_title, l.description AS lesson_description,
              l.youtube_id, l.duration_min, l.resources, l.key_takeaways, l.assignment,
              l.assignment_marks, to_char(l.assignment_due_date, 'YYYY-MM-DD') AS assignment_due_date, l.assignment_ai, l.assignment_brand,
@@ -454,9 +454,9 @@ export async function updateOwnedCourse(course: Course, userId: number, manager:
       // send the field (anything other than the course editor's own publish
       // toggle) must never silently unpublish a live course.
       `UPDATE courses SET title=$1,tagline=$2,category=$3,level=$4,tags=$5::jsonb,cover=$6,added_at=$7,
-       base_assessment=$8,published=COALESCE($9,published),revision=$10,thumbnail_url=$11,updated_at=NOW() WHERE slug=$12 AND revision=$13`,
+       base_assessment=$8,published=COALESCE($9,published),revision=$10,updated_at=NOW() WHERE slug=$11 AND revision=$12`,
       [course.title, course.tagline, course.category, course.level, JSON.stringify(course.tags), course.cover,
-        course.addedAt, course.baseAssessment ?? null, course.published ?? null, next, course.thumbnailUrl ?? null, course.slug, course.revision]
+        course.addedAt, course.baseAssessment ?? null, course.published ?? null, next, course.slug, course.revision]
     );
     await saveModules(client, course);
     await client.query("DELETE FROM course_lessons WHERE course_slug=$1", [course.slug]);
