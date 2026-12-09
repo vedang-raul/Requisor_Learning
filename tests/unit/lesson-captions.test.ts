@@ -78,7 +78,7 @@ function shown(state: AreaState): Shown {
   return view;
 }
 const actions = (): CaptionsAreaActions => ({
-  pick: jest.fn(), language: jest.fn(), name: jest.fn(), submit: jest.fn(), cancel: jest.fn(), remove: jest.fn(), reload: jest.fn(),
+  pick: jest.fn(), language: jest.fn(), name: jest.fn(), submit: jest.fn(), cancel: jest.fn(), remove: jest.fn(), reload: jest.fn(), edit: jest.fn(),
 });
 /** The tree the area draws for a view, with stand-in actions, and the page saving only when waiting says so. */
 const drawn = (view: Shown, waiting = false): ReactNode => captionsAreaTree(view, actions(), waiting);
@@ -90,7 +90,7 @@ const LIVE: LiveVideo = {
   captions: [{ ...ENGLISH, revision: "0123456789abcdef" }, { ...SPANISH, revision: "fedcba9876543210" }], captionLengthMs: LENGTH_MS, canChangeCaptions: true,
 };
 const areaMarkup = (over: Partial<LessonCaptionsProps> = {}): string => renderToStaticMarkup(createElement(LessonCaptions, {
-  lessonId: "intro-course-lesson-1", live: LIVE, readAt: T, now: T + 20_000, waiting: false, confirmRemove: jest.fn(async () => true), onReload: jest.fn(), ...over,
+  lessonId: "intro-course-lesson-1", live: LIVE, readAt: T, now: T + 20_000, waiting: false, confirmRemove: jest.fn(async () => true), onReload: jest.fn(), onEdit: jest.fn(), ...over,
 }));
 
 /** The tree written out in a div, as a server writes it. */
@@ -162,7 +162,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
     // A server render runs no effect, so the read is stepped while rendering: the first paint already lists both files.
     const markup = areaMarkup();
     expect(markup.split("<li ").length - 1).toBe(2);
-    expect(textOf(markup)).toContain(`${ENGLISH_ROW} Replace Remove ${SPANISH_ROW} Replace Remove`);
+    expect(textOf(markup)).toContain(`${ENGLISH_ROW} Edit Replace Remove ${SPANISH_ROW} Edit Replace Remove`);
   });
 
   it("C1: the title, the empty line and Add captions", () => {
@@ -178,27 +178,41 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
     const tree = treeAfter(read());
     const markup = markupOf(tree);
     expect(textOf(markup)).toBe([
-      `Captions ${INTRO}`, `${ENGLISH_ROW} Replace Remove`, `${SPANISH_ROW} Replace Remove`, "Add another language 2 of 10 languages", BELONGS,
+      `Captions ${INTRO}`, `${ENGLISH_ROW} Edit Replace Remove`, `${SPANISH_ROW} Edit Replace Remove`, "Add another language 2 of 10 languages", BELONGS,
     ].join(" "));
     expect(ofType(tree, "ul").map((list) => ofType(list, "li").length)).toEqual([2]);
     expect([markup.includes('role="alert"'), markup.includes('role="status"')]).toEqual([false, false]);
   });
 
-  it("a row's buttons are Replace and Remove, named for its language; Edit waits for the caption editor", () => {
+  it("a row's buttons are Edit, Replace and Remove, named for its language", () => {
     const tree = treeAfter(read());
     const names = [
-      "Replace the English captions", "Remove the English captions",
-      "Replace the Spanish (Latin America) captions", "Remove the Spanish (Latin America) captions",
+      "Edit the English captions", "Replace the English captions", "Remove the English captions",
+      "Edit the Spanish (Latin America) captions", "Replace the Spanish (Latin America) captions", "Remove the Spanish (Latin America) captions",
     ];
     expect(ofType(tree, Button).filter((button) => propsOf(button)["aria-label"] !== undefined).map((button) => propsOf(button)["aria-label"])).toEqual(names);
     expect(names.map((label) => lookOf(buttonLabelled(tree, label)))).toEqual([
-      ["Replace", "outline", "sm"], ["Remove", "ghost", "sm"], ["Replace", "outline", "sm"], ["Remove", "ghost", "sm"],
+      ["Edit", "outline", "sm"], ["Replace", "outline", "sm"], ["Remove", "ghost", "sm"], ["Edit", "outline", "sm"], ["Replace", "outline", "sm"], ["Remove", "ghost", "sm"],
     ]);
-    expect([names[1], names[3]].map((label) => holds(buttonLabelled(tree, label), Trash2))).toEqual([true, true]);
+    expect([names[2], names[5]].map((label) => holds(buttonLabelled(tree, label), Trash2))).toEqual([true, true]);
     const groups = ofType(tree, "div").filter((group) => propsOf(group).className === "flex flex-wrap gap-1.5");
-    expect(groups.map((group) => ofType(group, Button).map((button) => textIn(button)))).toEqual([["Replace", "Remove"], ["Replace", "Remove"]]);
-    // The view carries Edit's words; 5.2c draws them with the caption editor.
-    expect(markupOf(tree)).not.toContain("Edit");
+    expect(groups.map((group) => ofType(group, Button).map((button) => textIn(button)))).toEqual([["Edit", "Replace", "Remove"], ["Edit", "Replace", "Remove"]]);
+    expect(groups.map((group) => propsOf(ofType(group, Button)[0])["aria-label"])).toEqual([names[0], names[3]]);
+  });
+
+  it("Edit waits as Replace does, and a locked list has none", () => {
+    const offOf = (tree: ReactNode): readonly unknown[] => ["English", "Spanish (Latin America)"]
+      .map((language) => [`Edit the ${language} captions`, `Replace the ${language} captions`].map((label) => propsOf(buttonLabelled(tree, label)).disabled));
+    expect(offOf(treeAfter(read()))).toEqual([[false, false], [false, false]]);
+    expect(offOf(drawn(shown(after(read())), true))).toEqual([[true, true], [true, true]]);
+    // A call of the area's own is out: a Remove that has not answered.
+    expect(offOf(treeAfter(read(), REMOVE_EN))).toEqual([[true, true], [true, true]]);
+    expect(markupOf(treeAfter(read({ canChangeCaptions: false })))).not.toContain("Edit");
+    // Edit follows the view's row: one the view gives no Edit draws none, while Replace and Remove stay.
+    const list = shown(after(read({ captions: [ENGLISH] })));
+    if (list.kind !== "list") throw new Error("the area shows no list");
+    const tree = drawn({ ...list, rows: list.rows.map((row) => ({ ...row, edit: null })) });
+    expect(ofType(tree, Button).map((button) => textIn(button))).toEqual(["Replace", "Remove", "Add another language"]);
   });
 
   it("a manager who didn't upload the video sees the rows with no buttons, then the lock line", () => {
@@ -312,7 +326,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
     // Above the rows, with the English row shown from the answer, first, before any read lists it.
     const markup = markupOf(tree);
     expect(markup.indexOf('role="status"')).toBeLessThan(markup.indexOf("<ul"));
-    expect(textOf(markup)).toContain(`${ENGLISH_ROW} Replace Remove ${SPANISH_ROW} Replace Remove`);
+    expect(textOf(markup)).toContain(`${ENGLISH_ROW} Edit Replace Remove ${SPANISH_ROW} Edit Replace Remove`);
     expect(withRole(treeAfter(...sent, saveAnswered(saved({ leftOutAfterEnd: 0, leftOutNoLength: 0 }))), "status").map(textOfNode))
       .toEqual(["English captions saved: 812 captions."]);
   });
@@ -362,7 +376,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
   it("C5 b: after Remove captions the note shows above the rows that are left", () => {
     const tree = treeAfter(read(), REMOVE_EN, removeAnswered({ kind: "removed" }));
     expect(textOfNode(tree)).toBe([
-      `Captions ${INTRO}`, "English captions removed.", `${SPANISH_ROW} Replace Remove`, "Add another language 1 of 10 languages", BELONGS,
+      `Captions ${INTRO}`, "English captions removed.", `${SPANISH_ROW} Edit Replace Remove`, "Add another language 1 of 10 languages", BELONGS,
     ].join(" "));
     expect(withRole(tree, "status").map((note) => [note.type, propsOf(note).className, textIn(note)])).toEqual([["p", KEPT_NOTE, "English captions removed."]]);
   });
@@ -383,7 +397,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
       return [markup.indexOf('role="alert"') < markup.indexOf("<ul"), ofType(tree, "li").length];
     })).toEqual([[true, 2], [true, 2], [true, 2]]);
     // Nothing is out once the answer is in, so every button is back on.
-    expect(ofType(limited, Button).map((button) => propsOf(button).disabled)).toEqual([false, false, false, false, false]);
+    expect(ofType(limited, Button).map((button) => propsOf(button).disabled)).toEqual([false, false, false, false, false, false, false]);
     // l's lock, in place of the alert circle.
     const [card] = withRole(locked, "alert");
     expect([holds(card, Lock), holds(card, AlertCircle)]).toEqual([true, false]);
@@ -438,7 +452,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
   });
 
   it("draws only what the view holds: a row whose time doesn't read has no Updated part, and Choose another file needs a target", () => {
-    expect(textOfNode(treeAfter(read({ captions: [{ ...ENGLISH, updatedAt: "soon" }] })))).toContain(`English en ${DOT} 812 captions Replace Remove`);
+    expect(textOfNode(treeAfter(read({ captions: [{ ...ENGLISH, updatedAt: "soon" }] })))).toContain(`English en ${DOT} 812 captions Edit Replace Remove`);
     // No rule makes this card: every card with Choose another file has the file's target. Drawn by hand, it has no button.
     const card = { tone: "red", lock: false, lines: ["That file has no captions in it.", "Use a .vtt or .srt subtitle file."], actions: ["choose"], target: null } as const;
     const [alert] = withRole(drawn({ kind: "empty", card, busy: false }), "alert");

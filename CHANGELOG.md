@@ -12,6 +12,10 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   or .srt file per language, up to 10, with Replace and Remove for each. The app checks and
   cleans the file and serves it itself, and learners turn captions on from the player's own menu.
   Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change.
+- **Caption editor** (tutors): Edit on a language's captions opens them beside the lesson's video.
+  Change the words and times, add a caption where the video stands, delete one, and play from any
+  caption; the video shows your changes before you save. Nothing changes for learners until Save
+  captions. No database change.
 - **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
   browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
   video is replaced while someone watches, it starts again from the beginning with the note "This

@@ -262,7 +262,7 @@ const CALLERS = [
 
 /** The Captions area U5 is handed (plan task 5.1g), as the page writes it, on one line. */
 const CAPTIONS_PROP = "captions=<LessonCaptions lessonId={wizardLessonId} live={lessonEntry?.status?.live ?? null} readAt={lessonEntry?.sentAt ?? null} "
-  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} />";
+  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} onEdit={(target) => setCaptionEdit((open) => open ?? target)} />";
 const PANEL_PROPS = [
   "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })",
   "limits=lectureVideo",

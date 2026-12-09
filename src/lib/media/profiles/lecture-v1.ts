@@ -106,6 +106,15 @@ export const LECTURE_V1_RENDITION_PLAYLISTS: readonly string[] = Object.freeze(
   LADDER.map((rung) => `${PLAYLIST_BASE}${rung.name}.m3u8`),
 );
 
+// The rung with the fewest lines, whatever its place in the ladder. Sorted on a copy: LADDER is frozen.
+const LOWEST_RUNG: Rung = [...LADDER].sort((a, b) => a.height - b.height)[0];
+
+/**
+ * The lowest rendition's playlist file name in the render's hls/ folder: master_360p.m3u8. The
+ * editor plays this one alone from a video's full-length copy (the app plan's decision 22).
+ */
+export const LECTURE_V1_LOWEST_RENDITION_PLAYLIST = `${PLAYLIST_BASE}${LOWEST_RUNG.name}.m3u8`;
+
 /**
  * How far past the cap the input clip ends, in seconds (K6a option b), and the furthest past it an
  * edit render's last kept span may end. An upload over the cap then gives an output over it, which

@@ -2,6 +2,8 @@
 // lesson's asset, and until when, signed with HMAC-SHA256 under MEDIA_PLAYBACK_TOKEN_SECRET.
 // They follow src/lib/auth/upload-token.ts, with the claims as JSON so that each one is typed
 // and no other can be added. The playback routes (2.9) issue them and check them on each fetch.
+// A token is for watching the lesson's live video, or for editing it on its full-length copy (E2):
+// the two sign under different contexts, and the play routes tell them apart by which check passes.
 import { createHmac, KeyObject, timingSafeEqual } from "node:crypto";
 import { isUuid } from "@/lib/media/keys";
 import { PLAYBACK_TTL_SECONDS, SETTINGS_RULE } from "@/lib/media/rules";
@@ -29,8 +31,11 @@ export type PlaybackClaims = {
 export type IssuedPlaybackToken = { readonly token: string; readonly claims: PlaybackClaims };
 
 const VERSION = 1;
-// Ties each signature to this use, as upload-token.ts does with "recording-upload:".
-const CONTEXT = "media-playback:";
+// Ties each signature to its use, as upload-token.ts does with "recording-upload:". Watching and
+// editing sign under different contexts, so a token issued for one never verifies as the other,
+// though both carry the same six claims.
+const WATCHING = "media-playback:";
+const EDITING = "media-editing:";
 // HMAC-SHA-256 wants a key at least as long as its 32-byte output, as settings.ts requires.
 const MIN_SECRET_BYTES = 32;
 const CLAIM_KEYS: readonly (keyof PlaybackClaims)[] = ["v", "userId", "lessonId", "assetId", "renderId", "exp"];
@@ -57,8 +62,8 @@ const isSecret = (value: unknown): value is KeyObject =>
 const isCanonical = (part: string): boolean =>
   BASE64URL.test(part) && Buffer.from(part, "base64url").toString("base64url") === part;
 
-const macOf = (secret: KeyObject, payload: string): Buffer =>
-  createHmac("sha256", secret).update(`${CONTEXT}${payload}`, "utf8").digest();
+const macOf = (secret: KeyObject, context: string, payload: string): Buffer =>
+  createHmac("sha256", secret).update(`${context}${payload}`, "utf8").digest();
 
 function expiryOf(cfg: unknown, now: unknown): number {
   if (!isFields(cfg)) throw new TypeError(`cfg ${SETTINGS_RULE}`);
@@ -84,6 +89,20 @@ function claimsOf(grant: unknown, exp: number): PlaybackClaims {
   });
 }
 
+// issuePlaybackToken's and issueEditorToken's body: the same claims and checks, signed under the context.
+function issue(
+  context: string,
+  secret: KeyObject,
+  cfg: Pick<MediaConfig, "playbackUrlTtlSeconds">,
+  grant: PlaybackGrant,
+  now: number,
+): IssuedPlaybackToken {
+  if (!isSecret(secret)) throw new TypeError(`secret must be a secret KeyObject of at least ${MIN_SECRET_BYTES} bytes`);
+  const claims = claimsOf(grant, expiryOf(cfg, now));
+  const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
+  return Object.freeze({ token: `${payload}.${macOf(secret, context, payload).toString("base64url")}`, claims });
+}
+
 /**
  * A token for the grant that lasts the settings' playbackUrlTtlSeconds from now: base64url of
  * the JSON claims, a dot, then base64url of their HMAC. The secret is the settings'
@@ -96,10 +115,7 @@ export function issuePlaybackToken(
   grant: PlaybackGrant,
   now: number = Date.now(),
 ): IssuedPlaybackToken {
-  if (!isSecret(secret)) throw new TypeError(`secret must be a secret KeyObject of at least ${MIN_SECRET_BYTES} bytes`);
-  const claims = claimsOf(grant, expiryOf(cfg, now));
-  const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
-  return Object.freeze({ token: `${payload}.${macOf(secret, payload).toString("base64url")}`, claims });
+  return issue(WATCHING, secret, cfg, grant, now);
 }
 
 // A payload that is not JSON is refused like any other bad payload, not thrown.
@@ -125,19 +141,57 @@ function claimsFrom(payload: string): PlaybackClaims | null {
   return Object.freeze({ v: VERSION, userId, lessonId, assetId, renderId, exp });
 }
 
-/**
- * The claims of a genuine token that has not expired by now, or null. It never throws: a token
- * comes from the request, and any fault in it, or in the other inputs, is a plain refusal.
- */
-export function verifyPlaybackToken(secret: KeyObject, token: unknown, now: number = Date.now()): PlaybackClaims | null {
+// verifyPlaybackToken's and verifyEditorToken's body: the same checks, against a signature under the context.
+function verify(context: string, secret: KeyObject, token: unknown, now: number): PlaybackClaims | null {
   if (!isSecret(secret) || typeof token !== "string" || !isTime(now)) return null;
   const parts = token.split(".");
   if (parts.length !== 2 || !parts.every(isCanonical)) return null;
   const [payload, signature] = parts;
   const given = Buffer.from(signature, "base64url");
-  const expected = macOf(secret, payload);
+  const expected = macOf(secret, context, payload);
   // timingSafeEqual throws on buffers of different lengths, and the length says nothing secret.
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   const claims = claimsFrom(payload);
   return claims !== null && claims.exp > now ? claims : null;
+}
+
+/**
+ * The claims of a genuine token that has not expired by now, or null. It never throws: a token
+ * comes from the request, and any fault in it, or in the other inputs, is a plain refusal.
+ */
+export function verifyPlaybackToken(secret: KeyObject, token: unknown, now: number = Date.now()): PlaybackClaims | null {
+  return verify(WATCHING, secret, token, now);
+}
+
+declare const EDITOR_CLAIMS: unique symbol;
+
+/**
+ * An editor token's claims: the same six fields, with the asset's full-length copy as renderId.
+ * Marked apart by type alone (nothing is added at run time), so the checks that serve the copy
+ * take only claims verifyEditorToken returned, never a watching token's.
+ */
+export type EditorClaims = PlaybackClaims & { readonly [EDITOR_CLAIMS]: true };
+
+export type IssuedEditorToken = { readonly token: string; readonly claims: EditorClaims };
+
+/**
+ * An editor's token (E2): issuePlaybackToken's token and rules, signed under the editing context.
+ * Only the editor's session route issues one, for the asset's full-length copy, so the play routes
+ * can serve that copy to it and to no learner's token.
+ */
+export function issueEditorToken(
+  secret: KeyObject,
+  cfg: Pick<MediaConfig, "playbackUrlTtlSeconds">,
+  grant: PlaybackGrant,
+  now: number = Date.now(),
+): IssuedEditorToken {
+  return issue(EDITING, secret, cfg, grant, now) as IssuedEditorToken;
+}
+
+/**
+ * The claims of a genuine editor's token that has not expired by now, or null, under
+ * verifyPlaybackToken's rules. A watching token never passes here, nor an editor's token there.
+ */
+export function verifyEditorToken(secret: KeyObject, token: unknown, now: number = Date.now()): EditorClaims | null {
+  return verify(EDITING, secret, token, now) as EditorClaims | null;
 }

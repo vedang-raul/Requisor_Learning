@@ -5,6 +5,7 @@
 // that view; the two calls are caption-requests.ts's. It keeps what only a browser can: the hidden picker, the call that
 // is out, and whether the area is still on the page. captionsAreaTree is a plain function that calls no hook, so a test
 // reads every handler from the tree it returns; LessonCaptions is the thin component that holds the rules' state.
+// 5.2c adds each row's Edit, which hands the wizard what to open the caption editor on.
 import { useEffect, useReducer, useRef, type ChangeEvent, type ReactNode, type Ref } from "react";
 import { AlertCircle, Captions, CheckCircle2, FileText, Loader2, Lock, Plus, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ import {
 } from "@/lib/captions/captions-area";
 import { requestCaptionRemove, requestCaptionSave, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS } from "@/lib/captions/caption-requests";
 import { CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, type RemoveQuestion } from "@/lib/captions/caption-words";
+import { editTargetOf, type CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
 import type { LiveVideo } from "@/lib/uploads/types";
 
 /** What the picker offers: .vtt and .srt by extension, and WebVTT by type, as the old editor's picker does. */
@@ -36,6 +38,8 @@ export type LessonCaptionsProps = {
   readonly confirmRemove: (question: RemoveQuestion) => Promise<boolean>;
   /** C4 o's Reload course. */
   readonly onReload: () => void;
+  /** Edit on a language's row: the wizard opens the caption editor on it (plan task 5.2c). */
+  readonly onEdit: (target: CaptionEditTarget) => void;
 };
 
 /** What the area's buttons and fields do. LessonCaptions makes them; a test hands stand-ins. */
@@ -47,6 +51,7 @@ export type CaptionsAreaActions = {
   readonly cancel: () => void;
   readonly remove: (row: RowView) => void;
   readonly reload: () => void;
+  readonly edit: (row: RowView) => void;
 };
 
 /** A view the area draws: every one but "none", which draws nothing at all. */
@@ -147,10 +152,15 @@ function noticeView(notice: NoticeView, on: CaptionsAreaActions, off: boolean): 
   );
 }
 
-/** A row's Replace and Remove, each named for its language (mock:758, :762). Edit comes with the caption editor (5.2c). */
+/** A row's Edit, Replace and Remove, each named for its language (mock:758, :762, :852). Edit shows only where the view gives its words. */
 function rowButtons(row: RowView, on: CaptionsAreaActions, off: boolean): ReactNode {
   return (
     <div className="flex flex-wrap gap-1.5">
+      {row.edit !== null && (
+        <Button type="button" size="sm" variant="outline" disabled={off} aria-label={row.edit.name} onClick={() => on.edit(row)}>
+          {row.edit.label}
+        </Button>
+      )}
       <Button
         type="button" size="sm" variant="outline" disabled={off} aria-label={row.labels.replace}
         onClick={() => on.pick({ mode: "replace", language: row.language })}
@@ -440,9 +450,18 @@ export function LessonCaptions(props: LessonCaptionsProps) {
     step({ type: "remove", language: row.language });
   }
 
+  /**
+   * Edit on a row: the wizard opens the caption editor on that row's language. The length comes from the area's
+   * newest state, which keeps the last list's when a later read could not list captions; nothing opens without one.
+   */
+  function edit(row: RowView): void {
+    const target = editTargetOf(row, { captionLengthMs: area.current.listed?.captionLengthMs ?? null, durationMs: area.current.durationMs });
+    if (target !== null) props.onEdit(target);
+  }
+
   const on: CaptionsAreaActions = {
     pick, language: (code) => step({ type: "language", code }), name: (value) => step({ type: "name", value }),
-    submit: () => step({ type: "submit" }), cancel: () => step({ type: "cancel" }), remove: (row) => void remove(row), reload: props.onReload,
+    submit: () => step({ type: "submit" }), cancel: () => step({ type: "cancel" }), remove: (row) => void remove(row), reload: props.onReload, edit,
   };
   return (
     <div className="mt-4 border-t border-border pt-3.5">

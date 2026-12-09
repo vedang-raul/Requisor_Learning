@@ -3,6 +3,7 @@ import { loadMediaConfig } from "@/lib/media/config";
 import { keyPlaceholderUrl } from "@/lib/media/key-url";
 import {
   buildLectureV1Job,
+  LECTURE_V1_LOWEST_RENDITION_PLAYLIST,
   LECTURE_V1_MASTER_PLAYLIST,
   LECTURE_V1_RENDITION_PLAYLISTS,
   type LectureV1Input,
@@ -351,6 +352,17 @@ describe("the playlist names", () => {
     const modifiers = (hls()?.Outputs ?? []).map((output) => output.NameModifier);
     expect(LECTURE_V1_RENDITION_PLAYLISTS).toStrictEqual(modifiers.map((modifier) => `master${modifier}.m3u8`));
     expect(Object.isFrozen(LECTURE_V1_RENDITION_PLAYLISTS)).toBe(true);
+  });
+
+  // E2b: the editor plays this one rendition of a video's full-length copy.
+  it("names the lowest rendition's playlist, master_360p.m3u8: the rung with the fewest lines, wherever it sits in the ladder", () => {
+    expect(LECTURE_V1_LOWEST_RENDITION_PLAYLIST).toBe("master_360p.m3u8");
+    // Sorted on a copy by height, so the answer doesn't lean on the ladder's order.
+    const [lowest] = [...(hls()?.Outputs ?? [])].sort(
+      (a, b) => (a.VideoDescription?.Height ?? 0) - (b.VideoDescription?.Height ?? 0),
+    );
+    expect(LECTURE_V1_LOWEST_RENDITION_PLAYLIST).toBe(`master${lowest?.NameModifier}.m3u8`);
+    expect(LECTURE_V1_RENDITION_PLAYLISTS).toContain(LECTURE_V1_LOWEST_RENDITION_PLAYLIST);
   });
 });
 

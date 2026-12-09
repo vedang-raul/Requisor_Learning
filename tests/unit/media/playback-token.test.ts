@@ -5,9 +5,11 @@
 // from at each call, so a spy on it sees the module's calls; a namespace import would be a copy.
 import nodeCrypto, { createHmac, createSecretKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
+  issueEditorToken,
   issuePlaybackToken,
   type PlaybackClaims,
   type PlaybackGrant,
+  verifyEditorToken,
   verifyPlaybackToken,
 } from "@/lib/server/media/playback-token";
 import type { MediaConfig } from "@/lib/media/types";
@@ -315,6 +317,96 @@ describe("verifyPlaybackToken: anything else", () => {
       expect(verifyPlaybackToken(SECRET, token)).toEqual(CLAIMS);
       clock.mockReturnValue(CLAIMS.exp);
       expect(verifyPlaybackToken(SECRET, token)).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+// E2b: an editor's token carries the same six claims, signed under "media-editing:" instead, so a
+// token issued for one use never verifies as the other and the holder cannot choose which checks apply.
+describe("editor tokens (E2): the same six claims under their own context", () => {
+  const editingMacOf = (secret: KeyObject, payloadPart: string): Buffer =>
+    createHmac("sha256", secret).update(`media-editing:${payloadPart}`, "utf8").digest();
+  const editorSignedText = (text: string, secret: KeyObject = SECRET): string => {
+    const part = encode(text);
+    return `${part}.${editingMacOf(secret, part).toString("base64url")}`;
+  };
+  const editorSignedClaims = (claims: Readonly<Record<string, unknown>>): string => editorSignedText(JSON.stringify(claims));
+  const editorIssued = () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, GRANT, NOW);
+
+  it("a token issued for editing does not verify as a watching token, and the other way round", () => {
+    const editing = editorIssued().token;
+    const watching = issued().token;
+    expect(verifyEditorToken(SECRET, editing, NOW)).toEqual(CLAIMS);
+    expect(verifyPlaybackToken(SECRET, editing, NOW)).toBeNull();
+    expect(verifyPlaybackToken(SECRET, watching, NOW)).toEqual(CLAIMS);
+    expect(verifyEditorToken(SECRET, watching, NOW)).toBeNull();
+    expect(partsOf(editing)[0]).toBe(partsOf(watching)[0]);
+    expect(partsOf(editing)[1]).not.toBe(partsOf(watching)[1]);
+  });
+
+  it("signs an editor's token over media-editing: and its payload, with the six claims unchanged", () => {
+    const result = editorIssued();
+    expect(result.token).toBe(editorSignedClaims(CLAIMS));
+    expect(Object.keys(decoded(result.token) as object)).toEqual(KEYS);
+    expect(result.claims).toEqual(CLAIMS);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.claims)).toBe(true);
+  });
+
+  // Issued inside each case, so the cases above and below run whatever this one finds.
+  const token = (): string => editorIssued().token;
+  const signature = (): string => partsOf(token())[1];
+  const good = (): unknown => verifyEditorToken(SECRET, token(), NOW);
+
+  // Each row's second call is the same token, or the same signing, that passes: so only what the row changes refuses it.
+  it.each<readonly [string, () => unknown, () => unknown]>([
+    ["at its expiry", () => verifyEditorToken(SECRET, token(), CLAIMS.exp), () => verifyEditorToken(SECRET, token(), CLAIMS.exp - 1)],
+    [
+      "a payload changed to name another render under the old signature",
+      () => verifyEditorToken(SECRET, `${encode(JSON.stringify({ ...CLAIMS, renderId: "4f5a6b7c-8d9e-4f0a-9b1c-2d3e4f5a6b7c" }))}.${signature()}`, NOW),
+      good,
+    ],
+    ["another secret", () => verifyEditorToken(OTHER_SECRET, token(), NOW), good],
+    ["an extra key, signed under the editing context", () => verifyEditorToken(SECRET, editorSignedClaims({ ...CLAIMS, role: "admin" }), NOW),
+      () => verifyEditorToken(SECRET, editorSignedClaims(CLAIMS), NOW)],
+    ["version 2, signed", () => verifyEditorToken(SECRET, editorSignedClaims({ ...CLAIMS, v: 2 }), NOW),
+      () => verifyEditorToken(SECRET, editorSignedClaims(CLAIMS), NOW)],
+    ["a padded signature", () => verifyEditorToken(SECRET, `${partsOf(token())[0]}.${padded(signature())}`, NOW), good],
+    ["three parts", () => verifyEditorToken(SECRET, `${token()}.${signature()}`, NOW), good],
+    ["no token", () => verifyEditorToken(SECRET, undefined, NOW), good],
+    ["a secret under 32 bytes", () => verifyEditorToken(SHORT_SECRET, editorSignedText(JSON.stringify(CLAIMS), SHORT_SECRET), NOW), good],
+    ["a time that is not whole", () => verifyEditorToken(SECRET, token(), NOW + 0.5), good],
+  ])("holds an editor's token to the rule a watching token is held to: %s", (_label, bad, passing) => {
+    expect(thrownBy(bad)).toBeUndefined();
+    expect(bad()).toBeNull();
+    expect(passing()).toEqual(CLAIMS);
+  });
+
+  it.each<readonly [string, string, () => unknown]>([
+    ["secret", "the secret as text", () => issueEditorToken(loose(TEST_PLAYBACK_TOKEN_SECRET), TEST_MEDIA_CONFIG, GRANT, NOW)],
+    ["playbackUrlTtlSeconds", "a lifetime of 59", () => issueEditorToken(SECRET, loose({ playbackUrlTtlSeconds: 59 }), GRANT, NOW)],
+    ["grant.userId", "the user id 0", () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, loose({ ...GRANT, userId: 0 }), NOW)],
+    ["grant.lessonId", "the lesson id ab", () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, loose({ ...GRANT, lessonId: "ab" }), NOW)],
+    ["grant.assetId", "the asset id in capitals", () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, loose({ ...GRANT, assetId: GRANT.assetId.toUpperCase() }), NOW)],
+    ["grant.renderId", "the render id x", () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, loose({ ...GRANT, renderId: "x" }), NOW)],
+    ["now", "the time -1", () => issueEditorToken(SECRET, TEST_MEDIA_CONFIG, GRANT, -1)],
+  ])("issueEditorToken refuses with a TypeError naming %s: %s", (field, _label, call) => {
+    expect(isRefusalOf(thrownBy(call), field)).toBe(true);
+  });
+
+  it("an editor's token lasts the settings' playbackUrlTtlSeconds, and both editor functions read the clock when given no time", () => {
+    for (const seconds of [60, 600, 900]) {
+      expect(issueEditorToken(SECRET, { playbackUrlTtlSeconds: seconds }, GRANT, NOW).claims.exp).toBe(NOW + seconds * 1000);
+    }
+    const clock = jest.spyOn(Date, "now").mockReturnValue(NOW);
+    try {
+      const fresh = issueEditorToken(SECRET, TEST_MEDIA_CONFIG, GRANT);
+      expect(fresh.claims.exp).toBe(NOW + TTL_MS);
+      expect(verifyEditorToken(SECRET, fresh.token)).toEqual(CLAIMS);
+      clock.mockReturnValue(CLAIMS.exp);
+      expect(verifyEditorToken(SECRET, fresh.token)).toBeNull();
     } finally {
       clock.mockRestore();
     }

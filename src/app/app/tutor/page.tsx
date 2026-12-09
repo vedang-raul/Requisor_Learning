@@ -49,6 +49,8 @@ import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { recordTabVideo } from "@/components/tutor/record-tab-video";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
 import { LessonCaptions } from "@/components/tutor/lesson-captions";
+import { LazyCaptionEditor } from "@/components/tutor/lazy-caption-editor";
+import type { CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
 import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
 import { recordCardOf, recordTabFrame, type RecordCard } from "@/lib/uploads/record-tab-frame";
 import {
@@ -1570,6 +1572,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // Remove chosen on U5, or (3.2d4b) a switch to another source confirmed: the next save removes the lesson's video, and
   // nothing changes before it (plan task 3.2d4).
   const [videoRemoval, setVideoRemoval] = useState<VideoRemoval | null>(null);
+  // What the caption editor is open on, as Edit on a language's row found it (plan task 5.2c); null while it is
+  // closed. Kept here, not read from the lesson's status, so a status read never closes or changes the editor.
+  const [captionEdit, setCaptionEdit] = useState<CaptionEditTarget | null>(null);
   const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
   // The Record tab's card (plan task 3.3b): what a draft save that failed as the recorder opened left. Only the opener
   // sets it; the tab's frame drops it once the lesson is saved.
@@ -2401,6 +2406,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                         waiting={busy || tryingAgain || discarding}
                         confirmRemove={askRemoval}
                         onReload={() => void onReloadCourse?.()}
+                        onEdit={(target) => setCaptionEdit((open) => open ?? target)}
                       />
                     }
                     seconds={chosenSeconds}
@@ -2766,6 +2772,14 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
           )}
         </div>
       </div>
+      {captionEdit !== null && (
+        <LazyCaptionEditor
+          lessonId={wizardLessonId}
+          lessonTitle={savedLesson?.title ?? title}
+          target={captionEdit}
+          onClose={() => setCaptionEdit(null)}
+        />
+      )}
 
     </div>
   );

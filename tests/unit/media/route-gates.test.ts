@@ -9,7 +9,8 @@ import * as settingsModule from "@/lib/server/media/settings";
 import type { RequestAccess } from "@/lib/server/access";
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import {
-  NO_STORE, devGuardRefusal, posterKeyOrWarn, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf, type MediaRoute,
+  NO_STORE, devGuardRefusal, isMediaRoute, posterKeyOrWarn, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf,
+  type MediaRoute,
 } from "@/lib/server/media/route-gates";
 import { getMediaSettings, resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
@@ -202,6 +203,13 @@ describe("routeFailure", () => {
 
   it("refuses a route name it does not know", () => {
     expect(isRefusalOf(thrownBy(() => routeFailure(loose<MediaRoute>(""), new Error("x"))), "route")).toBe(true);
+  });
+
+  // E2b's GET /api/media/assets/<assetId>/editor/.
+  it("knows the editor's session route by name, so its log lines can name it", () => {
+    expect(isMediaRoute("editor_session")).toBe(true);
+    routeFailure("editor_session", new Error("x"));
+    expect(onlyLine()).toEqual({ event: "media_route_failed", route: "editor_session", error: "Error" });
   });
 });
 

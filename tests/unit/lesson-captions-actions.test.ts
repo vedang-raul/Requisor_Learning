@@ -87,7 +87,7 @@ const QUESTION = "Learners who open the lesson from now on won't see them. To br
 
 function propsWith(over: Partial<LessonCaptionsProps> = {}): LessonCaptionsProps {
   return {
-    lessonId: LESSON_ID, live: LIVE, readAt: T, now: T + 20_000, waiting: false, confirmRemove: jest.fn(async () => true), onReload: jest.fn(), ...over,
+    lessonId: LESSON_ID, live: LIVE, readAt: T, now: T + 20_000, waiting: false, confirmRemove: jest.fn(async () => true), onReload: jest.fn(), onEdit: jest.fn(), ...over,
   };
 }
 
@@ -497,7 +497,7 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
 
   it("every button that starts something waits while the page saves or a call is out; Cancel and Reload course stay on", async () => {
     expect(buttonsIn(opened(propsWith({ waiting: true })).tree)).toEqual([
-      ["Replace", true], ["Remove", true], ["Replace", true], ["Remove", true], ["Add another language", true],
+      ["Edit", true], ["Replace", true], ["Remove", true], ["Edit", true], ["Replace", true], ["Remove", true], ["Add another language", true],
     ]);
     const props = propsWith({ live: SPANISH_ONLY });
     const waiting = { ...props, waiting: true };
@@ -518,7 +518,7 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
     const list = opened(propsWith());
     press(list.tree, "Remove the English captions");
     await flush();
-    expect(buttonsIn(renderOnce(propsWith()).tree).map(([, off]) => off)).toEqual([true, true, true, true, true]);
+    expect(buttonsIn(renderOnce(propsWith()).tree).map(([, off]) => off)).toEqual([true, true, true, true, true, true, true]);
     // The empty area's Add captions waits too: while the page saves, and while a remove is out that a newer read
     // already shows done, as another tab's removal would.
     expect(buttonsIn(opened(propsWith({ live: { ...LIVE, captions: [] }, waiting: true })).tree)).toEqual([["Add captions", true]]);
@@ -537,6 +537,37 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
     await flush();
     press(renderOnce(props).tree, "Reload course");
     expect(onReload).toHaveBeenCalledTimes(1);
+  });
+
+  // The caption editor's entry (plan task 5.2c): Edit makes no call of its own and hands the wizard what to open.
+  const OPENS_ENGLISH = { language: "en", label: "English", languageName: "English", lengthMs: 2_538_000, lengthKnown: true };
+  it("Edit hands the wizard what to open the editor on: the language, both names and the video's length", () => {
+    const pressed = (live: LiveVideo, name: string): readonly unknown[][] => {
+      const onEdit = jest.fn();
+      press(opened(propsWith({ live, onEdit })).tree, name);
+      return onEdit.mock.calls;
+    };
+    expect(pressed(LIVE, "Edit the English captions")).toEqual([[OPENS_ENGLISH]]);
+    // The video's own length unknown: its ends are checked against the length the server cuts captions at.
+    expect(pressed({ ...LIVE, durationMs: null }, "Edit the English captions")).toEqual([[{ ...OPENS_ENGLISH, lengthKnown: false }]]);
+    // A name learners see that isn't the list's: each save sends it again, and the editor's sentences use the list's.
+    expect(pressed({ ...LIVE, captions: [ENGLISH, { ...SPANISH, label: "Latino" }] }, "Edit the Spanish (Latin America) captions"))
+      .toEqual([[{ language: "es-419", label: "Latino", languageName: "Spanish (Latin America)", lengthMs: 2_538_000, lengthKnown: true }]]);
+    expect([requestCaptionSave, requestCaptionRemove].map((call) => jest.mocked(call).mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it("after a good read, a read whose list failed still draws the rows, and Edit opens on the kept length", () => {
+    const onEdit = jest.fn();
+    const noList = { captions: null, captionLengthMs: null, canChangeCaptions: null };
+    opened(propsWith({ onEdit }));
+    const { tree } = renderOnce(propsWith({ onEdit, live: { ...LIVE, ...noList }, readAt: T + 5_000 }));
+    expect(ofType(tree, "li").length).toBe(2);
+    press(tree, "Edit the English captions");
+    expect(onEdit.mock.calls).toEqual([[OPENS_ENGLISH]]);
+    // Another video's read with no list keeps no length: a press on the last tree, before the redraw, opens nothing.
+    renderOnce(propsWith({ onEdit, live: { ...LIVE, ...noList, assetId: OTHER_ASSET }, readAt: T + 10_000 }));
+    press(tree, "Edit the English captions");
+    expect(onEdit).toHaveBeenCalledTimes(1);
   });
 
   it("an area that has gone drops its answer and aborts its call", async () => {
