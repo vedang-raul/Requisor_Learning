@@ -1,13 +1,14 @@
 // What the video editor reads of a lesson's live video (plan task E2b): the asset, the render
 // learners play with the kept parts of its edit, and the asset's full-length copy, which the editor
-// plays. This module is the one owner of the rule for which render is the copy; the routes, 5.3 and
-// the pauses wave read the copy and the live version's kept parts through it.
+// plays. This module, render-edit.ts and full-length-copy.ts (5.3a: automatic captions read the copy
+// there, under the asset's lock) pick the copy by one rule, each pinned to render-edit.ts's text by a
+// test; the routes and the pauses wave read the copy and the live version's kept parts through here.
 //
 // The copy is the asset's oldest complete transcode, its first version: every first version is an uncut
 // transcode, and nothing deletes a superseded render, so that render's lowest rendition is the
 // original from start to end. render-edit.ts reads the first version's length by the same rule, so
 // the editor's length and the edit's bound are one number. A take cut before upload (frame E1's
-// wave) will need another rule, here and in render-edit.ts together.
+// wave) will need another rule, here, in render-edit.ts and in full-length-copy.ts together.
 //
 // Only the copy's lowest rendition leaves the module (the app plan's decision 22): the sweep is to
 // keep only that one of a superseded copy. Like lesson-media.ts, it opens no transaction and loads

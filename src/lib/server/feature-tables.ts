@@ -105,11 +105,20 @@ export const UNIVERSITY_THEME_TABLES = `
  *   check Number.isSafeInteger.
  * - media_captions lists an asset's caption files, one per language; the text itself is in the
  *   delivery bucket under captionKey. It has no render id, status or Transcribe job name:
- *   automatic captions will keep their jobs in a table of their own, and source already allows
+ *   automatic captions keep their jobs in media_caption_jobs, and source already allows
  *   'transcribe', so no ALTER is ever needed. file_id doubles as the caption's revision: every
  *   save writes a new UNIQUE UUID, so a check for a stale edit needs no later column, which
  *   MEDIA_TABLES could not add anyway. ON DELETE CASCADE covers a hard delete only. No path
  *   deletes a ready asset yet; the Stage C sweep that will must delete its caption objects too.
+ * - media_caption_jobs has one row per Transcribe job (src/lib/server/media/caption-jobs.ts).
+ *   render_id names the full-length copy whose audio was read, with no foreign key, as renders
+ *   already point at their asset. error_code holds only the fixed codes caption-jobs.ts writes,
+ *   never Transcribe's FailureReason, which can name buckets, keys and ARNs. A skipped row ran no
+ *   job: the tutor's own English was there when the video was checked. media_caption_jobs_asset_idx
+ *   ends in id, so one backward scan finds the newest job; media_caption_jobs_one_active_idx lets an
+ *   asset have one starting or submitted job at a time. asset_id has no foreign key either, as
+ *   media_audit's has none: a job row outlives its asset, so a hard delete never takes paid jobs out of
+ *   the daily counts.
  * No backtick and no dollar-brace here: scripts/migrate.js holds the same statements in a
  * template literal.
  */
@@ -183,6 +192,20 @@ export const MEDIA_TABLES = `
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (asset_id, language)
     );
+    CREATE TABLE IF NOT EXISTS media_caption_jobs (
+      id UUID PRIMARY KEY,
+      asset_id UUID NOT NULL,
+      render_id UUID NOT NULL,
+      language VARCHAR(16) NOT NULL,
+      status VARCHAR(16) NOT NULL CHECK (status IN ('starting','submitted','complete','no_speech','held','failed','skipped')),
+      error_code VARCHAR(40) NULL,
+      started_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+      checked_at TIMESTAMPTZ NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      completed_at TIMESTAMPTZ NULL
+    );
+    CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs (asset_id, created_at, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs (asset_id) WHERE status IN ('starting','submitted');
     CREATE TABLE IF NOT EXISTS lesson_media (
       lesson_id VARCHAR(120) PRIMARY KEY,
       course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE,

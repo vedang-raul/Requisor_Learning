@@ -6,16 +6,21 @@
 // into one of the reducer's actions (player-state.ts), which decides what it means, except
 // exitFullscreenFor, which carries out what the reducer decided for a new version. No React here,
 // and nothing logs (D14). Since task 4.2.13b, the session request for a renewal or a refusal has a
-// time limit, on a timer requestPlaybackSession sets with the global setTimeout.
+// time limit, on a timer requestPlaybackSession sets with the global setTimeout. Since task E2f-1,
+// the session request can be another route's, through an asker the editor's preview hands in, and
+// standingMedia reads the link for the editor, which reads and moves the playhead.
 import type { PlayerLink } from "./hls-controller";
 import { requestLessonReread } from "./lesson-reread";
 import { focusQuietly, leaveFullscreen } from "./page-actions";
-import { requestPlaybackSession, type FetchFn } from "./playback-session";
+import { requestPlaybackSession, type FetchFn, type SessionResult } from "./playback-session";
 import type { PlayerAction, PlayerPhase, RequestReason, SessionRequest } from "./player-state";
 import type { ClockReading, RenewalClock } from "./renewal";
 
 /** How a helper hands the reducer an action. useReducer's dispatch fits it. */
 export type PlayerDispatch = (action: PlayerAction) => void;
+
+/** Asks for a session on the helper's own signal, with its fetch and its time limit, and never rejects. */
+export type AskSession = (signal: AbortSignal, fetchFn: FetchFn, limitMs: number | undefined) => Promise<SessionResult>;
 
 /** Reads both of the browser's clocks; the container passes () => ({ wall: Date.now(), mono: performance.now() }). */
 export type ReadClock = () => ClockReading;
@@ -35,11 +40,15 @@ export type TimerFns<Id> = {
 export type SessionRequestInput = {
   /** The request out, or null when none is. */
   readonly request: SessionRequest | null;
-  readonly lessonId: string;
   readonly fetchFn: FetchFn;
   readonly now: ReadClock;
   readonly dispatch: PlayerDispatch;
-};
+} & (
+  /** The lesson's playback route, as every learner's player asks it. */
+  | { readonly lessonId: string; readonly ask?: undefined }
+  /** Another session route of this app's own: the editor's. */
+  | { readonly ask: AskSession; readonly lessonId?: undefined }
+);
 
 export type RenewalInput<Id> = TimerFns<Id> & {
   /** When the session's renewal is due, or null before the first session. */
@@ -102,6 +111,7 @@ const BACKGROUND_REQUEST_LIMIT_MS = 20_000;
 const BACKGROUND_REASONS: ReadonlySet<RequestReason> = new Set<RequestReason>(["renew", "refused"]);
 
 const NOTHING: Cleanup = () => undefined;
+const FAILED: SessionResult = Object.freeze({ kind: "failed" });
 
 /**
  * The time from the reading until either clock reaches the mark, in whole milliseconds, never below
@@ -121,16 +131,21 @@ function delayUntil(mark: ClockReading, at: ClockReading): number {
  * runs twice for one request, so the aborted first run's answer carries the live request's id. So
  * once the signal has aborted, the answer is dropped, however good. A renewal's or a refusal's
  * request also ends as failed after BACKGROUND_REQUEST_LIMIT_MS; that leaves this signal as it was,
- * so the failure goes on to the reducer.
+ * so the failure goes on to the reducer. With an asker (task E2f-1) the asker is asked instead of
+ * the lesson's playback route, on the same signal, fetch and limit, and its answer goes on alike.
  */
-export function runSessionRequest({ request, lessonId, fetchFn, now, dispatch }: SessionRequestInput): Cleanup {
+export function runSessionRequest(input: SessionRequestInput): Cleanup {
+  const { request, fetchFn, now, dispatch } = input;
   if (request === null) return NOTHING;
   const controller = new AbortController();
   const { signal } = controller;
   const limitMs = BACKGROUND_REASONS.has(request.reason) ? BACKGROUND_REQUEST_LIMIT_MS : undefined;
-  void requestPlaybackSession(lessonId, signal, fetchFn, limitMs).then((result) => {
+  const answer = input.ask === undefined ? requestPlaybackSession(input.lessonId, signal, fetchFn, limitMs) : input.ask(signal, fetchFn, limitMs);
+  const pass = (result: SessionResult): void => {
     if (!signal.aborted) dispatch({ type: "session", id: request.id, result, at: now() });
-  });
+  };
+  // An asker never rejects; one that did ends as any failure does, never as an unhandled rejection.
+  void answer.then(pass, () => pass(FAILED));
   return () => controller.abort();
 }
 
@@ -233,4 +248,17 @@ export function exitFullscreenFor({ count, doc, link, frame }: FullscreenExitInp
     if (calledExit && (doc.activeElement === null || doc.activeElement === doc.body)) focusQuietly(link.media ?? frame);
   }
   return NOTHING;
+}
+
+/**
+ * The video element while it stands where it reads, for a parent that reads or moves the playhead (the
+ * editor). Null with no element. A carry rebuilds the player on the element, which then reads 0 until
+ * the first fragment has buffered and hls.js has moved it back (hls-controller.ts's position), so until
+ * then it is null too, unless the element already reads past 0 or carried on from 0.
+ */
+export function standingMedia(link: Pick<PlayerLink, "media" | "carry">, buffered: boolean): HTMLMediaElement | null {
+  const { media, carry } = link;
+  if (media === null) return null;
+  const carriedFrom = carry === null ? 0 : carry.time;
+  return buffered || media.currentTime > 0 || !(carriedFrom > 0) ? media : null;
 }

@@ -8,9 +8,11 @@
 // Since 4.2.10b, P2 always dims, so its view carries no dim. Since 5.1d, the view hands the player
 // the session's caption tracks. Since E1, a session that keeps its version and brings another edit
 // is the tutor's edit of the same video: the player carries on and shows the edit's note (decision
-// 24). It runs in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no
-// regex v flag, and none of .at, findLast, toSorted, Object.hasOwn or isWellFormed.
-import type { Playback, PlayerReport } from "./hls-controller";
+// 24). Since E2f-1, an eager player, the editor's preview, loads its first session at once, paused
+// at 0, through a carry from EAGER_CARRY. It runs in the browser, Safari 15 included (package.json's
+// browserslist): no lookbehind, no regex v flag, and none of .at, findLast, toSorted, Object.hasOwn
+// or isWellFormed.
+import type { Carry, Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
 import type { PlaybackSession, SessionCaption, SessionResult } from "./playback-session";
@@ -42,6 +44,12 @@ export type RequestReason = "open" | "play" | "renew" | "refused" | "retry";
 
 /** A session request, by the id its answer must carry. */
 export type SessionRequest = { readonly id: number; readonly reason: RequestReason };
+
+/** How a player starts. eager: its first session loads at once, paused at 0 (the editor's preview); otherwise it waits for play (D1). */
+export type PlayerStart = { readonly eager?: boolean };
+
+/** Where an eager player's link starts, so carry mode loads from 0 and stays paused, at normal speed. */
+export const EAGER_CARRY: Carry = Object.freeze({ time: 0, paused: true, rate: 1 });
 
 export type PlayerState = {
   readonly phase: PlayerPhase;
@@ -87,6 +95,8 @@ export type PlayerState = {
   readonly fullscreenExits: number;
   /** The error boundary's key: Try again remounts the boundary and the video (D5). */
   readonly mountKey: number;
+  /** Whether the first session loads at once, paused at 0 (EAGER_CARRY). Set at the start and never changed. */
+  readonly eager: boolean;
 };
 
 /**
@@ -189,11 +199,12 @@ export function renewalDueOrExpired({ session, clock }: Pick<PlayerState, "sessi
  * shows its own note in place of the edit's and leaves full screen (D6, D7). It forgets the
  * refused place, which was on the old video's timeline, but a spent budget stays spent until the
  * new video buffers a fragment (D4). The version is weighed before the edit: a new video is a new
- * render too, so its edit differs as well, and it must still start over.
+ * render too, so its edit differs as well, and it must still start over. An eager player's first
+ * session carries on from its link's EAGER_CARRY instead, so it loads at once, paused at 0 (E2f-1).
  */
 function onSession(state: PlayerState, session: PlaybackSession, clock: RenewalClock): PlayerState {
   const answered: Changes = { session, clock, request: null, halted: false };
-  if (state.session === null) return update(state, { ...answered, playback: { src: session.src, resume: "start" } });
+  if (state.session === null) return update(state, { ...answered, playback: { src: session.src, resume: state.eager ? "carry" : "start" } });
   if (state.session.version === session.version) {
     return update(state, {
       ...answered,
@@ -338,8 +349,10 @@ function onRetry(state: PlayerState): PlayerState {
   });
 }
 
+const NOT_EAGER: PlayerStart = Object.freeze({});
+
 /** The state the player starts in: opening, with the first session request out. */
-export function initialPlayerState(): PlayerState {
+export function initialPlayerState(start: PlayerStart = NOT_EAGER): PlayerState {
   return {
     phase: "opening",
     error: null,
@@ -359,6 +372,7 @@ export function initialPlayerState(): PlayerState {
     editedNote: false,
     fullscreenExits: 0,
     mountKey: 0,
+    eager: start.eager === true,
   };
 }
 

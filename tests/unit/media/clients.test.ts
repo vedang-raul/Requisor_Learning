@@ -1,13 +1,15 @@
 import { MediaConvertClient } from "@aws-sdk/client-mediaconvert";
 import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { TranscribeClient } from "@aws-sdk/client-transcribe";
 import type { StaticCredentials } from "@/lib/media/client-options";
 import { MediaConfigError } from "@/lib/media/config";
 import { createMediaConvertClient } from "@/lib/media/jobs";
 import { presignGet } from "@/lib/media/playback";
 import { checkPresignedUrl, createS3Client } from "@/lib/media/s3-client";
+import { createTranscribeClient } from "@/lib/media/transcribe";
 import type { MediaConfig } from "@/lib/media/types";
 import { abortUpload, partPlan, signPartUrls } from "@/lib/media/uploads";
-import { expectedBucketOwner, mediaConvertClient, presignS3, s3Sender } from "@/lib/server/media/clients";
+import { expectedBucketOwner, mediaConvertClient, presignS3, s3Sender, transcribeClient } from "@/lib/server/media/clients";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
 import { loose, thrownBy } from "./fixtures/errors";
@@ -40,6 +42,14 @@ jest.mock("@/lib/media/jobs", () => {
   };
 });
 
+jest.mock("@/lib/media/transcribe", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/transcribe")>("@/lib/media/transcribe");
+  return {
+    ...actual,
+    createTranscribeClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createTranscribeClient(cfg, mockClientOptions.current)),
+  };
+});
+
 isolateAwsEnvironment();
 restoreSettingsVariables();
 
@@ -63,6 +73,7 @@ beforeEach(() => {
   mockClientOptions.current = { credentials: TEST_CREDENTIALS, requestHandler: capture.handler };
   jest.mocked(createS3Client).mockClear();
   jest.mocked(createMediaConvertClient).mockClear();
+  jest.mocked(createTranscribeClient).mockClear();
 });
 afterAll(() => resetMediaSettingsForTests());
 
@@ -179,13 +190,24 @@ describe("mediaConvertClient", () => {
   });
 });
 
+describe("transcribeClient", () => {
+  it("transcribeClient is the core's Transcribe client, in the settings' Region", async () => {
+    const client = transcribeClient();
+    expect(client).toBeInstanceOf(TranscribeClient);
+    expect(await client.config.region()).toBe("us-east-2");
+    expect(await client.config.useFipsEndpoint()).toBe(false);
+    expect(jest.mocked(createTranscribeClient).mock.calls).toEqual([[TEST_MEDIA_CONFIG]]);
+  });
+});
+
 describe("memoizing", () => {
   it("builds each client once from the settings, and returns the same ones on later calls", () => {
-    const first = [presignS3(), s3Sender(), mediaConvertClient()];
-    const again = [presignS3(), s3Sender(), mediaConvertClient()];
+    const first = [presignS3(), s3Sender(), mediaConvertClient(), transcribeClient()];
+    const again = [presignS3(), s3Sender(), mediaConvertClient(), transcribeClient()];
     again.forEach((client, index) => expect(client).toBe(first[index]));
     expect(jest.mocked(createS3Client).mock.calls).toEqual([[TEST_MEDIA_CONFIG], [TEST_MEDIA_CONFIG]]);
     expect(createMediaConvertClient).toHaveBeenCalledTimes(1);
+    expect(createTranscribeClient).toHaveBeenCalledTimes(1);
   });
 
   it("builds new clients when the settings are read again, with the new account", async () => {
@@ -198,7 +220,9 @@ describe("memoizing", () => {
 });
 
 describe("without usable settings", () => {
-  const ACCESSORS = [["presignS3", presignS3], ["s3Sender", s3Sender], ["mediaConvertClient", mediaConvertClient]] as const;
+  const ACCESSORS = [
+    ["presignS3", presignS3], ["s3Sender", s3Sender], ["mediaConvertClient", mediaConvertClient], ["transcribeClient", transcribeClient],
+  ] as const;
 
   it.each(ACCESSORS)("%s refuses while MEDIA_PIPELINE is off, and builds nothing", (_name, accessor) => {
     useSettings({ MEDIA_PIPELINE: undefined });
@@ -207,6 +231,7 @@ describe("without usable settings", () => {
     expect((error as Error).message).toMatch(/MEDIA_PIPELINE=on/);
     expect(createS3Client).not.toHaveBeenCalled();
     expect(createMediaConvertClient).not.toHaveBeenCalled();
+    expect(createTranscribeClient).not.toHaveBeenCalled();
   });
 
   it.each(ACCESSORS)("%s passes on the settings' refusal, and builds nothing", (_name, accessor) => {
@@ -214,6 +239,7 @@ describe("without usable settings", () => {
     expect(thrownBy(accessor)).toBeInstanceOf(MediaConfigError);
     expect(createS3Client).not.toHaveBeenCalled();
     expect(createMediaConvertClient).not.toHaveBeenCalled();
+    expect(createTranscribeClient).not.toHaveBeenCalled();
   });
 
   it("refuses after the pipeline is switched off, even once the clients were built", () => {
@@ -230,6 +256,7 @@ describe("without usable settings", () => {
     expect(error).toBeInstanceOf(MediaConfigError);
     expect((error as MediaConfigError).variables).toEqual(["MEDIA_PIPELINE"]);
     expect(createMediaConvertClient).toHaveBeenCalledTimes(1);
+    expect(createTranscribeClient).toHaveBeenCalledTimes(1);
   });
 });
 

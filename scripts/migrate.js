@@ -921,6 +921,27 @@ p.query(`
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (asset_id, language)
   );
+  -- One row per automatic-captions job (Amazon Transcribe). error_code holds
+  -- only the app's fixed codes, never Transcribe's own text. A skipped row ran
+  -- no job: the tutor's own English was there when the video was checked.
+  -- asset_id has no foreign key, so a job row outlives its asset and a hard
+  -- delete never takes paid jobs out of the daily counts.
+  CREATE TABLE IF NOT EXISTS media_caption_jobs (
+    id UUID PRIMARY KEY,
+    asset_id UUID NOT NULL,
+    render_id UUID NOT NULL,
+    language VARCHAR(16) NOT NULL,
+    status VARCHAR(16) NOT NULL CHECK (status IN ('starting','submitted','complete','no_speech','held','failed','skipped')),
+    error_code VARCHAR(40) NULL,
+    started_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    checked_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ NULL
+  );
+  -- An asset's caption jobs by age, the id last, so one backward scan finds the newest.
+  CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs (asset_id, created_at, id);
+  -- One starting or submitted job per asset, so two reads can't start two jobs.
+  CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs (asset_id) WHERE status IN ('starting','submitted');
   -- A lesson's video: the live one learners get, and the upload it waits for.
   CREATE TABLE IF NOT EXISTS lesson_media (
     lesson_id VARCHAR(120) PRIMARY KEY,

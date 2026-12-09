@@ -8,7 +8,11 @@ jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn()
 
 import type { AssetStatus } from "@/lib/media/types";
 import type { QueryClient } from "@/lib/server/media/authorization";
-import { captionFor, listCaptions, removeCaption, saveCaption, type NewCaption } from "@/lib/server/media/caption-records";
+import type { PoolClient } from "pg";
+import {
+  addTranscribedCaption, captionFor, checkedTranscribedCaption, listCaptions, lockReadyAsset, removeCaption, saveCaption, type NewCaption,
+  type TranscribedCaption,
+} from "@/lib/server/media/caption-records";
 import { CAPTION_CUES_MAX, CAPTION_LANGUAGES_MAX } from "@/lib/server/media/fields";
 import type { TransactionPool } from "@/lib/server/media/transaction";
 import { CAPTION_FILE, CAPTION_SQL, captionRow, fileIdOf, OLD_CAPTION_FILE } from "./fixtures/captions";
@@ -17,6 +21,7 @@ import {
   ASSET, OWNER, callWith, connectTo, fakeClient, poolAnswers, poolConnect, poolQuery, ran, rejectionOf, resetPool, statementsOf,
   type FakeClient, type Row,
 } from "./fixtures/repository";
+import { CAPTION_JOB_SQL } from "./fixtures/transcribe";
 
 beforeEach(resetPool);
 
@@ -298,5 +303,86 @@ describe("listCaptions and captionFor", () => {
   ])("refuse %s before any query", async (_label, call, field) => {
     expect(isRefusalOf(await rejectionOf(call), field)).toBe(true);
     expect(poolQuery).not.toHaveBeenCalled();
+  });
+});
+
+// An automatic caption's row (plan task 5.3a): caption-jobs.ts writes it under the asset's lock it
+// already holds, so this takes no lock and no transaction of its own. A tutor's file always wins.
+describe("addTranscribedCaption", () => {
+  const { transcribed: TRANSCRIBED } = CAPTION_JOB_SQL;
+  const auto = (changes: Partial<Record<keyof TranscribedCaption, unknown>> = {}): TranscribedCaption =>
+    loose<TranscribedCaption>({ assetId: ASSET, language: "en", label: "English", fileId: CAPTION_FILE, cueCount: 2, ...changes });
+  const add = (client: FakeClient, caption: TranscribedCaption = auto()) => addTranscribedCaption(loose<PoolClient>(client), caption);
+
+  it("addTranscribedCaption reads the held languages, then writes source transcribe with no uploader", async () => {
+    const client = fakeClient([[HELD, []], [TRANSCRIBED, [{ file_id: CAPTION_FILE }]]]);
+    expect(await add(client)).toBe("saved");
+    expect(statementsOf(client)).toEqual([HELD, TRANSCRIBED]);
+    expect(callWith(client, HELD).params).toEqual([ASSET]);
+    expect(callWith(client, TRANSCRIBED).params).toEqual([ASSET, "en", "English", CAPTION_FILE, 2]);
+    const sql = callWith(client, TRANSCRIBED).sql;
+    expect(sql).toContain("'transcribe', $4, $5, NULL)");
+    expect(sql).toContain("DO NOTHING RETURNING file_id");
+    expect(sql).not.toContain("DO UPDATE");
+  });
+
+  it.each(["upload", "transcribe"])("never replaces a file the language has: held, for a file from %s", async (source) => {
+    const client = fakeClient([[HELD, [{ language: "en", file_id: OLD_CAPTION_FILE, source }]], [TRANSCRIBED, [{ file_id: CAPTION_FILE }]]]);
+    expect(await add(client)).toBe("held");
+    expect(ran(client, TRANSCRIBED)).toBe(false);
+  });
+
+  it("too_many with ten other languages", async () => {
+    const client = fakeClient([[HELD, heldRows(TEN_OTHERS)], [TRANSCRIBED, [{ file_id: CAPTION_FILE }]]]);
+    expect(await add(client)).toBe("too_many");
+    expect(ran(client, TRANSCRIBED)).toBe(false);
+  });
+
+  it("saved with nine others", async () => {
+    const client = fakeClient([[HELD, heldRows(TEN_OTHERS.slice(1))], [TRANSCRIBED, [{ file_id: CAPTION_FILE }]]]);
+    expect(await add(client)).toBe("saved");
+    expect(ran(client, TRANSCRIBED)).toBe(true);
+  });
+
+  it("held when the insert finds the language taken", async () => {
+    expect(await add(fakeClient([[HELD, []], [TRANSCRIBED, []]]))).toBe("held");
+  });
+
+  it.each<readonly [string, () => Promise<unknown>, string]>([
+    ["a bad asset id", () => add(fakeClient(), auto({ assetId: "x" })), "caption.assetId"],
+    ["a language in another case", () => add(fakeClient(), auto({ language: "EN" })), "caption.language"],
+    ["a name with a control character", () => add(fakeClient(), auto({ label: `English${String.fromCharCode(7)}` })), "caption.label"],
+    ["a bad file id", () => add(fakeClient(), auto({ fileId: "x" })), "caption.fileId"],
+    ["no cues", () => add(fakeClient(), auto({ cueCount: 0 })), "caption.cueCount"],
+    [`more than ${CAPTION_CUES_MAX} cues`, () => add(fakeClient(), auto({ cueCount: CAPTION_CUES_MAX + 1 })), "caption.cueCount"],
+    ["a cue count that isn't whole", () => add(fakeClient(), auto({ cueCount: 1.5 })), "caption.cueCount"],
+    ["no caption", () => add(fakeClient(), loose<TranscribedCaption>(null)), "caption"],
+    ["a client without query", () => addTranscribedCaption(loose<PoolClient>({}), auto()), "client"],
+  ])("refuses %s before any statement", async (_label, call, field) => {
+    expect(isRefusalOf(await rejectionOf(call), field)).toBe(true);
+    expect(poolQuery).not.toHaveBeenCalled();
+    expect(poolConnect).not.toHaveBeenCalled();
+  });
+
+  it("refuses before any statement on the client it is given", async () => {
+    const client = fakeClient();
+    await rejectionOf(() => add(client, auto({ fileId: "x" })));
+    expect(statementsOf(client)).toEqual([]);
+  });
+
+  it.each<readonly [string, Row | null, boolean]>([
+    ["a ready asset", READY, true],
+    ...NOT_READY.map(([label, asset]) => [label, asset, false] as const),
+  ])("lockReadyAsset answers whether the asset can take captions: %s", async (_label, asset, ready) => {
+    const client = fakeClient([[LOCK_ASSET, asset === null ? [] : [asset]]]);
+    expect(await lockReadyAsset(client, ASSET)).toBe(ready);
+    expect(client.calls).toEqual([{ sql: LOCK_ASSET, params: [ASSET] }]);
+  });
+
+  it("checkedTranscribedCaption returns a new object", () => {
+    const given = auto();
+    const checkedCaption = checkedTranscribedCaption(given);
+    expect(checkedCaption).not.toBe(given);
+    expect(checkedCaption).toStrictEqual({ assetId: ASSET, language: "en", label: "English", fileId: CAPTION_FILE, cueCount: 2 });
   });
 });

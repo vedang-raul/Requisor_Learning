@@ -6,6 +6,7 @@ import {
   ASSET_TRANSITIONS, INITIAL_ASSET_STATUS, INITIAL_RENDER_STATUS, RENDER_TRANSITIONS, TERMINAL_RENDER_STATUSES, type Transition,
 } from "@/lib/media/state";
 import { ASSIGNMENT_NDA_TABLES, MEDIA_TABLES } from "@/lib/server/feature-tables";
+import { ACTIVE_CAPTION_JOB_STATUSES, CAPTION_JOB_ERRORS, CAPTION_JOB_STATUSES } from "@/lib/server/media/caption-jobs";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX } from "@/lib/server/media/fields";
 
 // Every fresh copy of the db module hands out the client the case set up, so a catalog loaded
@@ -76,6 +77,8 @@ const AUDIT_ACTIONS = ["upload_create", "upload_complete", "attach", "attach_ref
 const REFUSAL_DETAILS = ["lesson_not_in_course", "university_mismatch", "no_owner", "owner_not_allowed"];
 // Both sides are booleans that are never NULL (action is NOT NULL), so the CHECK can't pass as unknown.
 const AUDIT_DETAIL_CHECK = "CHECK ((action = 'attach_refused') = (detail IS NOT NULL))";
+// A caption job's statuses, in the CHECK's order: skipped (the main session's ruling) comes last.
+const CAPTION_JOB_STATUS_LIST = ["starting", "submitted", "complete", "no_speech", "held", "failed", "skipped"];
 
 // Each table's definitions, folded, in order. Ids with no foreign key are deliberate: an asset of
 // a deleted university must stop matching its courses, and audit rows outlive what they name.
@@ -146,6 +149,18 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
     "PRIMARY KEY (asset_id, language)",
   ],
+  media_caption_jobs: [
+    "id UUID PRIMARY KEY",
+    "asset_id UUID NOT NULL",
+    "render_id UUID NOT NULL",
+    "language VARCHAR(16) NOT NULL",
+    `status VARCHAR(16) NOT NULL CHECK (status IN (${quoted(CAPTION_JOB_STATUS_LIST)}))`,
+    "error_code VARCHAR(40) NULL",
+    "started_by INT NULL REFERENCES users(id) ON DELETE SET NULL",
+    "checked_at TIMESTAMPTZ NULL",
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+    "completed_at TIMESTAMPTZ NULL",
+  ],
   lesson_media: [
     "lesson_id VARCHAR(120) PRIMARY KEY",
     "course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE",
@@ -162,6 +177,9 @@ const COURSE_INDEX = "CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON less
 const RENDER_INDEX = "CREATE INDEX IF NOT EXISTS media_renders_asset_idx ON media_renders (asset_id, created_at, id)";
 const ACTIVE_RENDER_INDEX =
   "CREATE UNIQUE INDEX IF NOT EXISTS media_renders_one_active_idx ON media_renders (asset_id) WHERE status IN ('queued','submitted')";
+const JOB_INDEX = "CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs (asset_id, created_at, id)";
+const ACTIVE_JOB_INDEX =
+  "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs (asset_id) WHERE status IN ('starting','submitted')";
 
 /** The SQL scripts/migrate.js runs: its one template literal, read as text and never run. */
 function migrateSql(): string {
@@ -188,6 +206,9 @@ describe("MEDIA_TABLES", () => {
       "CREATE UNIQUE INDEX IF NOT EXISTS media_renders_one_active_idx ON media_renders",
       "CREATE TABLE IF NOT EXISTS media_audit",
       "CREATE TABLE IF NOT EXISTS media_captions",
+      "CREATE TABLE IF NOT EXISTS media_caption_jobs",
+      "CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs",
+      "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs",
       "CREATE TABLE IF NOT EXISTS lesson_media",
       "CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON lesson_media",
     ]);
@@ -201,7 +222,7 @@ describe("MEDIA_TABLES", () => {
   });
 
   it("drops, truncates and alters nothing: every statement creates", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(10);
+    expect(MEDIA_STATEMENTS).toHaveLength(13);
     expect(MEDIA_STATEMENTS.filter((statement) => !statement.startsWith("CREATE "))).toEqual([]);
     expect(MEDIA_TABLES).not.toMatch(/\b(?:DROP|TRUNCATE|ALTER)\b/i);
     expect(MEDIA_TABLES).not.toContain("$$");
@@ -209,12 +230,12 @@ describe("MEDIA_TABLES", () => {
 
   it("creates every table and index only if it does not exist yet", () => {
     const creates = [...MEDIA_TABLES.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?(\w+)\s+(IF\s+NOT\s+EXISTS\s)?/gi)];
-    expect(creates).toHaveLength(10);
+    expect(creates).toHaveLength(13);
     expect(creates.filter(([, kind, guard]) => !/^(?:TABLE|INDEX)$/i.test(kind) || !guard).map(([text]) => text)).toEqual([]);
   });
 
   it("is in scripts/migrate.js too, statement for statement, once each, in order, after users and courses", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(10);
+    expect(MEDIA_STATEMENTS).toHaveLength(13);
     // Both files hold their SQL in template literals, so these would end or interpolate it.
     expect(MEDIA_TABLES).not.toMatch(/`|\$\{/);
     const migrate = migrateSql();
@@ -233,6 +254,38 @@ describe("MEDIA_TABLES", () => {
   it("deletes an asset's caption rows with the asset and keeps them when the uploader goes", () => {
     expect(column("media_captions", "asset_id")).toBe("asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE CASCADE");
     expect(column("media_captions", "uploaded_by")).toBe("uploaded_by INT NULL REFERENCES users(id) ON DELETE SET NULL");
+  });
+
+  // A job row outlives its asset, as media_audit's rows do: a hard delete must never take paid jobs out of
+  // the daily counts (5.3a's security review).
+  it("keeps an asset's caption jobs after the asset, keeps them when the starter goes, and gives asset_id and render_id no foreign key", () => {
+    expect(column("media_caption_jobs", "asset_id")).toBe("asset_id UUID NOT NULL");
+    expect(column("media_caption_jobs", "started_by")).toBe("started_by INT NULL REFERENCES users(id) ON DELETE SET NULL");
+    expect(column("media_caption_jobs", "render_id")).toBe("render_id UUID NOT NULL");
+  });
+
+  it("checks a job's status against caption-jobs.ts's statuses, and lets an asset have one starting or submitted job at a time", () => {
+    expect(inList(column("media_caption_jobs", "status"))).toEqual([...CAPTION_JOB_STATUSES].sort());
+    expect(MEDIA_STATEMENTS).toContain(JOB_INDEX);
+    expect(MEDIA_STATEMENTS).toContain(ACTIVE_JOB_INDEX);
+    expect(inList(ACTIVE_JOB_INDEX)).toEqual([...ACTIVE_CAPTION_JOB_STATUSES].sort());
+  });
+
+  // The main session's ruling: a skipped row records that the tutor's own English was there when
+  // the video was checked. It never ran a job, so it is no active job and the index leaves it out.
+  it("lists skipped last among the statuses, and never as an active one", () => {
+    expect(CAPTION_JOB_STATUSES).toEqual(CAPTION_JOB_STATUS_LIST);
+    expect(CAPTION_JOB_STATUSES[CAPTION_JOB_STATUSES.length - 1]).toBe("skipped");
+    expect(ACTIVE_CAPTION_JOB_STATUSES).not.toContain("skipped");
+    expect(inList(ACTIVE_JOB_INDEX)).not.toContain("skipped");
+  });
+
+  it("holds every error code and caption language the job module writes", () => {
+    const longest = Math.max(...CAPTION_JOB_ERRORS.map((code) => code.length));
+    expect(column("media_caption_jobs", "error_code")).toBe("error_code VARCHAR(40) NULL");
+    expect(longest).toBeLessThanOrEqual(40);
+    expect(column("media_caption_jobs", "language")).toBe(column("media_captions", "language"));
+    expect(column("media_caption_jobs", "language")).toBe("language VARCHAR(16) NOT NULL");
   });
 
   it("makes both pointers UNIQUE and writes their CHECK with <>, which lets a row with both empty pass", () => {

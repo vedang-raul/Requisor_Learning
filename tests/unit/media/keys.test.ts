@@ -3,6 +3,7 @@ import { loadMediaConfig } from "@/lib/media/config";
 import {
   assetPrefix,
   audioPrefix,
+  captionJobPrefix,
   captionKey,
   hlsPrefix,
   isContainer,
@@ -23,11 +24,12 @@ import { BAD_KEY_PREFIXES, GOOD_KEY_PREFIXES } from "./fixtures/rule-samples";
 const ASSET = "3f2b8c1e-6d4a-4e7b-9c2d-1a5f0e8b7c6d";
 const RENDER = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const CAPTION = "9e8d7c6b-5a49-4382-a716-f5e4d3c2b1a0";
+const JOB = "7d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6";
 const CONTAINERS: readonly Container[] = ["webm", "mp4", "mov", "mkv"];
 const PRODUCTION: KeySettings = { keyPrefix: "" };
 
-type Ids = { readonly asset: string; readonly render: string; readonly caption: string };
-const IDS: Ids = { asset: ASSET, render: RENDER, caption: CAPTION };
+type Ids = { readonly asset: string; readonly render: string; readonly caption: string; readonly job: string };
+const IDS: Ids = { asset: ASSET, render: RENDER, caption: CAPTION, job: JOB };
 
 // Every key and prefix the module builds for one set of ids.
 const everyKey = (settings: KeySettings, ids: Ids = IDS): readonly string[] => [
@@ -38,6 +40,7 @@ const everyKey = (settings: KeySettings, ids: Ids = IDS): readonly string[] => [
   audioPrefix(settings, ids.asset, ids.render),
   postersPrefix(settings, ids.asset, ids.render),
   captionKey(settings, ids.asset, ids.caption),
+  captionJobPrefix(settings, ids.asset, ids.job),
 ];
 
 const BAD_IDS: readonly (readonly [string, string])[] = [
@@ -65,7 +68,7 @@ const NOT_STRINGS: readonly unknown[] = [undefined, null, 42, [ASSET], { toStrin
 
 type IdSlot = {
   readonly label: string;
-  readonly field: "assetId" | "renderId" | "captionId";
+  readonly field: "assetId" | "renderId" | "captionId" | "jobId";
   readonly build: (id: string) => string;
 };
 
@@ -83,6 +86,8 @@ const ID_SLOTS: readonly IdSlot[] = [
   { label: "audioPrefix renderId", field: "renderId", build: (id) => audioPrefix(TEST_MEDIA_CONFIG, ASSET, id) },
   { label: "postersPrefix renderId", field: "renderId", build: (id) => postersPrefix(TEST_MEDIA_CONFIG, ASSET, id) },
   { label: "captionKey captionId", field: "captionId", build: (id) => captionKey(TEST_MEDIA_CONFIG, ASSET, id) },
+  { label: "captionJobPrefix assetId", field: "assetId", build: (id) => captionJobPrefix(TEST_MEDIA_CONFIG, id, JOB) },
+  { label: "captionJobPrefix jobId", field: "jobId", build: (id) => captionJobPrefix(TEST_MEDIA_CONFIG, ASSET, id) },
 ];
 
 const BUILDERS: readonly (readonly [string, (settings: KeySettings) => string])[] = [
@@ -93,6 +98,7 @@ const BUILDERS: readonly (readonly [string, (settings: KeySettings) => string])[
   ["audioPrefix", (settings) => audioPrefix(settings, ASSET, RENDER)],
   ["postersPrefix", (settings) => postersPrefix(settings, ASSET, RENDER)],
   ["captionKey", (settings) => captionKey(settings, ASSET, CAPTION)],
+  ["captionJobPrefix", (settings) => captionJobPrefix(settings, ASSET, JOB)],
 ];
 
 describe("key shapes (ARCHITECTURE.md 6.6)", () => {
@@ -117,6 +123,10 @@ describe("key shapes (ARCHITECTURE.md 6.6)", () => {
 
     it("names a caption captions/<captionId>.vtt", () => {
       expect(captionKey(settings, ASSET, CAPTION)).toBe(`${prefix}assets/${ASSET}/captions/${CAPTION}.vtt`);
+    });
+
+    it("puts a caption job's output under captions/auto/<jobId>/", () => {
+      expect(captionJobPrefix(settings, ASSET, JOB)).toBe(`${prefix}assets/${ASSET}/captions/auto/${JOB}/`);
     });
   });
 
@@ -214,6 +224,7 @@ describe("the key builders refuse bad input with a TypeError naming the field", 
       thrownBy(() => assetPrefix(TEST_MEDIA_CONFIG, distinctive)),
       thrownBy(() => renderPrefix(TEST_MEDIA_CONFIG, ASSET, distinctive)),
       thrownBy(() => captionKey(TEST_MEDIA_CONFIG, ASSET, distinctive)),
+      thrownBy(() => captionJobPrefix(TEST_MEDIA_CONFIG, ASSET, distinctive)),
       thrownBy(() => originalKey(TEST_MEDIA_CONFIG, ASSET, distinctive as Container)),
       thrownBy(() => assetPrefix({ keyPrefix: `${distinctive}/x/` }, ASSET)),
     ];
@@ -252,8 +263,9 @@ describe("every key and prefix", () => {
       asset: "01234567-89ab-cdef-0123-456789abcdef",
       render: "fedcba98-7654-3210-fedc-ba9876543210",
       caption: "00000000-0000-0000-0000-000000000000",
+      job: "13579bdf-2468-ace0-1357-9bdf2468ace0",
     },
-    ...Array.from({ length: 20 }, () => ({ asset: randomUUID(), render: randomUUID(), caption: randomUUID() })),
+    ...Array.from({ length: 20 }, () => ({ asset: randomUUID(), render: randomUUID(), caption: randomUUID(), job: randomUUID() })),
   ];
 
   it.each(SETTINGS)("starts with the prefix and then assets/, for %s", (_label, settings) => {
@@ -281,5 +293,22 @@ describe("every key and prefix", () => {
       ];
     });
     expect(outside).toEqual([]);
+  });
+
+  // Transcribe writes a job's raw output into its own folder, which the app's caption files can
+  // never share: a caption file is one .vtt named for its id, directly under captions/.
+  it("keeps the job folders apart from caption files: no captionKey lies under captions/auto/, and no job folder is a captionKey", () => {
+    const pairs = Array.from({ length: 50 }, () => [randomUUID(), randomUUID()] as const);
+    const mixed = pairs.flatMap(([asset, id]) => {
+      const auto = `${assetPrefix(TEST_MEDIA_CONFIG, asset)}captions/auto/`;
+      const job = captionJobPrefix(TEST_MEDIA_CONFIG, asset, id);
+      const caption = captionKey(TEST_MEDIA_CONFIG, asset, id);
+      return [
+        ...(job.startsWith(auto) ? [] : [`job folder outside captions/auto/: ${job}`]),
+        ...(job.endsWith(".vtt") ? [`job folder named like a file: ${job}`] : []),
+        ...(caption.startsWith(auto) || caption.startsWith(job) ? [`caption file inside a job folder: ${caption}`] : []),
+      ];
+    });
+    expect(mixed).toEqual([]);
   });
 });

@@ -11,7 +11,7 @@ import { runtimeReferences } from "./fixtures/module-references";
 
 const MEDIA_ROUTES = join(SRC, "app", "api", "media");
 const AWS_PACKAGE = /^(?:@aws-sdk\/|@smithy\/|aws-sdk$)/;
-const FACTORIES: ReadonlySet<string> = new Set(["createS3Client", "createMediaConvertClient"]);
+const FACTORIES: ReadonlySet<string> = new Set(["createS3Client", "createMediaConvertClient", "createTranscribeClient"]);
 
 /** The playback routes task 2.9 adds, from src/app/api/media. */
 const PLAYBACK_ROUTES: readonly string[] = [
@@ -67,6 +67,8 @@ describe("the check itself", () => {
     ["the S3 factory by a string", 'import * as s3 from "@/lib/media/s3-client";\ns3["createS3Client"](cfg);', ["createS3Client"]],
     ["an AWS SDK client", 'import { S3Client } from "@aws-sdk/client-s3";', ["@aws-sdk/client-s3"]],
     ["an AWS SDK presigner", 'const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");', ["@aws-sdk/s3-request-presigner"]],
+    ["the Transcribe factory by name", 'import { createTranscribeClient } from "@/lib/media/transcribe";', ["createTranscribeClient"]],
+    ["the Transcribe SDK client", 'import { TranscribeClient } from "@aws-sdk/client-transcribe";', ["@aws-sdk/client-transcribe"]],
   ])("catches a route that loads %s", (_, text, found) => {
     expect(breaches(parse("route.ts", text))).toEqual(found);
   });

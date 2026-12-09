@@ -142,6 +142,14 @@ creates it on first use, and `npm run db:migrate` creates it too). Only the capt
 route writes to it, called from the captions area in a lesson's video step. Nothing existing
 changes.
 
+Database: a new table for automatic captions' jobs, `media_caption_jobs`: one row per Amazon
+Transcribe job, with the video, the full-length copy it read, its status and a fixed error
+code, and two indexes (one finds a video's newest job, the other lets a video have one running
+job at a time) (additive; the app also creates it on first use, and `npm run db:migrate`
+creates it too). Nothing writes to it yet. Nothing existing changes. New dependency:
+`@aws-sdk/client-transcribe` 3.1163.0, pinned like the other AWS SDK packages; nothing calls it
+yet.
+
 ### Fixed
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording, no open tab signs you out for inactivity and your sign-in is renewed

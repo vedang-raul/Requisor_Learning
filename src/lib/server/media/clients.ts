@@ -1,15 +1,22 @@
 import type { MediaConvertClient } from "@aws-sdk/client-mediaconvert";
 import type { S3Client } from "@aws-sdk/client-s3";
+import type { TranscribeClient } from "@aws-sdk/client-transcribe";
 import { createMediaConvertClient } from "@/lib/media/jobs";
 import { SETTINGS_RULE } from "@/lib/media/rules";
 import { createS3Client, type S3Sender } from "@/lib/media/s3-client";
+import { createTranscribeClient } from "@/lib/media/transcribe";
 import type { MediaConfig } from "@/lib/media/types";
 import { getMediaSettings, type MediaSettings } from "./settings";
 
 // The app's AWS clients (Phase 1 review, CF-6). Routes get their clients only from here, so a
 // route test can replace this one module with offline clients.
 
-type Clients = { readonly presigner: S3Client; readonly sender: S3Sender; readonly mediaConvert: MediaConvertClient };
+type Clients = {
+  readonly presigner: S3Client;
+  readonly sender: S3Sender;
+  readonly mediaConvert: MediaConvertClient;
+  readonly transcribe: TranscribeClient;
+};
 
 const ACCOUNT_ID = /^\d{12}$/;
 
@@ -64,7 +71,12 @@ function clients(): Clients {
   if (settings === null) throw new Error("The media clients need MEDIA_PIPELINE=on");
   if (built === undefined || built.settings !== settings) {
     const cfg = settings.media;
-    const made = { presigner: presignOnlyClient(cfg), sender: ownerCheckedSender(cfg), mediaConvert: createMediaConvertClient(cfg) };
+    const made = {
+      presigner: presignOnlyClient(cfg),
+      sender: ownerCheckedSender(cfg),
+      mediaConvert: createMediaConvertClient(cfg),
+      transcribe: createTranscribeClient(cfg),
+    };
     built = { settings, clients: Object.freeze(made) };
   }
   return built.clients;
@@ -83,4 +95,9 @@ export function s3Sender(): S3Sender {
 /** The MediaConvert client from createMediaConvertClient. */
 export function mediaConvertClient(): MediaConvertClient {
   return clients().mediaConvert;
+}
+
+/** The Transcribe client from createTranscribeClient, for automatic captions. */
+export function transcribeClient(): TranscribeClient {
+  return clients().transcribe;
 }

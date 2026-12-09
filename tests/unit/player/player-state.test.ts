@@ -58,6 +58,7 @@ describe("the player's state machine", () => {
       editedNote: false,
       fullscreenExits: 0,
       mountKey: 0,
+      eager: false,
     });
   });
 

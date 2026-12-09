@@ -17,7 +17,7 @@ const AWS_PACKAGE = /^(?:@aws-sdk\/|@smithy\/|aws-sdk$)/;
 const ENTRIES: readonly string[] = [
   "authorization.ts", "repository.ts", "transaction.ts", "audit.ts", "fields.ts",
   "lesson-uploads.ts", "go-live.ts", "lesson-media.ts", "upload-progress.ts", "render-records.ts", "render-retry.ts", "render-edit.ts",
-  "caption-records.ts",
+  "caption-records.ts", "full-length-copy.ts", "caption-jobs.ts",
 ];
 
 const parse = (file: string): ts.SourceFile => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
@@ -55,6 +55,7 @@ describe("the media transaction modules", () => {
     const { files, packages } = loads(CLIENTS);
     expect(packages.some((name) => AWS_PACKAGE.test(name))).toBe(true);
     expect(files).toContain(join(SRC, "lib", "media", "s3-client.ts"));
+    expect(files).toContain(join(SRC, "lib", "media", "transcribe.ts"));
   });
 
   it.each(ENTRIES)("%s loads no AWS SDK package and not clients.ts, directly or through its imports", (name) => {

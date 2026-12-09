@@ -1,8 +1,8 @@
 import { isMediaRegion, REGION_RULE, SETTINGS_RULE } from "./rules";
 import type { MediaConfig, MediaRegion } from "./types";
 
-// The argument checks both AWS clients share: s3-client.ts and jobs.ts build their clients from
-// what these return, so the two differ only in the SDK settings each one pins. No SDK here.
+// The argument checks the AWS clients share: s3-client.ts, jobs.ts and transcribe.ts build their
+// clients from what these return, so they differ only in the SDK settings each one pins. No SDK here.
 
 /** Fixed credentials for tests. The app leaves them out and uses the SDK's default chain. */
 export type StaticCredentials = {

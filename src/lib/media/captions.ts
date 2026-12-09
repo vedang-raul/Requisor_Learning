@@ -10,8 +10,8 @@ import type { MediaConfig } from "./types";
 // never through a presigned URL. Every save gets a new file id, so an object is written once and
 // never changed, and the route deletes the one a save replaced after the database commit. The
 // bucket's default SSE-KMS encrypts each file, and AWS_SETUP.md forbids a bucket policy that
-// requires the encryption header, so the put sends none. Automatic captions will add their
-// Transcribe jobs here.
+// requires the encryption header, so the put sends none. Automatic captions' Transcribe jobs write
+// into their own folder (transcribe.ts); the app saves a cleaned copy here like any other file.
 
 /** How a caption file is stored: WebVTT, in UTF-8. */
 const VTT_TYPE = "text/vtt; charset=utf-8";

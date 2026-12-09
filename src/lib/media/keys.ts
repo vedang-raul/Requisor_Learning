@@ -75,3 +75,11 @@ export function postersPrefix(settings: KeySettings, assetId: string, renderId: 
 export function captionKey(settings: KeySettings, assetId: string, captionId: string): string {
   return `${assetPrefix(settings, assetId)}captions/${checkedId("captionId", captionId)}.vtt`;
 }
+
+/**
+ * `<prefix>assets/<assetId>/captions/auto/<jobId>/`: one Transcribe job's raw output, in the
+ * delivery bucket, apart from the app's caption files, which sit directly under captions/.
+ */
+export function captionJobPrefix(settings: KeySettings, assetId: string, jobId: string): string {
+  return `${assetPrefix(settings, assetId)}captions/auto/${checkedId("jobId", jobId)}/`;
+}

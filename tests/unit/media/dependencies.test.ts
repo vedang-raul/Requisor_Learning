@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// The three SDK packages share @smithy internals, so they move together at one
+// The four SDK packages share @smithy internals, so they move together at one
 // exact, reviewed version (plan decision 3). A range would let a fresh, possibly
 // hijacked publish in on the next install.
-const SDK_PACKAGES = ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner", "@aws-sdk/client-mediaconvert"] as const;
+const SDK_PACKAGES = [
+  "@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner", "@aws-sdk/client-mediaconvert", "@aws-sdk/client-transcribe",
+] as const;
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
 const ROOT = join(__dirname, "..", "..", "..");
 
@@ -24,7 +26,7 @@ describe("AWS SDK dependencies of the media core", () => {
     expect(manifest.devDependencies?.[name]).toBeUndefined();
   });
 
-  it("pins all three to one identical exact version, with no range", () => {
+  it("pins all four to one identical exact version, with no range", () => {
     const versions = SDK_PACKAGES.map(pinned);
     expect(versions[0]).toMatch(EXACT_VERSION);
     expect(versions).toEqual(SDK_PACKAGES.map(() => versions[0]));

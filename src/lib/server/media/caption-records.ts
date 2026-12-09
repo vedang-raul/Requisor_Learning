@@ -63,6 +63,15 @@ export type CaptionSave =
   | { readonly kind: "stale" }
   | { readonly kind: "too_many" };
 
+/** An automatic caption as caption-jobs.ts saves it: no uploader, source "transcribe". */
+export type TranscribedCaption = {
+  readonly assetId: string;
+  readonly language: string;
+  readonly label: string;
+  readonly fileId: string;
+  readonly cueCount: number;
+};
+
 /** What removeCaption did: removed, with the file for the route to delete; none, when the language had no file; or not_ready. */
 export type CaptionRemoval =
   | { readonly kind: "removed"; readonly fileId: string }
@@ -84,6 +93,11 @@ const REMOVE_SQL = "DELETE FROM media_captions WHERE asset_id = $1 AND language 
 const COLUMNS = "language, label, file_id, cue_count, source, updated_at";
 const LIST_SQL = `SELECT ${COLUMNS} FROM media_captions WHERE asset_id = $1 ORDER BY language`;
 const FIND_SQL = `SELECT ${COLUMNS} FROM media_captions WHERE asset_id = $1 AND language = $2`;
+// Source and uploader are written in the SQL, so no parameter can make an automatic caption look like a
+// tutor's. DO NOTHING, never DO UPDATE: a file the language gained meanwhile is the tutor's and stays.
+const TRANSCRIBED_SQL = `INSERT INTO media_captions (asset_id, language, label, source, file_id, cue_count, uploaded_by)
+  VALUES ($1, $2, $3, 'transcribe', $4, $5, NULL)
+  ON CONFLICT (asset_id, language) DO NOTHING RETURNING file_id`;
 
 const UPLOAD: CaptionSource = "upload";
 const NOT_READY = Object.freeze({ kind: "not_ready" } as const);
@@ -134,9 +148,12 @@ function checkedCaption(value: unknown): NewCaption {
   };
 }
 
-// The asset's row, locked before any caption row is read or written. Only a ready asset that isn't
-// deleted takes a change, and an asset with no row takes none.
-async function lockReadyAsset(client: QueryClient, assetId: string): Promise<boolean> {
+/**
+ * Locks the asset's row before any caption row is read or written, and answers whether it can take
+ * a change: only a ready asset that isn't deleted can, and an asset with no row can't. caption-jobs.ts
+ * takes the same lock first, so caption files and caption jobs have one lock order.
+ */
+export async function lockReadyAsset(client: QueryClient, assetId: string): Promise<boolean> {
   const { rows } = await client.query(LOCK_ASSET_SQL, [assetId]);
   if (rows.length === 0) return false;
   const status = checked("status", rows[0].status, isAssetStatus, "must be an asset status");
@@ -198,6 +215,37 @@ export async function listCaptions(assetId: string, client: QueryClient = db): P
   checkClient(client);
   const { rows } = await client.query(LIST_SQL, [uuidOf("assetId", assetId)]);
   return Object.freeze(rows.map(readCaption));
+}
+
+/** An automatic caption's fields, each checked as checkedCaption checks a tutor's: a new, frozen object. */
+export function checkedTranscribedCaption(value: unknown): TranscribedCaption {
+  if (typeof value !== "object" || value === null) throw new TypeError("caption must be an object");
+  const caption = value as Row;
+  return Object.freeze({
+    assetId: uuidOf("caption.assetId", caption.assetId),
+    language: checked("caption.language", caption.language, isCaptionLanguage, LANGUAGE_RULE),
+    label: checked("caption.label", caption.label, isCleanName, NAME_RULE),
+    fileId: uuidOf("caption.fileId", caption.fileId),
+    cueCount: checked("caption.cueCount", caption.cueCount, isCueCount, CUE_COUNT_RULE),
+  });
+}
+
+/**
+ * Lists an automatic caption against its asset, inside the caller's transaction and under the asset's
+ * lock the caller already holds (lockReadyAsset): every writer takes that lock, so no save can land
+ * between the read and the insert. held when the language has a file of either source, which is
+ * never replaced; too_many when 10 other languages have one; saved otherwise.
+ */
+export async function addTranscribedCaption(client: PoolClient, caption: TranscribedCaption): Promise<"saved" | "held" | "too_many"> {
+  checkClient(client);
+  const { assetId, language, label, fileId, cueCount } = checkedTranscribedCaption(caption);
+  const { rows: heldRows } = await client.query(HELD_SQL, [assetId]);
+  const held = heldRows.map(readHeld);
+  if (held.some((entry) => entry.language === language)) return "held";
+  // The language holds no file, so every held one counts, as in saveInTransaction.
+  if (held.length >= CAPTION_LANGUAGES_MAX) return "too_many";
+  const { rows } = await client.query(TRANSCRIBED_SQL, [assetId, language, label, fileId, cueCount]);
+  return rows.length === 0 ? "held" : "saved";
 }
 
 /** The asset's caption file in one language, or null when it has none. */
