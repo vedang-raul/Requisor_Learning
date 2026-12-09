@@ -9,15 +9,46 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // only run-upload.ts may, so that the uploader stays out of the shell chunk. 3.2d1 adds Retry, which
 // sends a stopped upload's parts on from those the server holds, Cancel upload and OK on an end card.
 // 3.2d2 adds Try again, which asks the renders route to process a failed video again, and the renders
-// the store follows until a read shows them settled.
+// the store follows until a read shows them settled. 5.1g adds the live video's id and its caption
+// part, which the captions area reads.
 
-/** The lesson's live video, as the lesson status route answers it (route.ts:105). */
+/** One caption file of the lesson's live video, as the lesson status route lists it (its CaptionEntry). */
+export type CaptionFile = {
+  readonly language: string;
+  /** The name learners see in the player's captions menu. */
+  readonly label: string;
+  readonly cueCount: number;
+  readonly updatedAt: string;
+  /**
+   * The file's version for the live video's current render. Read and checked only: the captions area never
+   * sends it, and the caption editor takes the revision it saves with from the caption GET's own header, never
+   * from a status read (5.2c).
+   */
+  readonly revision: string;
+};
+
+/**
+ * The live video's caption part, as the status route answers it (its CaptionPart). All three are null while
+ * captions are off, for a video that isn't ready, when the server couldn't list them, and when the list
+ * doesn't read (lesson-status.ts): the Upload video tab never depends on it.
+ */
+export type CaptionPart = {
+  /** In the order of their codes. An empty list is a ready video with none. */
+  readonly captions: readonly CaptionFile[] | null;
+  /** The length in ms an upload's captions are cut at. Null beside a list while an edit is live. */
+  readonly captionLengthMs: number | null;
+  /** Whether this person may change the captions: the caption route's own rule. Shown only: the route decides. */
+  readonly canChangeCaptions: boolean | null;
+};
+
+/** The lesson's live video, as the lesson status route answers it (its liveBody). */
 export type LiveVideo = {
   readonly status: AssetStatus;
   readonly source: UploadSource;
   readonly fileName: string | null;
   readonly durationMs: number | null;
-};
+  readonly assetId: string;
+} & CaptionPart;
 
 /** The lesson's pending upload, as the lesson status route answers it (route.ts:110-116). */
 export type PendingUpload = {
@@ -82,6 +113,12 @@ export type CreateResult = { readonly ok: true; readonly created: Created } | { 
 export type StartResult = { readonly ok: true; readonly assetId: string } | { readonly ok: false; readonly refusal: CreateRefusal | null };
 
 /**
+ * Why an upload stopped. "paused" is a run the wizard paused for a switch to another source (plan task 3.2d4); only
+ * the controller makes it, never run-upload.
+ */
+export type StopWhy = "network" | "signed_out" | "locked" | "paused";
+
+/**
  * How an upload ended, as the provider keeps it. Each end but uploaded carries done, the parts the
  * server is known to hold (3.1's done, sorted and safe to pass back). reason is null only for a
  * lock another tab holds. No server text: the callers choose the words.
@@ -97,7 +134,7 @@ export type RunOutcome =
     }
   | {
       readonly kind: "stopped";
-      readonly why: "network" | "signed_out" | "locked";
+      readonly why: StopWhy;
       readonly reason: StopReason | null;
       readonly retryAfterMs: number | null;
       readonly done: readonly PartRecord[];
@@ -133,7 +170,7 @@ export type UploadFailure =
   | { readonly kind: "refused"; readonly reason: StopReason; readonly rejectReason: string | null; readonly httpStatus: number | null }
   | {
       readonly kind: "stopped";
-      readonly why: "network" | "signed_out" | "locked";
+      readonly why: StopWhy;
       readonly reason: StopReason | null;
       readonly retryAfterMs: number | null;
     };
@@ -218,7 +255,9 @@ export type DiscardResult = "discarded" | "live" | "signed_out" | "failed";
 /**
  * What the provider hands its context. Each function is made once, so callers may list them in effect
  * deps. retry answers whether a run started; discard sends the DELETE first and stops the upload only
- * once it went through; dismiss drops an end card; retryRender is Try again on a failed video.
+ * once it went through; dismiss drops an end card; retryRender is Try again on a failed video. pause
+ * stops a lesson's sending uploads with no DELETE and keeps each one's job; resume carries them on (plan
+ * task 3.2d4).
  */
 export type UploadsController = {
   readonly subscribe: (listener: () => void) => () => void;
@@ -229,5 +268,7 @@ export type UploadsController = {
   readonly discard: (assetId: string, lessonId: string) => Promise<DiscardResult>;
   readonly dismiss: (assetId: string) => void;
   readonly retryRender: (assetId: string, lessonId: string) => Promise<RenderOutcome>;
+  readonly pause: (lessonId: string) => void;
+  readonly resume: (lessonId: string) => void;
   readonly dispose: () => void;
 };

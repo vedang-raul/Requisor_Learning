@@ -8,6 +8,10 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- **Captions for uploaded lecture video** (tutors): in a lesson's video step you can add one .vtt
+  or .srt file per language, up to 10, with Replace and Remove for each. The app checks and
+  cleans the file and serves it itself, and learners turn captions on from the player's own menu.
+  Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change.
 - **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
   browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
   video is replaced while someone watches, it starts again from the beginning with the note "This
@@ -31,30 +35,34 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   sent, or when a newer video replaced the upload. A video that failed to process can be tried
   again. A video can be replaced, after a question when learners would switch, and one still
   processing can be removed. Removing a lesson's uploaded video asks first and takes effect when
-  the lesson is saved; until then, Keep the video undoes it. When another upload for the lesson
-  is waiting, the tab asks before replacing it. A video found to be too long while processing
-  says so. While a lecture video uploads, closing or reloading the tab, or a link that loads a
-  new page, first brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone
-  and iPad Safari never show it). Logging out from the menu still stops the upload without
-  asking. While a lesson's uploaded video is still uploading or processing, saving the lesson
-  keeps what learners see now, its YouTube video or its text, and the Upload video tab says so.
-  Once the video is ready, the tab asks for one more save, which switches a text or code lesson
-  to the video. A ready uploaded video counts as the lesson's video when publishing; while a
-  lesson's first video is still on its way, the publish step shows "Video (still processing)" and
-  asks for the lesson to be saved as a draft until it is ready. A video upload counts as
-  activity, so you stay signed in while it sends, for up to 4 hours 30 minutes after you last
-  used the page. With lecture video on, the recorder adds a take to the lesson itself: after
-  Stop, "Use this take for the lesson" uploads it from the recorder's tab, first asking "Replace
-  the current video?" when the lesson already has one, and shows how far the upload has got until
-  it is uploaded. Opening the recorder for a new lesson saves the lesson as a draft. While a take
-  isn't uploaded, closing or reloading the recorder's tab brings up the browser's own "Leave
-  site?" warning. The Record tab no longer lists the YouTube steps, and the lesson's tab no
-  longer gets a copy of the take to tidy up or trim; trimming a take comes back with the editor.
-  The Record tab then shows the lesson's recording as the Upload video tab shows a file: while it
-  uploads from the recorder's tab, how much the server has, then its processing and the ready
-  video, each with Record again. In a course that is still an unsaved AI draft, the recorder is
-  off until the course is saved. With lecture video off, step 2, the recorder and the publish
-  step look and save as before. No database change.
+  the lesson is saved; until then, Keep the video undoes it. Switching a lesson from its uploaded
+  video to a YouTube link, an AI video, a text lesson or a code tutorial asks first; the video is
+  removed when the lesson is saved, and coming back to Upload video or Record undoes the switch.
+  An upload still sending from this tab pauses at the switch and carries on when you come back,
+  or when you close the lesson without saving. When another upload for the lesson is waiting, the
+  tab asks before replacing it. A video found to be too long while processing says so. While a
+  lecture video uploads, closing or reloading the tab, or a link that loads a new page, first
+  brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone and iPad Safari
+  never show it). Logging out from the menu still stops the upload without asking. While a
+  lesson's uploaded video is still uploading or processing, saving the lesson keeps what learners
+  see now, its YouTube video or its text, and the Upload video tab says so. Once the video is
+  ready, the tab asks for one more save, which switches a text or code lesson to the video. A
+  ready uploaded video counts as the lesson's video when publishing; while a lesson's first video
+  is still on its way, the publish step shows "Video (still processing)" and asks for the lesson
+  to be saved as a draft until it is ready. A video upload counts as activity, so you stay signed
+  in while it sends, for up to 4 hours 30 minutes after you last used the page. With lecture
+  video on, the recorder adds a take to the lesson itself: after Stop, "Use this take for the
+  lesson" uploads it from the recorder's tab, first asking "Replace the current video?" when the
+  lesson already has one, and shows how far the upload has got until it is uploaded. Opening the
+  recorder for a new lesson saves the lesson as a draft. While a take isn't uploaded, closing or
+  reloading the recorder's tab brings up the browser's own "Leave site?" warning. The Record tab
+  no longer lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to
+  tidy up or trim; trimming a take comes back with the editor. The Record tab then shows the
+  lesson's recording as the Upload video tab shows a file: while it uploads from the recorder's
+  tab, how much the server has, then its processing and the ready video, each with Record again.
+  In a course that is still an unsaved AI draft, the recorder is off until the course is saved.
+  With lecture video off, step 2, the recorder and the publish step look and save as before. No
+  database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
@@ -127,7 +135,8 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 Database: a new table for lecture video's captions, `media_captions`: one row per video and
 language, with a unique file id and a check on the caption count (additive; the app also
 creates it on first use, and `npm run db:migrate` creates it too). Only the caption upload
-route writes to it, and no screen calls that route yet. Nothing existing changes.
+route writes to it, called from the captions area in a lesson's video step. Nothing existing
+changes.
 
 ### Fixed
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While

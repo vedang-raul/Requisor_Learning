@@ -44,12 +44,15 @@ const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py
 
 function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
-    frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, seconds: 2538,
+    frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, captions: null, seconds: 2538,
     onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
     onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
   };
 }
+
+/** A stand-in for the Captions area the wizard hands U5 (plan task 5.1g), so the tab's test doesn't draw the area itself. */
+const SLOT = createElement("div", { "data-slot": "captions" }, "CAPTIONS");
 
 const markupOf = (props: UploadVideoTabProps): string => renderToStaticMarkup(createElement(UploadVideoTab, props));
 /** The markup's text, tags left out, so lines split across elements read as they show. */
@@ -289,6 +292,37 @@ describe("the Upload video tab", () => {
     const uploading: UploadTabFrame = { kind: "uploading", upload: UPLOAD };
     const plainUploading = textOf(markupOf(propsWith({ frame: uploading })));
     for (const keeps of ["youtube", "text", "ready"] as const) expect(textOf(markupOf(propsWith({ frame: uploading, keeps })))).toBe(plainUploading);
+  });
+
+  it("U5 draws the captions slot last in its box, after the save line, and no other frame draws it", () => {
+    // Last in U5's box, after the file block and its buttons (the captions mock's C1).
+    const shown = markupOf(propsWith({ frame: READY, captions: SLOT }));
+    expect(shown.endsWith("<div data-slot=\"captions\">CAPTIONS</div></div>")).toBe(true);
+    expect(textOf(shown)).toBe(`${textOf(markupOf(propsWith({ frame: READY })))} CAPTIONS`);
+    // Below the line asking for the save that switches a text or code lesson, which stays under the buttons (C1 c).
+    const kept = markupOf(propsWith({ frame: READY, keeps: "ready", captions: SLOT }));
+    expect(kept.endsWith(`<p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p><div data-slot="captions">CAPTIONS</div></div>`)).toBe(true);
+    // Without the area, the box is as it was before the slot: the kept note is its last child.
+    expect(markupOf(propsWith({ frame: READY, keeps: "ready", captions: null })).endsWith(`<p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p></div>`))
+      .toBe(true);
+    // Every other frame, U6 i included, draws as it does without the slot: the area shows only with a ready video (Q8).
+    const asset = UPLOAD.assetId;
+    const frames: readonly UploadTabFrame[] = [
+      CHOOSE, { kind: "card", card: { kind: "refused", refusal: { kind: "not_video" } }, waiting: false }, { kind: "uploading", upload: UPLOAD },
+      PROCESSING, { ...PROCESSING, replacing: true },
+      { kind: "stopped", assetId: asset, fileName: UPLOAD.fileName, sizeBytes: UPLOAD.sizeBytes, why: "network", server: false, percent: 46 },
+      { kind: "ended", assetId: asset, fileName: UPLOAD.fileName, end: "gone", waiting: false }, { kind: "failed", assetId: asset, fileName: null, sizeBytes: null },
+      { kind: "tooLong", assetId: asset, fileName: null },
+      {
+        kind: "card", card: { kind: "conflict", other: { assetId: asset, createdAt: new Date(T).toISOString() }, chosen: { file: new File(["v"], "v.mp4"), seconds: null } },
+        waiting: false,
+      },
+      { kind: "off" },
+    ];
+    expect(frames.map((frame) => [frame.kind, markupOf(propsWith({ frame, keeps: "ready", captions: SLOT })).includes("CAPTIONS")]))
+      .toEqual(frames.map((frame) => [frame.kind, false]));
+    // Nor does the card that stands in for U5 once Remove is chosen (3.2d4a): the area isn't this part's to draw there.
+    expect(markupOf(propsWith({ frame: READY, removing: ["The video is removed when you save."], captions: SLOT }))).not.toContain("CAPTIONS");
   });
 
   it("the cards say what happened and what to do next", () => {

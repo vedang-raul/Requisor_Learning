@@ -14,6 +14,7 @@
 // Remove, U5's Replace video, which asks U6 m before the picker opens, U6 g, U6 b after processing and U6 k,
 // and U5b's line and Cancel in U4 beside a ready live video; a ref holds what the picker's next file is for.
 // 3.2d4 adds U5's Remove and the card that stands in for U5 until the save (removing-video-card.tsx).
+// 5.1g adds a slot at the foot of U5's box for the Captions area, which the wizard mounts.
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,8 @@ export type UploadVideoTabProps = {
   readonly lessonPublished: boolean;
   /** The save's line on what learners keep: U4's for a YouTube or a text or code lesson, U5's when its ready video waits for a save. */
   readonly keeps: KeptContent | null;
+  /** The Captions area for the ready video's box (plan task 5.1g): drawn last in U5's box, after the save line. Null for none. */
+  readonly captions: ReactNode;
   /** The length the browser read from the chosen file, or null when it states none. */
   readonly seconds: number | null;
   readonly onFile: (file: File) => void;
@@ -331,7 +334,8 @@ function processingView(frame: Extract<UploadTabFrame, { readonly kind: "process
  * U5. The badge is for the eye, so the thumbnail is hidden and the length line reads it out. Replace video
  * after the file head, for a new upload that replaces the live video once ready, then Remove, which acts at
  * the save, after the wizard's question; after the file block, the line asking for the save that switches a
- * text or code lesson. No Preview or Edit video yet.
+ * text or code lesson. Last in the box comes the Captions area the wizard hands in (5.1g), which draws its own
+ * top border, or nothing. No Preview or Edit video yet.
  */
 function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly kind: "ready" }>, props: UploadVideoTabProps, picker: Picker): ReactNode {
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
@@ -356,6 +360,7 @@ function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly 
         </div>
       </div>
       {keptNote(props.keeps === "ready" ? KEPT_FRAME.ready : null)}
+      {props.captions}
     </div>
   );
 }

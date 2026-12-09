@@ -29,7 +29,7 @@ const entry = (over: Partial<UploadEntry> = {}): UploadEntry => ({
   startBytes: 0, failure: null, done: [], startedAt: T, uploadedAt: null, ...over,
 });
 /** This tab's upload, stopped as given, with 1380 of its 3000 bytes held by the server (46%) and 2000 sent. */
-const stoppedEntry = (why: "network" | "signed_out" | "locked", reason: StopReason | null, over: Partial<UploadEntry> = {}): UploadEntry => entry({
+const stoppedEntry = (why: "network" | "signed_out" | "locked" | "paused", reason: StopReason | null, over: Partial<UploadEntry> = {}): UploadEntry => entry({
   state: "stopped", uploadedBytes: 2000, done: [{ partNumber: 1, etag: "0a1b2c3d", size: 1380 }],
   failure: { kind: "stopped", why, reason, retryAfterMs: null }, ...over,
 });
@@ -40,7 +40,10 @@ const pending = (over: Partial<PendingUpload> = {}): PendingUpload => ({
   assetId: ASSET, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
   sizeBytes: 3000, uploadedBytes: 3000, createdAt: "2026-12-05T11:59:00.000Z", expired: false, mine: true, ...over,
 });
-const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({ status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, ...over });
+const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
+  status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", captions: null,
+  captionLengthMs: null, canChangeCaptions: null, ...over,
+});
 const statusOf = (waiting: PendingUpload | null, shown: LiveVideo | null = null): LessonStatus =>
   ({ lesson: { title: "Week 1", courseTitle: "Intro" }, live: shown, pending: waiting });
 /** The lesson as the provider holds it: its status, from a read sent at sentAt (null before any answered). */
@@ -158,6 +161,17 @@ describe("the Upload video tab's frame", () => {
     const olderSending = entry({ assetId: OTHER_ASSET, startedAt: T - 60_000 });
     expect(frame({ entries: [olderSending, stoppedEntry("network", "offline")], lesson: uploading })).toEqual(shown);
     expect(frame({ card: NOT_VIDEO, entries: [stoppedEntry("network", "offline")], lesson: uploading })).toEqual({ kind: "card", card: NOT_VIDEO, waiting: false });
+  });
+
+  it("a stop a switch paused has no frame of its own", () => {
+    // Plan task 3.2d4b: the wizard carries a paused upload on before the Upload tab shows again, so its stop draws no U6 d
+    // and offers no Retry; it goes on to the status, as a locked stop does.
+    const paused = stoppedEntry("paused", null);
+    const uploading = read(statusOf(pending({ status: "uploading", uploadedBytes: 1380 })));
+    expect(frame({ entries: [paused], lesson: uploading })).toEqual(CHOOSE);
+    expect(frame({ entries: [paused], lesson: read(statusOf(pending())) })).toEqual(processingFrame());
+    // Nor is it on its way for the publish row, as U6 d isn't.
+    expect(uploadUnderWay({ allowUploads: true, savedLesson: true, entries: [paused], lesson: uploading, renderSince: null })).toBe(false);
   });
 
   it("a stopped upload yields to a read sent since it started", () => {

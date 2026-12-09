@@ -9,7 +9,9 @@
 // says who may Remove an upload in U4 (C23), and asks U6 m only when learners would switch (S1). A pending
 // upload still taking parts falls through to U1 until 3.2d3 draws it. 3.3a counts the tutor's own take uploading
 // from the recorder tab as on its way for the publish row, though this tab still draws U1 for it, and splits
-// lessonHasVideo into its saved and status halves for the recorder.
+// lessonHasVideo into its saved and status halves for the recorder. 3.2d4: a stop a switch paused draws nothing of its
+// own, as the wizard carries it on before the tab shows again, and pendingTakingParts says whether the lesson's
+// pending upload is still taking parts, whoever sends it.
 import type { AssetStatus } from "@/lib/media/types";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, PendingUpload, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
@@ -138,13 +140,14 @@ function movedOn(entry: UploadEntry, lesson: LessonEntry | null): boolean {
 /**
  * The frame this tab's newest upload for the lesson draws itself, before the status: U2 while it sends,
  * U6 d or U6 e while a network or sign-out stop stands, an end card once refused. Null, to go on to the
- * status, for an upload uploaded or canceled, a locked stop (decision 4) and a wrong_state refusal.
+ * status, for an upload uploaded or canceled, a locked stop (decision 4) and a wrong_state refusal, and for a
+ * stop a switch paused (3.2d4), as the wizard carries it on before the tab shows again.
  */
 function ownFrame(newest: UploadEntry | null, lesson: LessonEntry | null, waiting: boolean): UploadTabFrame | null {
   if (newest === null) return null;
   if (newest.state === "sending") return { kind: "uploading", upload: newest };
   const { assetId, fileName, sizeBytes, failure } = newest;
-  if (failure?.kind === "stopped" && failure.why !== "locked" && !movedOn(newest, lesson)) {
+  if (failure?.kind === "stopped" && (failure.why === "network" || failure.why === "signed_out") && !movedOn(newest, lesson)) {
     // The done parts' share, so "Retry carries on from 46%" matches what the server holds (decision 6).
     const held = newest.done.reduce((sum, part) => sum + part.size, 0);
     const server = failure.reason === "server_error" || failure.reason === "rate_limited";
@@ -213,6 +216,16 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
 export function recordingOnItsWay(status: LessonStatus | null): boolean {
   const pending = status?.pending ?? null;
   return pending !== null && pending.source === "recording" && pending.mine && UNFINISHED.has(pending.status) && !pending.expired;
+}
+
+/**
+ * Whether the lesson's pending upload is still taking parts and inside its 3 days, whoever sends it: this tab, another
+ * tab or the recorder's (plan task 3.2d4, the main session's ruling of 8 Dec). The status can't tell an upload another
+ * tab still sends from one it left, and a save that removes the video deletes either, so a switch asks about both.
+ */
+export function pendingTakingParts(status: LessonStatus | null): boolean {
+  const pending = status?.pending ?? null;
+  return pending !== null && UNFINISHED.has(pending.status) && !pending.expired;
 }
 
 /**

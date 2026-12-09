@@ -6,7 +6,7 @@
 // 3.2d1 wires Retry, Cancel upload and OK to the provider, and has an end card's pick replace its upload.
 // 3.2d2 wires Try again and Remove to the provider, has Replace video ask U6 m once before its pick, sends
 // replaces from a replacement's pick and from U6 k's card, has a card's own pick carry on what the pick that left
-// the card was for, and hands the frame the render the provider follows.
+// the card was for, and hands the frame the render the provider follows. 5.1g hands U5 the Captions area.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -260,6 +260,9 @@ const CALLERS = [
   "const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps), { replaces: replacesOf(entries), asked: true }); };",
 ];
 
+/** The Captions area U5 is handed (plan task 5.1g), as the page writes it, on one line. */
+const CAPTIONS_PROP = "captions=<LessonCaptions lessonId={wizardLessonId} live={lessonEntry?.status?.live ?? null} readAt={lessonEntry?.sentAt ?? null} "
+  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} />";
 const PANEL_PROPS = [
   "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })",
   "limits=lectureVideo",
@@ -267,6 +270,7 @@ const PANEL_PROPS = [
   "draftMade=draftMade",
   "lessonPublished=wasPublished",
   "keeps=video.keeps",
+  CAPTIONS_PROP,
   "seconds=chosenSeconds",
   "onFile=chooseFile",
   "onRetry=retryFile",
@@ -412,7 +416,15 @@ describe("the Upload video tab in the lesson wizard", () => {
   });
 
   it("every tab goes through pickTab", () => {
-    expect(bodyOf(parsePage(PAGE), "LessonWizard", "pickTab")).toEqual(["followedRef.current = true;", "setVideoMode(mode);"]);
+    // 3.2d4b asks there before a switch to another source, and undoes a switch on the way back to Upload video or Record:
+    // tutor-video-removal-wiring.test.ts pins those lines.
+    expect(bodyOf(parsePage(PAGE), "LessonWizard", "pickTab")).toEqual([
+      "followedRef.current = true;",
+      "const choice = tabPick(mode, removal, uploadedVideo);",
+      "if (choice.kind === \"ask\") { if (!(await askRemoval(choice.question)) || !openRef.current) return; setVideoRemoval(\"switch\"); uploads?.pause(wizardLessonId); }",
+      "if (choice.kind === \"undo\") { setVideoRemoval(null); uploads?.resume(wizardLessonId); }",
+      "setVideoMode(mode);",
+    ]);
     // A tab that sets the mode itself would leave the follow free to move the tutor off it.
     expect(tabsOf(mutated(PAGE, [["onClick={() => pickTab(\"youtube\")}", "onClick={() => setVideoMode(\"youtube\")}"]])))
       .toEqual(["() => setVideoMode(\"youtube\")", ...TABS.slice(1)]);
@@ -550,6 +562,30 @@ describe("the Upload video tab in the lesson wizard", () => {
     expect(panelOf(mutated(PAGE, [["{videoMode === \"upload\" && uploadOn && (", "{videoMode === \"upload\" && ("]]))).toEqual([{ ...PANEL[0], guard: "videoMode === \"upload\"" }]);
     // Without keeps, U4 and U5 would never say what learners keep, or that a save switches the lesson.
     expect(panelOf(mutated(PAGE, [["\n                    keeps={video.keeps}", ""]]))).toEqual([{ ...PANEL[0], props: PANEL_PROPS.filter((prop) => prop !== "keeps=video.keeps") }]);
+  });
+
+  it("the ready card is handed the captions area for the wizard's own lesson, its last status read, U5's own wait and the wizard's confirm box", () => {
+    const captionsOf = (source: Source): readonly string[] => panelOf(source).flatMap(({ props }) => props.filter((prop) => prop.startsWith("captions=")));
+    const page = parsePage(PAGE);
+    expect(captionsOf(page)).toEqual([CAPTIONS_PROP]);
+    expect(tagged(wizardOf(page), page, "LessonCaptions").length).toBe(1);
+    expect(importedNames(page, "@/components/tutor/lesson-captions")).toEqual(["LessonCaptions"]);
+    const changed = (from: string, to: string): readonly string[] => captionsOf(mutated(PAGE, [[from, to]]));
+    const changes: readonly (readonly [from: string, to: string])[] = [
+      // With no live video the area would never show, and with no read time no read would reach its rules.
+      ["live={lessonEntry?.status?.live ?? null}", "live={null}"],
+      ["readAt={lessonEntry?.sentAt ?? null}", "readAt={null}"],
+      // U5's own wait: the page saves, Try again's call is out, or a Cancel's is.
+      ["waiting={busy || tryingAgain || discarding}", "waiting={false}"],
+      ["waiting={busy || tryingAgain || discarding}", "waiting={busy}"],
+      // Remove would not ask C5's question.
+      ["confirmRemove={askRemoval}", "confirmRemove={async () => true}"],
+    ];
+    expect(changes.map(([from, to]) => changed(from, to))).toEqual(changes.map(([from, to]) => [CAPTIONS_PROP.replace(from, to)]));
+    // A lesson the automatic save made has no lesson prop, so its captions would go under no id. The piece holds the
+    // line before too, so it stays one of a kind if another element is handed the same id.
+    expect(changed("<LessonCaptions\n                        lessonId={wizardLessonId}", "<LessonCaptions\n                        lessonId={lesson?.id ?? \"\"}"))
+      .toEqual([CAPTIONS_PROP.replace("lessonId={wizardLessonId}", "lessonId={lesson?.id ?? \"\"}")]);
   });
 
   it("a pick clears the last card and red line, runs once at a time, and asks U6 m's question only for a lesson with a video", () => {

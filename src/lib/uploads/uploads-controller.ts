@@ -18,7 +18,9 @@ import type {
 // is kept while it sends or stays stopped, so Retry runs it again from the parts the server holds
 // with no new create or pick; Cancel upload sends the DELETE first and stops the upload only once
 // it went through; and OK drops an end card. Plan task 3.2d2: Try again posts {} to a failed video's
-// renders route, and a render that started is followed until a read since shows it settled.
+// renders route, and a render that started is followed until a read since shows it settled. Plan task
+// 3.2d4: a switch to another source pauses a lesson's sending upload, with no DELETE and its job kept,
+// and resume carries it on from the parts the server holds.
 
 /** How long a status read may take, its body included, before it counts as failed. */
 export const READ_LIMIT_MS = 20_000;
@@ -49,6 +51,8 @@ const UNEXPECTED: RunOutcome = Object.freeze({
 const EMPTY_BODY: EmptyRequestBody = Object.freeze({});
 const NOT_SENT: RenderOutcome = Object.freeze({ kind: "aborted" });
 const NO_ANSWER: RenderOutcome = Object.freeze({ kind: "offline" });
+/** How a run a pause aborted shows: a stop, which keeps its job, with the parts the server holds. */
+const pausedStop = (done: readonly PartRecord[]): RunOutcome => ({ kind: "stopped", why: "paused", reason: null, retryAfterMs: null, done });
 
 /** One upload's open progress window: the newest report not yet applied, and the timer that ends the window. */
 type ProgressWindow = { readonly held: number | null; readonly timer: ReturnType<typeof setTimeout> };
@@ -106,6 +110,10 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   // Each upload's Cancel while its DELETE is out, one at a time, and the end its run reached meanwhile.
   const discards = new Map<string, Promise<DiscardResult>>();
   const heldEnds = new Map<string, RunEnd>();
+  // Each upload a pause holds (plan task 3.2d4), by asset id: "pausing" from pause until its aborted run ends, then
+  // "paused"; "resuming" when resume came first, so the run starts again as it ends. An upload a Cancel or a save
+  // discards leaves this map at once, so nothing carries it on later.
+  const pauses = new Map<string, "pausing" | "paused" | "resuming">();
   // Each create's time limit, while its create is out.
   const createLimits = new Set<ReturnType<typeof setTimeout>>();
   let state: UploadsState = emptyUploads();
@@ -115,6 +123,8 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
 
   /** This tab's upload, by own key only. */
   const entryOf = (assetId: string): UploadEntry | undefined => (Object.hasOwn(state.uploads, assetId) ? state.uploads[assetId] : undefined);
+  /** This tab's uploads for the lesson. */
+  const lessonUploads = (lessonId: string): readonly UploadEntry[] => Object.values(state.uploads).filter((entry) => entry.lessonId === lessonId);
 
   function apply(event: UploadsEvent): void {
     if (disposed) return;
@@ -236,11 +246,19 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     running = false;
     jobs.delete(control);
     flushProgress(assetId);
-    const end: RunEnd = { outcome, at: Date.now() };
+    // A pause's abort ends the run as canceled: that end shows as a paused stop, which keeps the job for resume. A run
+    // that ended its own way under a pause keeps its own end.
+    const mark = pauses.get(assetId);
+    const paused = mark !== undefined && outcome.kind === "canceled";
+    if (paused) pauses.set(assetId, "paused");
+    else pauses.delete(assetId);
+    const end: RunEnd = { outcome: outcome.kind === "canceled" && paused ? pausedStop(outcome.done) : outcome, at: Date.now() };
     // While a Cancel's DELETE is out, its answer decides: the DELETE itself can end the run with 409
     // replaced, which must not flash U6 l before the upload shows as canceled.
     if (discards.has(assetId)) heldEnds.set(assetId, end);
     else settle(assetId, end);
+    // Resume came while the abort was landing, so the upload carries on at once.
+    if (paused && mark === "resuming") resumeOne(assetId);
   }
 
   /** Resolves once the create call answers; the upload then runs in the background. A refused create holds nothing. */
@@ -277,17 +295,54 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     return { ok: true, assetId: created.assetId };
   }
 
+  /** A stopped upload's kept job runs again on a new signal, from the parts the server holds. */
+  function restart(entry: UploadEntry, held: Job): void {
+    const control = new AbortController();
+    jobs.add(control);
+    kept.set(entry.assetId, { ...held, control });
+    apply({ type: "restarted", assetId: entry.assetId, at: Date.now() });
+    void follow(held.run, held.created, held.job, control, entry.done);
+  }
+
   /** Retry: a stopped upload's kept job runs again on a new signal, from the parts the server holds. False when there is nothing to carry on. */
   function retry(assetId: string): boolean {
     const entry = entryOf(assetId);
     const held = kept.get(assetId);
     if (!retryable(entry) || held === undefined || discards.has(assetId)) return false;
-    const control = new AbortController();
-    jobs.add(control);
-    kept.set(assetId, { ...held, control });
-    apply({ type: "restarted", assetId, at: Date.now() });
-    void follow(held.run, held.created, held.job, control, entry.done);
+    restart(entry, held);
     return true;
+  }
+
+  /**
+   * Pauses the lesson's uploads that are sending (plan task 3.2d4): each run is aborted, with no DELETE, and its job
+   * kept. Nothing for an upload that isn't sending, or one a Cancel's DELETE is out for, which is that DELETE's to end.
+   */
+  function pause(lessonId: string): void {
+    if (disposed) return;
+    for (const { assetId, state: sendState } of lessonUploads(lessonId)) {
+      const held = kept.get(assetId);
+      if (sendState !== "sending" || held === undefined || discards.has(assetId)) continue;
+      pauses.set(assetId, "pausing");
+      held.control.abort();
+    }
+  }
+
+  /** Carries on one upload a pause holds: its mark goes, and its kept job runs again. */
+  function resumeOne(assetId: string): void {
+    pauses.delete(assetId);
+    const entry = entryOf(assetId);
+    const held = kept.get(assetId);
+    if (entry !== undefined && entry.state === "stopped" && held !== undefined) restart(entry, held);
+  }
+
+  /** Carries on the lesson's uploads a pause holds; one whose abort is still landing starts again as its run ends. */
+  function resume(lessonId: string): void {
+    if (disposed) return;
+    for (const { assetId } of lessonUploads(lessonId)) {
+      const mark = pauses.get(assetId);
+      if (mark === "pausing") pauses.set(assetId, "resuming");
+      else if (mark === "paused") resumeOne(assetId);
+    }
   }
 
   /**
@@ -300,6 +355,8 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     const out = discards.get(assetId);
     if (out !== undefined) return out;
     if (disposed || !accepts(lessonId)) return Promise.resolve("failed");
+    // A discarded upload is no longer a pause's to carry on, whatever the DELETE answers.
+    pauses.delete(assetId);
     const answer = sendDiscard(assetId, lessonId);
     discards.set(assetId, answer);
     return answer;
@@ -370,7 +427,8 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     life.abort();
     for (const control of jobs) control.abort();
     kept.clear();
+    pauses.clear();
   }
 
-  return Object.freeze({ subscribe, getSnapshot: () => state, start, watchLesson, retry, discard, dismiss, retryRender, dispose });
+  return Object.freeze({ subscribe, getSnapshot: () => state, start, watchLesson, retry, discard, dismiss, retryRender, pause, resume, dispose });
 }

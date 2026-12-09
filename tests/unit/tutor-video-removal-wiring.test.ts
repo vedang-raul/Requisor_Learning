@@ -3,7 +3,9 @@
 // Upload video tab that one answer; the rules themselves live in src/lib/uploads/video-removal.ts and
 // src/lib/courses/lesson-video.ts, which their own tests cover. Jest renders no page, so these tests read page.tsx
 // with typescript, and each rule is shown to fail on mutated(): the built page with one change. The lines are
-// checked, not run: the browser check (3.2e) runs them.
+// checked, not run: the browser check (3.2e) runs them. 3.2d4b wires the switch: a click on another source's tab asks
+// first, Switch marks the save and pauses the upload, coming back undoes both, closing the wizard carries the upload
+// on, and a save that removed the video has the provider discard the upload the switch left.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -69,8 +71,46 @@ const handedOf = (source: Source): readonly string[] => tagged(wizardOf(source),
 
 const SPENT = "if (built.removeVideo === true) videoRemoved();";
 
+const PICK_TAB = [
+  "followedRef.current = true;",
+  "const choice = tabPick(mode, removal, uploadedVideo);",
+  "if (choice.kind === \"ask\") { if (!(await askRemoval(choice.question)) || !openRef.current) return; setVideoRemoval(\"switch\"); uploads?.pause(wizardLessonId); }",
+  "if (choice.kind === \"undo\") { setVideoRemoval(null); uploads?.resume(wizardLessonId); }",
+  "setVideoMode(mode);",
+];
+/** pickTab: whether it waits for the answer, and its statements. */
+const pickTabOf = (source: Source) => functionsNamed(wizardOf(source), source, "pickTab")
+  .map((picks) => ({ async: (ts.getCombinedModifierFlags(picks) & ts.ModifierFlags.Async) !== 0, statements: statementsOf(picks, source) }));
+const PICKING = [{ async: true, statements: PICK_TAB }];
+/** PICK_TAB with one statement's text changed. */
+const pickingWith = (at: number, statement: string) => [{ async: true, statements: PICK_TAB.map((line, index) => (index === at ? statement : line)) }];
+
+const RESUME_UPLOADS = "const resumeUploads = uploads?.resume ?? null;";
+const CARRY_ON = "useEffect(() => { if (!resumeUploads) return undefined; return () => resumeUploads(wizardLessonId); }, [resumeUploads, wizardLessonId]);";
+/** The wizard's resume function and the effect that carries a paused upload on as the wizard closes. */
+const carryOnOf = (source: Source) => ({
+  resume: wizardStatements(source, "const resumeUploads = "),
+  effects: wizardStatements(source, "useEffect(").filter((statement) => statement.includes("resumeUploads(")),
+});
+const CARRYING = { resume: [RESUME_UPLOADS], effects: [CARRY_ON] };
+
+const VIDEO_REMOVED = ["setVideoRemoval(null);", "const left = unfinishedUpload(entries);", "if (left !== null) void uploads?.discard(left, wizardLessonId);"];
+
+const AI_MOVES = {
+  onVideoPosted: ["(videoId, script) => { setYoutubeId(videoId); setTranscript(script); setTranscriptSource(\"manual\"); setVideoMode(\"youtube\"); }"],
+  onUseLinkTab: ["() => setVideoMode(\"youtube\")"],
+};
+/** AI video's own moves to the link tab, as written. */
+const aiMovesOf = (source: Source) => {
+  const studios = tagged(wizardOf(source), source, "AiVideoStudio");
+  const valuesOf = (name: string): readonly string[] => studios.flatMap((studio) => attributesNamed(studio, name, source).map((attribute) => writtenValue(attribute, source)));
+  return { onVideoPosted: valuesOf("onVideoPosted"), onUseLinkTab: valuesOf("onUseLinkTab") };
+};
+
 const MARKS = [
   "LessonWizard: setVideoRemoval(null)",
+  "pickTab: setVideoRemoval(\"switch\")",
+  "pickTab: setVideoRemoval(null)",
   "askRemove: setVideoRemoval(\"remove\")",
   "keepVideo: setVideoRemoval(null)",
   "videoRemoved: setVideoRemoval(null)",
@@ -80,7 +120,7 @@ describe("removing a lesson's uploaded video, in the lesson wizard", () => {
   it("the wizard keeps one removal mark, empty at first", () => {
     const source = parsePage(PAGE);
     expect(wizardStatements(source, "const [videoRemoval")).toEqual([MARK]);
-    expect(importedNames(source, "@/lib/uploads/video-removal")).toEqual(["removeQuestion", "removingLines", "standingRemoval", "uploadedVideoOf"]);
+    expect(importedNames(source, "@/lib/uploads/video-removal")).toEqual(["removeQuestion", "removingLines", "standingRemoval", "tabPick", "unfinishedUpload", "uploadedVideoOf"]);
     // Marked from the start, the first save of any lesson opened on a ready video would remove it, unasked.
     expect(wizardStatements(mutated(PAGE, [["useState<VideoRemoval | null>(null);", "useState<VideoRemoval | null>(\"remove\");"]]), "const [videoRemoval"))
       .toEqual([MARK.replace("(null);", "(\"remove\");")]);
@@ -159,7 +199,7 @@ describe("removing a lesson's uploaded video, in the lesson wizard", () => {
   it("a save that removed the video spends the mark", () => {
     const source = parsePage(PAGE);
     expect(bodyOf(source, "afterSave").slice(0, 3)).toEqual(["setSavedHere(built);", "setSavedAt(Date.now());", SPENT]);
-    expect(bodyOf(source, "videoRemoved")).toEqual(["setVideoRemoval(null);"]);
+    expect(bodyOf(source, "videoRemoved")[0]).toBe("setVideoRemoval(null);");
     // Left marked, the next save from the form that stayed open would send removeVideo again, for a video added since,
     // until a status read shows the removed one gone and the mark lapses.
     expect(bodyOf(mutated(PAGE, [[`        ${SPENT}\n`, ""]]), "afterSave")[2]).toMatch(/^if \(transcriptChanged\) \{/);
@@ -167,9 +207,65 @@ describe("removing a lesson's uploaded video, in the lesson wizard", () => {
     expect(bodyOf(mutated(PAGE, [[SPENT, SPENT.replace("=== true", "!== true")]]), "afterSave")[2]).toBe("if (built.removeVideo !== true) videoRemoved();");
   });
 
+  it("pickTab asks before a switch, pauses the upload, and undoes both on the way back", () => {
+    expect(pickTabOf(parsePage(PAGE))).toEqual(PICKING);
+    // Asking the raw mark, a Remove that lapsed would still count as marked: a switch after it would never ask.
+    expect(pickTabOf(mutated(PAGE, [["tabPick(mode, removal, uploadedVideo)", "tabPick(mode, videoRemoval, uploadedVideo)"]])))
+      .toEqual(pickingWith(1, "const choice = tabPick(mode, videoRemoval, uploadedVideo);"));
+    // Without the pause, this tab's upload would send on behind the other tab, for a save that deletes it.
+    expect(pickTabOf(mutated(PAGE, [["      uploads?.pause(wizardLessonId);\n", ""]])))
+      .toEqual(pickingWith(2, PICK_TAB[2].replace(" uploads?.pause(wizardLessonId);", "")));
+    // Without the resume, coming back would leave the paused upload stopped, with no button to carry it on.
+    expect(pickTabOf(mutated(PAGE, [["      uploads?.resume(wizardLessonId);\n", ""]])))
+      .toEqual(pickingWith(3, PICK_TAB[3].replace(" uploads?.resume(wizardLessonId);", "")));
+    // The box can outlive the wizard: answered after it closed, the switch would mark and pause for a form that is gone.
+    expect(pickTabOf(mutated(PAGE, [["askRemoval(choice.question)) || !openRef.current", "askRemoval(choice.question))"]])))
+      .toEqual(pickingWith(2, PICK_TAB[2].replace(" || !openRef.current", "")));
+    // Marked before the question, Keep the video would leave the save marked to remove the video.
+    const mark = "      setVideoRemoval(\"switch\");\n";
+    const question = "      if (!(await askRemoval(choice.question))";
+    expect(pickTabOf(mutated(PAGE, [[mark, ""], [question, `${mark}${question}`]])))
+      .toEqual(pickingWith(2, "if (choice.kind === \"ask\") { setVideoRemoval(\"switch\"); if (!(await askRemoval(choice.question)) || !openRef.current) return; uploads?.pause(wizardLessonId); }"));
+    // Opened before the question, Keep the video would not keep the tutor on the tab they were on.
+    const open = "    setVideoMode(mode);\n";
+    const choice = "    const choice = tabPick(";
+    expect(pickTabOf(mutated(PAGE, [[open, ""], [choice, `${open}${choice}`]])))
+      .toEqual([{ async: true, statements: [PICK_TAB[0], PICK_TAB[4], ...PICK_TAB.slice(1, 4)] }]);
+  });
+
+  it("closing the wizard without saving carries a paused upload on", () => {
+    expect(carryOnOf(parsePage(PAGE))).toEqual(CARRYING);
+    // Called as the wizard opens rather than as it closes, it would carry nothing on: the switch pauses later.
+    expect(carryOnOf(mutated(PAGE, [["return () => resumeUploads(wizardLessonId);", "resumeUploads(wizardLessonId); return undefined;"]])))
+      .toEqual({ ...CARRYING, effects: [CARRY_ON.replace("return () => resumeUploads(wizardLessonId);", "resumeUploads(wizardLessonId); return undefined;")] });
+    // With no effect, a switch the tutor never saved would leave the upload stopped in the provider until the tab reloads.
+    const effect = "  useEffect(() => {\n    if (!resumeUploads) return undefined;\n    return () => resumeUploads(wizardLessonId);\n  }, [resumeUploads, wizardLessonId]);\n";
+    expect(carryOnOf(mutated(PAGE, [[effect, ""]]))).toEqual({ ...CARRYING, effects: [] });
+  });
+
+  it("after a save that removed the video, the upload it left goes through the provider, not awaited", () => {
+    expect(bodyOf(parsePage(PAGE), "videoRemoved")).toEqual(VIDEO_REMOVED);
+    // Awaited, the form would stay open on the DELETE's answer; the provider outlives the form, so it needn't (plan 1073).
+    expect(bodyOf(mutated(PAGE, [["void uploads?.discard(left, wizardLessonId)", "await uploads?.discard(left, wizardLessonId)"]]), "videoRemoved")[2])
+      .toBe("if (left !== null) await uploads?.discard(left, wizardLessonId);");
+    // Under the lesson prop's id, a lesson the wizard itself saved has none: the provider refuses the empty id and sends no DELETE.
+    expect(bodyOf(mutated(PAGE, [["uploads?.discard(left, wizardLessonId)", "uploads?.discard(left, lesson?.id ?? \"\")"]]), "videoRemoved")[2])
+      .toBe("if (left !== null) void uploads?.discard(left, lesson?.id ?? \"\");");
+    // Left alone, a paused upload would stay in the provider, with its file, for a lesson whose save already removed it.
+    expect(bodyOf(mutated(PAGE, [["    if (left !== null) void uploads?.discard(left, wizardLessonId);\n", ""]]), "videoRemoved")).toEqual(VIDEO_REMOVED.slice(0, 2));
+  });
+
+  it("AI video's own move to the link tab asks nothing again", () => {
+    // The mock's Question 6: AI video asked once, as its tab was picked, and the video it posts moves the tutor on to the
+    // link tab without a second question.
+    expect(aiMovesOf(parsePage(PAGE))).toEqual(AI_MOVES);
+    expect(aiMovesOf(mutated(PAGE, [["onUseLinkTab={() => setVideoMode(\"youtube\")}", "onUseLinkTab={() => pickTab(\"youtube\")}"]])))
+      .toEqual({ ...AI_MOVES, onUseLinkTab: ["() => pickTab(\"youtube\")"] });
+  });
+
   it("nothing else sets the mark", () => {
     expect(usesIn(parsePage(PAGE), "setVideoRemoval")).toEqual(MARKS);
     // A second place that marks the save would remove a video nobody was asked about.
-    expect(usesIn(mutated(PAGE, [[KEEP, KEEP.replace("(null)", "(\"remove\")")]]), "setVideoRemoval")).toEqual([MARKS[0], MARKS[1], "keepVideo: setVideoRemoval(\"remove\")", MARKS[3]]);
+    expect(usesIn(mutated(PAGE, [[KEEP, KEEP.replace("(null)", "(\"remove\")")]]), "setVideoRemoval")).toEqual([...MARKS.slice(0, 4), "keepVideo: setVideoRemoval(\"remove\")", MARKS[5]]);
   });
 });

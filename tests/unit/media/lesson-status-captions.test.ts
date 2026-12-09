@@ -221,13 +221,38 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect(await liveOf(await get())).toMatchObject({ durationMs: length, captions: [entryFor(OTHER_RENDER)], captionLengthMs: LONGEST_VIDEO_MS });
   });
 
-  it("is still read by the uploads provider: readLessonStatus takes the answer, captions and all, keeping the live fields it knows", async () => {
+  // The browser's reader, run on the route's real answer (plan task 5.1g): if one of these fails, the route and the
+  // reader disagree, and the reader must not be loosened to pass.
+  it("is read whole by the uploads provider: the video's id, its caption files, the length and whether this person may change them", async () => {
     withState(settled());
     const body: unknown = await (await get()).json();
     expect((body as { readonly live: Live }).live.captions).toHaveLength(1);
     expect(readLessonStatus(body)).toEqual({
       lesson: { title: "Week 1", courseTitle: "Intro" },
-      live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 },
+      live: {
+        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, captions: [entryFor(OTHER_RENDER)],
+        captionLengthMs: 754_000, canChangeCaptions: true,
+      },
+      pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
+    });
+  });
+
+  it("is read by the uploads provider for a manager who didn't upload the video: the list, and no leave to change it", async () => {
+    signIn(colleague);
+    withState(settled(), [captionRow()], [OWNED], COLLEAGUES_COURSE);
+    const live = readLessonStatus(await (await get()).json())?.live;
+    expect([live?.captions?.length, live?.canChangeCaptions]).toEqual([1, false]);
+  });
+
+  it("is read by the uploads provider with no caption part while captions are off, and the status still reads", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" });
+    withState(settled());
+    expect(readLessonStatus(await (await get()).json())).toEqual({
+      lesson: { title: "Week 1", courseTitle: "Intro" },
+      live: {
+        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, captions: null, captionLengthMs: null,
+        canChangeCaptions: null,
+      },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
   });
@@ -280,6 +305,19 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
       durationMs: NEW_LENGTH, newVersion: null, captions: [entryFor(RENDER_ID)], captionLengthMs: null, canChangeCaptions: true,
     });
     expect(routeSteps(run).slice(-3)).toEqual(["COMMIT", "STATE", "CAPTIONS"]);
+  });
+
+  it("is read by the uploads provider after an edit goes live: the list, and no length", async () => {
+    const flipped = newVersionRow({
+      live_duration_ms: NEW_LENGTH, live_current_render_id: RENDER_ID, live_current_kind: "edit", live_render_status: "complete",
+      live_render_claimable: false,
+    });
+    setUp(mockClientOptions, [completeJob(NEW_LENGTH), ...outputReplies()], {
+      lessonRow: LIVE_ROW, answers: [...READY, [CAPTIONS, [captionRow()]], [MANAGE_ASSET, [OWNED]], [STATE, reads(newVersionRow(), flipped)]],
+    });
+    expect(readLessonStatus(await (await get()).json())?.live).toMatchObject({
+      durationMs: NEW_LENGTH, captions: [entryFor(RENDER_ID)], captionLengthMs: null, canChangeCaptions: true,
+    });
   });
 
   // The newest render is an edit rendering in both: only the current render's own kind tells them apart.

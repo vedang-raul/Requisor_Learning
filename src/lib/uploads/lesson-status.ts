@@ -2,13 +2,15 @@ import { isUuid } from "@/lib/media/keys";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
 import type { UploadSource } from "@/lib/media/types";
 import { retryAfterMsOf } from "@/lib/media/upload-answers";
-import type { FetchFn, LessonRead, LessonStatus, LiveVideo, PendingUpload } from "@/lib/uploads/types";
+import type { CaptionFile, CaptionPart, FetchFn, LessonRead, LessonStatus, LiveVideo, PendingUpload } from "@/lib/uploads/types";
 
 // Reads a lesson's status for the uploads provider (plan task 3.2a, decision 7): the route
 // GET /api/media/lessons/<lessonId>/ (build 2.6b). It mirrors src/lib/player/playback-session.ts:
 // only the exact shapes the route sends get through, nothing here throws, and fetch comes in as
-// an argument. The route's fields are route.ts:31-40 and 101-116; its test pins their keys. Beside the
-// status path, the renders route's, for Try again (plan task 3.2d2).
+// an argument. The route's fields are its liveBody's and pendingBody's; its test pins their keys. The
+// live part keeps the video's id and its caption part (plan task 5.1g), and a caption part that
+// doesn't read is dropped alone, never the status. Beside the status path, the renders route's, for
+// Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
 // URL parser drops "." and pops "..", and Next answers the empty id's double slash with a 308.
@@ -38,19 +40,73 @@ export const isIsoTime = (value: unknown): value is string => {
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 };
 
+// The caption rules below copy src/lib/server/media/fields.ts and playback-links.ts, which are server code
+// and can't be imported here. lesson-status.test.ts holds the language rule to fields.ts's own text and the
+// three limits to its constants, as playback-session.test.ts holds the player's copies.
+const CAPTION_LANGUAGE = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|[0-9]{3}))?$/;
+const CAPTION_LANGUAGES_MAX = 10;
+const CAPTION_LABEL_MAX = 40;
+const CAPTION_CUES_MAX = 20_000;
+// captionVersion's form: the start of a SHA-256 hex digest, which Node writes in lowercase.
+const REVISION = /^[0-9a-f]{16}$/;
+
+const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null });
+
+const isCaptionLanguage = (value: unknown): value is string => typeof value === "string" && CAPTION_LANGUAGE.test(value);
+// 1 to 40 characters, counted by code point as media_captions.label's VARCHAR(40) counts them: a character outside
+// the Basic Multilingual Plane is one, and a flag emoji, two code points, is two.
+const isCaptionLabel = (value: unknown): value is string => {
+  if (typeof value !== "string") return false;
+  const length = Array.from(value).length;
+  return length >= 1 && length <= CAPTION_LABEL_MAX;
+};
+const isCueCount = (value: unknown): value is number => isCount(value) && value >= 1 && value <= CAPTION_CUES_MAX;
+const isRevision = (value: unknown): value is string => typeof value === "string" && REVISION.test(value);
+const isCaptionLength = (value: unknown): value is number => isCount(value) && value > 0;
+
+/** One entry of the route's list as a new object with only its five keys, or null when the route wouldn't write it. */
+function captionFileOf(entry: unknown): CaptionFile | null {
+  if (!isFields(entry)) return null;
+  const { language, label, cueCount, updatedAt, revision } = entry;
+  if (!isCaptionLanguage(language) || !isCaptionLabel(label) || !isCueCount(cueCount) || !isIsoTime(updatedAt) || !isRevision(revision)) return null;
+  return { language, label, cueCount, updatedAt, revision };
+}
+
+/**
+ * The live video's caption part. The list is kept only when it is exactly what the route sends: at most 10
+ * files, each as captionFileOf reads it, no language twice. One entry that doesn't read drops the list, never
+ * that entry alone: a list missing a language would offer it as new, and adding it would overwrite its file.
+ * Beside a list, a length that isn't above 0 and a flag that isn't true or false are null, which the
+ * captions area takes as the safe side: nothing shown without a length, no buttons without the flag. A
+ * drift between the route and this reader then costs the captions area, never the Upload video tab.
+ */
+function captionPartOf(live: Fields): CaptionPart {
+  const { captions, captionLengthMs, canChangeCaptions } = live;
+  if (!Array.isArray(captions) || captions.length > CAPTION_LANGUAGES_MAX) return NO_CAPTION_PART;
+  const read = captions.map(captionFileOf).filter((file): file is CaptionFile => file !== null);
+  const languages = new Set(read.map((file) => file.language));
+  if (read.length !== captions.length || languages.size !== read.length) return NO_CAPTION_PART;
+  return {
+    captions: read,
+    captionLengthMs: isCaptionLength(captionLengthMs) ? captionLengthMs : null,
+    canChangeCaptions: isFlag(canChangeCaptions) ? canChangeCaptions : null,
+  };
+}
+
 function lessonOf(value: unknown): LessonStatus["lesson"] | null {
   if (!isFields(value)) return null;
   const { title, courseTitle } = value;
   return isText(title) && isText(courseTitle) ? { title, courseTitle } : null;
 }
 
-// undefined for a value that isn't the route's, since null is a valid answer here.
+// undefined for a value that isn't the route's, since null is a valid answer here. The caption part never
+// makes it undefined: captionPartOf gives no part instead.
 function liveOf(value: unknown): LiveVideo | null | undefined {
   if (value === null) return null;
   if (!isFields(value)) return undefined;
-  const { status, source, fileName, durationMs } = value;
-  if (!isAssetStatus(status) || !isSource(source) || !isTextOrNull(fileName) || !isCountOrNull(durationMs)) return undefined;
-  return { status, source, fileName, durationMs };
+  const { status, source, fileName, durationMs, assetId } = value;
+  if (!isAssetStatus(status) || !isSource(source) || !isTextOrNull(fileName) || !isCountOrNull(durationMs) || !isUuid(assetId)) return undefined;
+  return { status, source, fileName, durationMs, assetId, ...captionPartOf(value) };
 }
 
 function pendingOf(value: unknown): PendingUpload | null | undefined {

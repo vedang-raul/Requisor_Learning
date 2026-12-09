@@ -2,15 +2,22 @@
 // GET /api/media/lessons/<lessonId>/, polled for each lesson that needs it. The module takes fetch
 // as an argument, so these tests hand it a stand-in that writes down each call, answers with
 // Node's own Response objects and, as fetch does, rejects once its signal aborts. The answer below
-// is copied from the route's test (lesson-status-route.test.ts:162-169), with mine set to true:
-// route.ts itself isn't run here, so the route test's pin of its keys is what keeps the two alike.
-// How Retry-After reads is 3.1's retryAfterMsOf, which upload-answers.test.ts covers. The time
-// limit is a setTimeout, so its tests run on Jest's fake timers and count the live ones.
+// follows the route's test as 5.1f left it (lesson-status-route.test.ts, "answers the lesson, its
+// live video and its pending upload"), with mine set to true, two caption files and without the
+// new version, which the reader doesn't keep: route.ts itself isn't run here, so the route test's
+// pin of its keys is what keeps the two alike, and lesson-status-captions.test.ts reads the route's
+// real answer with this reader (plan task 5.1g). How Retry-After reads is 3.1's retryAfterMsOf,
+// which upload-answers.test.ts covers. The time limit is a setTimeout, so its tests run on Jest's
+// fake timers and count the live ones.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, isCaptionLanguage } from "@/lib/server/media/fields";
 import { readLessonStatus, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
-import type { FetchFn, LessonRead, LessonStatus } from "@/lib/uploads/types";
+import type { CaptionFile, FetchFn, LessonRead, LessonStatus } from "@/lib/uploads/types";
 
 const LESSON = "intro-course-lesson-1";
 const ASSET_ID = "e8a11fbb-9bfd-4d0d-9e81-d007c5eb6c37";
+const LIVE_ASSET_ID = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
 const CREATED = new Date("2026-11-19T10:00:00.000Z");
 const LIMIT_MS = 20_000;
 
@@ -25,21 +32,37 @@ function deepFreeze<V>(value: V): V {
   return value;
 }
 
+/** Two of the live video's caption files, as the route lists them (its CaptionEntry). */
+const ENGLISH: CaptionFile = deepFreeze({ language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-05T10:00:00.000Z", revision: "0123456789abcdef" });
+const SPANISH: CaptionFile = deepFreeze({
+  language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-03T12:00:00.000Z", revision: "fedcba9876543210",
+});
+
 /** The route's answer, as its test pins it, for the owner of the pending upload. */
 const ANSWER: LessonStatus = deepFreeze({
   lesson: { title: "Week 1", courseTitle: "Intro" },
-  live: { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000 },
+  live: {
+    status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, captions: [ENGLISH, SPANISH],
+    captionLengthMs: 754_000, canChangeCaptions: true,
+  },
   pending: {
     assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
     sizeBytes: 6_442_450_944, uploadedBytes: 6_442_450_944, createdAt: CREATED.toISOString(), expired: false, mine: true,
   },
 });
 
+/** The fields whose loss fails the read. The live video's caption part never does: CAPTION_FIELDS. */
 const FIELDS: Readonly<Record<string, readonly string[]>> = {
   lesson: ["title", "courseTitle"],
-  live: ["status", "source", "fileName", "durationMs"],
+  live: ["status", "source", "fileName", "durationMs", "assetId"],
   pending: ["assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine"],
 };
+const CAPTION_FIELDS = ["captions", "captionLengthMs", "canChangeCaptions"];
+const ENTRY_FIELDS = ["language", "label", "cueCount", "updatedAt", "revision"];
+/** The caption part the reader gives when there is none, or when the route's doesn't read. */
+const NO_PART = { captions: null, captionLengthMs: null, canChangeCaptions: null };
+/** The live video's own fields, without its caption part. */
+const VIDEO = { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID };
 
 /** The answer with one field set: a top-level one, or one inside lesson, live or pending, as "pending.status". */
 function answerWith(path: string, value: unknown): Body {
@@ -55,6 +78,13 @@ function answerWithout(path: string): Body {
   if (inner === undefined) return drop(ANSWER, outer);
   return { ...ANSWER, [outer]: drop((ANSWER as Body)[outer] as Body, inner) };
 }
+
+/** The answer with the live video's caption part as given, beside the video's own fields. */
+const withPart = (part: Body): Body => ({ ...ANSWER, live: { ...VIDEO, ...part } });
+/** What the reader gives for a caption part that doesn't read: the whole status, with no caption part. */
+const DROPPED = { lesson: { ...ANSWER.lesson }, live: { ...VIDEO, ...NO_PART }, pending: { ...ANSWER.pending } };
+/** A caption entry without one of its keys. */
+const entryWithout = (name: string): Body => Object.fromEntries(Object.entries(ENGLISH).filter(([key]) => key !== name));
 
 type FetchCall = readonly [url: string, init: RequestInit];
 
@@ -146,7 +176,7 @@ describe("reading the lesson status route's answer", () => {
       ["lesson", null], ["lesson", "Week 1"], ["lesson.title", 1], ["lesson.courseTitle", null],
       ["live", "ready"], ["live", []], ["live.status", "READY"], ["live.status", "live"], ["live.status", "constructor"],
       ["live.source", "youtube"], ["live.fileName", 7], ["live.durationMs", -1], ["live.durationMs", 1.5], ["live.durationMs", "754000"],
-      ["live.durationMs", 2 ** 53],
+      ["live.durationMs", 2 ** 53], ["live.assetId", null], ["live.assetId", LIVE_ASSET_ID.toUpperCase()],
       ["pending", "processing"], ["pending.assetId", ASSET_ID.toUpperCase()], ["pending.assetId", ASSET_ID.slice(0, 35)], ["pending.assetId", null],
       ["pending.status", "transcoding"], ["pending.status", "__proto__"], ["pending.renderStatus", "done"], ["pending.renderStatus", "constructor"],
       ["pending.error", 500], ["pending.source", "screen"], ["pending.fileName", false], ["pending.sizeBytes", -1], ["pending.sizeBytes", 6.5],
@@ -169,15 +199,115 @@ describe("reading the lesson status route's answer", () => {
       ...ANSWER,
       ownerUserId: 7,
       lesson: { ...ANSWER.lesson, id: LESSON },
-      live: { ...ANSWER.live, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93" },
+      live: {
+        ...ANSWER.live, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93", newVersion: null,
+        captions: [{ ...ENGLISH, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f" }, SPANISH],
+      },
       pending: { ...ANSWER.pending, ownerUserId: 7, errorCode: "job_error", sourceKey: "dev-test/assets/x/source.mp4" },
     };
     const read = readLessonStatus(extra);
     expect(read).toStrictEqual({ lesson: { ...ANSWER.lesson }, live: { ...ANSWER.live }, pending: { ...ANSWER.pending } });
     expect(Object.keys(read ?? {})).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(read?.lesson ?? {})).toEqual(FIELDS.lesson);
-    expect(Object.keys(read?.live ?? {})).toEqual(FIELDS.live);
+    expect(Object.keys(read?.live ?? {})).toEqual([...FIELDS.live, ...CAPTION_FIELDS]);
     expect(Object.keys(read?.pending ?? {})).toEqual(FIELDS.pending);
+  });
+});
+
+describe("reading the live video's id and its caption part (plan task 5.1g)", () => {
+  it("keeps the live video's id, and refuses a live part whose id is missing or isn't one", () => {
+    expect(readLessonStatus(ANSWER)?.live?.assetId).toBe(LIVE_ASSET_ID);
+    // The captions area tells one video from the next by it, so it is one of the fields whose loss fails the read.
+    const bodies = [answerWithout("live.assetId"), ...[LIVE_ASSET_ID.toUpperCase(), LIVE_ASSET_ID.slice(0, 35), null, 7].map((id) => answerWith("live.assetId", id))];
+    expect(bodies.map((body) => readLessonStatus(body))).toEqual([null, null, null, null, null]);
+  });
+
+  it("keeps the live video's caption files, the length an upload is cut at and whether this person may change them, as new objects with only the route's keys", () => {
+    const live = readLessonStatus(ANSWER)?.live;
+    expect(live).toStrictEqual({ ...ANSWER.live });
+    expect(Object.keys(live ?? {})).toEqual([...FIELDS.live, ...CAPTION_FIELDS]);
+    expect(live?.captions?.map((entry) => Object.keys(entry))).toEqual([ENTRY_FIELDS, ENTRY_FIELDS]);
+    // Nothing the answer holds is handed on: neither its list nor any entry in it.
+    expect([live?.captions === ANSWER.live?.captions, ...(live?.captions ?? []).map((entry, index) => entry === ANSWER.live?.captions?.[index])])
+      .toEqual([false, false, false]);
+    // A key the route never sends, such as the server's own record fields, is left out.
+    const extra = { ...ENGLISH, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f", source: "upload", uploadedBy: 7 };
+    expect(readLessonStatus(answerWith("live.captions", [extra, SPANISH]))?.live?.captions).toStrictEqual([{ ...ENGLISH }, { ...SPANISH }]);
+    expect(readLessonStatus(answerWith("live.canChangeCaptions", false))?.live?.canChangeCaptions).toBe(false);
+  });
+
+  it("reads a ready video with no caption files as an empty list, captions off as no part, and an edited video's list with no length", () => {
+    const parts = [
+      { captions: [], captionLengthMs: 754_000, canChangeCaptions: true },
+      { captions: [], captionLengthMs: 754_000, canChangeCaptions: false },
+      // An edit's render: the route sends the list with no length, since the PUT then takes no upload.
+      { captions: [ENGLISH, SPANISH], captionLengthMs: null, canChangeCaptions: true },
+    ];
+    expect(parts.map((part) => readLessonStatus(withPart(part))?.live)).toStrictEqual(parts.map((part) => ({ ...VIDEO, ...part })));
+    // Captions off, a video that isn't ready, or a list the server couldn't read: no part, whatever the other two say.
+    const none = [NO_PART, { captions: null, captionLengthMs: 754_000, canChangeCaptions: true }];
+    expect(none.map((part) => readLessonStatus(withPart(part))?.live)).toStrictEqual(none.map(() => ({ ...VIDEO, ...NO_PART })));
+  });
+
+  it("drops only the caption part, never the status, when its list is not exactly what the route sends", () => {
+    const beside = (entry: unknown): readonly unknown[] => [entry, SPANISH];
+    const valued = (name: string, values: readonly unknown[]): readonly (readonly unknown[])[] => values.map((value) => beside({ ...ENGLISH, [name]: value }));
+    // Two-letter languages of their own, aa, ab, ac and on, each a good entry.
+    const eleven = Array.from({ length: 11 }, (_, index) => ({ ...ENGLISH, language: `a${String.fromCharCode(0x61 + index)}`, label: `Track ${index + 1}` }));
+    const lists: readonly unknown[] = [
+      "en", 7, { en: ENGLISH }, [null], ["en"], [[ENGLISH]],
+      ...ENTRY_FIELDS.map((name) => beside(entryWithout(name))),
+      ...valued("language", ["EN", "en-us", "english", "", 7, null]),
+      ...valued("label", ["", "x".repeat(41), 7, null, ["English"]]),
+      ...valued("cueCount", [0, 20_001, 1.5, "812", -1, null]),
+      ...valued("updatedAt", ["2026-12-05", "2026-12-05T10:00:00Z", 1_796_464_800_000, null]),
+      ...valued("revision", ["0123456789abcde", "0123456789abcdef0", "0123456789ABCDEF", "0123456789abcdeg", null]),
+      eleven, [ENGLISH, { ...SPANISH, language: "en" }],
+    ];
+    const bodies = [answerWithout("live.captions"), ...lists.map((captions) => answerWith("live.captions", captions))];
+    expect(bodies.map((body) => readLessonStatus(body))).toStrictEqual(bodies.map(() => DROPPED));
+  });
+
+  it("a length or a flag that doesn't read is null beside its list, which the area takes as the safe side", () => {
+    const lengths = [...[0, -1, 1.5, "754000", 2 ** 53].map((length) => answerWith("live.captionLengthMs", length)), answerWithout("live.captionLengthMs")];
+    expect(lengths.map((body) => readLessonStatus(body)?.live)).toStrictEqual(lengths.map(() => ({ ...ANSWER.live, captionLengthMs: null })));
+    const flags = [...["true", 1, null].map((flag) => answerWith("live.canChangeCaptions", flag)), answerWithout("live.canChangeCaptions")];
+    expect(flags.map((body) => readLessonStatus(body)?.live)).toStrictEqual(flags.map(() => ({ ...ANSWER.live, canChangeCaptions: null })));
+  });
+
+  // playback-session.test.ts's lists, from fields.test.ts. Whatever the server's rule says of a tag, the reader's copy must say too.
+  it("takes a caption file's language exactly when the server's rule does, and copies that rule word for word", () => {
+    const good = ["en", "fil", "en-US", "pt-BR", "zh-Hans", "zh-Hant-TW", "es-419"];
+    const bad = [
+      "EN", "en-us", "zh-hans", "en_US", "english", "e", "en-USA", "en-US-x", "", " en", "en ", "en\n", "abcd", "zh-Han",
+      "zh-Hanss", "en-U", "es-41", "es-4190", "en-US-GB", "zh-Hans-Hant",
+    ];
+    expect([good.every(isCaptionLanguage), bad.some(isCaptionLanguage)]).toEqual([true, false]);
+    const tags = [...good, ...bad];
+    expect(tags.map((language) => [language, readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, language }]))?.live?.captions]))
+      .toStrictEqual(tags.map((language) => [language, isCaptionLanguage(language) ? [{ ...ENGLISH, language }] : null]));
+    // The tags can't see a change to fields.ts's rule outside them, so the copy is held to the rule's own text as well.
+    const ruleIn = (file: string): string | undefined =>
+      /^const CAPTION_LANGUAGE = \/(.+)\/;$/m.exec(readFileSync(join(__dirname, "..", "..", "..", file), "utf8"))?.[1];
+    const reader = ruleIn("src/lib/uploads/lesson-status.ts");
+    expect(reader).toEqual(expect.any(String));
+    expect(reader).toBe(ruleIn("src/lib/server/media/fields.ts"));
+  });
+
+  it("holds a list, a name and a count to the server's own limits", () => {
+    const tracks = Array.from({ length: CAPTION_LANGUAGES_MAX + 1 }, (_, index) => ({ ...ENGLISH, language: `a${String.fromCharCode(0x61 + index)}` }));
+    const allowed = tracks.slice(0, CAPTION_LANGUAGES_MAX);
+    expect(readLessonStatus(answerWith("live.captions", allowed))?.live?.captions).toStrictEqual(allowed);
+    expect(readLessonStatus(answerWith("live.captions", tracks))).toStrictEqual(DROPPED);
+    // Counted as media_captions.label's VARCHAR(40) counts: an emoji outside the Basic Multilingual Plane is one character, two UTF-16 units.
+    const longest = `${String.fromCodePoint(0x1f600)}${"x".repeat(CAPTION_LABEL_MAX - 1)}`;
+    expect([Array.from(longest).length, longest.length]).toEqual([CAPTION_LABEL_MAX, CAPTION_LABEL_MAX + 1]);
+    expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, label: longest }]))?.live?.captions).toStrictEqual([{ ...ENGLISH, label: longest }]);
+    expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, label: `${longest}x` }]))).toStrictEqual(DROPPED);
+    for (const cueCount of [1, CAPTION_CUES_MAX]) {
+      expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, cueCount }]))?.live?.captions).toStrictEqual([{ ...ENGLISH, cueCount }]);
+    }
+    expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, cueCount: CAPTION_CUES_MAX + 1 }]))).toStrictEqual(DROPPED);
   });
 });
 

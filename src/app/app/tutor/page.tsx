@@ -48,6 +48,7 @@ import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { recordTabVideo } from "@/components/tutor/record-tab-video";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
+import { LessonCaptions } from "@/components/tutor/lesson-captions";
 import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
 import { recordCardOf, recordTabFrame, type RecordCard } from "@/lib/uploads/record-tab-frame";
 import {
@@ -55,7 +56,7 @@ import {
   videoTabFor, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 import { CHOOSE_FRAME, DISCARD_REFUSED, REPLACE_QUESTION, tryAgainLine } from "@/lib/uploads/upload-words";
-import { removeQuestion, removingLines, standingRemoval, uploadedVideoOf, type RemovalQuestion, type VideoRemoval } from "@/lib/uploads/video-removal";
+import { removeQuestion, removingLines, standingRemoval, tabPick, unfinishedUpload, uploadedVideoOf, type RemovalQuestion, type VideoRemoval } from "@/lib/uploads/video-removal";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
@@ -1553,6 +1554,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const uploads = useUploads();
   const uploadOn = lectureVideo !== null && uploads !== null;
   const watchLesson = uploads?.watchLesson ?? null;
+  const resumeUploads = uploads?.resume ?? null;
   // The lesson as saved: the one the wizard opened on, or the one it saved itself (the automatic save, or
   // a full save whose quiz or rubric save then failed), so a second pick makes no second draft.
   const [savedHere, setSavedHere] = useState<Lesson | null>(null);
@@ -1776,8 +1778,25 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // While a removal is marked, the lesson is watched on every step, not only steps 2 and 5: the wizard saves from
   // each, and a Remove must lapse there too once another video is on its way.
   useEffect(() => (watchLesson && videoRemoval !== null ? watchLesson(wizardLessonId) : undefined), [watchLesson, videoRemoval, wizardLessonId]);
-  function pickTab(mode: VideoMode) {
+  // Closing the lesson without saving changes nothing (plan 1074): an upload a switch paused carries on in the provider.
+  useEffect(() => {
+    if (!resumeUploads) return undefined;
+    return () => resumeUploads(wizardLessonId);
+  }, [resumeUploads, wizardLessonId]);
+  // A click on another source's tab asks first on a lesson with an uploaded video (plan task 3.2d4): Switch marks the
+  // save and pauses this tab's upload; coming back to Upload video or Record undoes both.
+  async function pickTab(mode: VideoMode) {
     followedRef.current = true;
+    const choice = tabPick(mode, removal, uploadedVideo);
+    if (choice.kind === "ask") {
+      if (!(await askRemoval(choice.question)) || !openRef.current) return;
+      setVideoRemoval("switch");
+      uploads?.pause(wizardLessonId);
+    }
+    if (choice.kind === "undo") {
+      setVideoRemoval(null);
+      uploads?.resume(wizardLessonId);
+    }
     setVideoMode(mode);
   }
   // Step 5 — go live now, or at a chosen time (kept in the tutor's local time).
@@ -2107,9 +2126,12 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   }
 
   // A save that removed the video went through (plan task 3.2d4): the mark is spent, so a later save from this form
-  // removes nothing more.
+  // removes nothing more, and the upload a switch left unfinished is discarded through the provider, which outlives
+  // this form (plan 1073).
   function videoRemoved() {
     setVideoRemoval(null);
+    const left = unfinishedUpload(entries);
+    if (left !== null) void uploads?.discard(left, wizardLessonId);
   }
   function save(published: boolean) {
     try {
@@ -2368,6 +2390,19 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     draftMade={draftMade}
                     lessonPublished={wasPublished}
                     keeps={video.keeps}
+                    // The Captions area for the ready video's box (plan task 5.1g). Its Remove asks C5's question through the wizard's
+                    // own confirm box, as U5's Remove does: the words and the danger style come with the question.
+                    captions={
+                      <LessonCaptions
+                        lessonId={wizardLessonId}
+                        live={lessonEntry?.status?.live ?? null}
+                        readAt={lessonEntry?.sentAt ?? null}
+                        now={Date.now()}
+                        waiting={busy || tryingAgain || discarding}
+                        confirmRemove={askRemoval}
+                        onReload={() => void onReloadCourse?.()}
+                      />
+                    }
                     seconds={chosenSeconds}
                     onFile={chooseFile}
                     onRetry={retryFile}

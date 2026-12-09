@@ -59,7 +59,7 @@ function propsWith(over: Partial<RecordTabVideoProps> = {}): RecordTabVideoProps
 function uploadPropsWith(frame: UploadTabFrame, keeps: KeptContent | null): UploadVideoTabProps {
   return {
     frame, limits: { maxUploadBytes: 16 * GIB, maxDurationSeconds: 1800 }, now: Date.parse(CREATED) + 205_000, draftMade: false, lessonPublished: false, keeps,
-    seconds: null, onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
+    captions: null, seconds: null, onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
     onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false,
   };

@@ -60,7 +60,8 @@ export function UploadsProvider({ children }: { readonly children: ReactNode }) 
 
 /**
  * What useUploads gives: the uploads state, and the controller's start and watchLesson, its Retry, Cancel upload
- * and OK (plan task 3.2d1), and its Try again on a failed video (plan task 3.2d2).
+ * and OK (plan task 3.2d1), its Try again on a failed video (plan task 3.2d2), and the pause and resume a switch to
+ * another source uses (plan task 3.2d4).
  */
 export type Uploads = {
   readonly state: UploadsState;
@@ -70,6 +71,8 @@ export type Uploads = {
   readonly discard: (assetId: string, lessonId: string) => Promise<DiscardResult>;
   readonly dismiss: (assetId: string) => void;
   readonly retryRender: (assetId: string, lessonId: string) => Promise<RenderOutcome>;
+  readonly pause: (lessonId: string) => void;
+  readonly resume: (lessonId: string) => void;
 };
 
 // A hook can't be skipped, so with no controller the store hook gets these.
@@ -85,7 +88,7 @@ export function useUploads(): Uploads | null {
   return useMemo(
     () => (controller === null || state === null ? null : {
       state, start: controller.start, watchLesson: controller.watchLesson, retry: controller.retry, discard: controller.discard, dismiss: controller.dismiss,
-      retryRender: controller.retryRender,
+      retryRender: controller.retryRender, pause: controller.pause, resume: controller.resume,
     }),
     [controller, state],
   );

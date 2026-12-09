@@ -19,8 +19,10 @@ const take = (over: Partial<PendingUpload> = {}): PendingUpload => ({
   assetId: ASSET, status: "uploading", renderStatus: null, error: null, source: "recording", fileName: "pricing-bread-recording.webm",
   sizeBytes: 284 * MIB, uploadedBytes: 108 * MIB, createdAt: CREATED, expired: false, mine: true, ...over,
 });
-const live = (over: Partial<LiveVideo> = {}): LiveVideo =>
-  ({ status: "ready", source: "recording", fileName: "pricing-bread-recording.webm", durationMs: 761_000, ...over });
+const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
+  status: "ready", source: "recording", fileName: "pricing-bread-recording.webm", durationMs: 761_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930",
+  captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
+});
 const statusOf = (waiting: PendingUpload | null, shown: LiveVideo | null = null): LessonStatus =>
   ({ lesson: { title: "Pricing bread", courseTitle: "Intro" }, live: shown, pending: waiting });
 /** The lesson as the provider holds it: its status, from a read sent at sentAt (null before any answered). */
