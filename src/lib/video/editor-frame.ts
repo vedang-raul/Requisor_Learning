@@ -1,0 +1,156 @@
+// What frame E2 reads for an edit (plan task E2c): the timeline's pieces in percent of the original,
+// its tags, ruler and label, the length line, the sliders, the mark buttons, the cut list and which
+// of the box's buttons are on. Fixed words are the view's own, from editor-words.ts; this module
+// holds none. It is the lesson's frame only: what a take's rows read is still to be drawn
+// (decision 10). Places are whole hundredths of a percent, so every number of the approved frames
+// comes out exactly, with no floating sum to drift (decision 13).
+import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
+import { canCut, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
+import {
+  cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, startAtLine, timelineLabel,
+} from "@/lib/video/editor-words";
+import type { Span } from "@/lib/video/video-editing";
+
+export type TimelinePiece = { readonly kind: "kept" | "cut" | "selected"; readonly left: number; readonly width: number };
+export type TimelineTag = { readonly text: string; readonly left: number; readonly selected: boolean };
+export type RulerTick = { readonly text: string; readonly left: number };
+export type TrimPoint = { readonly label: string; readonly value: number };
+export type CutRow = {
+  /** The cut's id, for bringBack or undoCut. */
+  readonly id: number;
+  /** "Cut 1, DOT, 3:12 to 4:05, DOT, 53 s": without the word "new", which the view adds after DOT for a new cut. */
+  readonly text: string;
+  readonly isNew: boolean;
+  readonly link: "bringBack" | "undo";
+  readonly linkText: string;
+  readonly linkLabel: string;
+};
+export type EditorFrame = {
+  /** Kept and cut pieces by their left edge, a kept one first where two share it; then the marked part. Percent of the original. */
+  readonly pieces: readonly TimelinePiece[];
+  /** The playhead's left, in percent. */
+  readonly playhead: number;
+  readonly tags: readonly TimelineTag[];
+  readonly ruler: readonly RulerTick[];
+  /** The timeline's text alternative (editor.html:415). */
+  readonly label: string;
+  readonly lengthLine: string;
+  /** The sliders run from 0 to max, in seconds. */
+  readonly trim: { readonly max: number; readonly start: TrimPoint; readonly end: TrimPoint };
+  readonly markStart: string;
+  readonly markEnd: string;
+  readonly canCut: boolean;
+  readonly rows: readonly CutRow[];
+  readonly keepsAnything: boolean;
+  readonly canMake: boolean;
+  readonly canGoBack: boolean;
+};
+
+// The ruler's steps in seconds (decision 14): the first that leaves at most MAX_TICKS marks inside
+// the video, or the last for a video of over ten hours.
+const RULER_STEPS: readonly number[] = [1, 2, 5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1800, 3600, 7200];
+const LAST_STEP = 7200;
+const MAX_TICKS = 4;
+const WHOLE = 10_000;
+
+/** A time in whole hundredths of a percent of the video. */
+type Scale = (seconds: number) => number;
+
+const scaleOf = (duration: number): Scale => (seconds) =>
+  (duration > 0 ? Math.min(WHOLE, Math.max(0, Math.round((seconds * WHOLE) / duration))) : 0);
+
+const pieceOf = (scale: Scale, kind: TimelinePiece["kind"], { start, end }: Span): TimelinePiece =>
+  ({ kind, left: scale(start) / 100, width: scale(end - start) / 100 });
+
+// A tag sits at the middle of its piece, rounded in hundredths, as the frames place theirs.
+const tagOf = (scale: Scale, text: string, { start, end }: Span, selected: boolean): TimelineTag =>
+  ({ text, left: Math.round(scale(start) + scale(end - start) / 2) / 100, selected });
+
+// The marked part when both marks are set and the end is after the start; one mark alone draws nothing.
+function selectionOf(edit: Edit): Span | null {
+  const { startMark, endMark } = edit;
+  return startMark !== null && endMark !== null && endMark > startMark ? { start: startMark, end: endMark } : null;
+}
+
+// Each cut held to the trim with its place, counted from 1, or null when the trim has swallowed it:
+// it keeps its row and its number, and moving the trim back shows it again (decision 8).
+function drawnCuts(edit: Edit): ReadonlyArray<{ readonly place: number; readonly part: Span } | null> {
+  return edit.cuts.map((cut, index) => {
+    const part = { start: Math.max(cut.start, edit.trimStart), end: Math.min(cut.end, edit.trimEnd) };
+    return part.end > part.start ? { place: index + 1, part } : null;
+  });
+}
+
+function timelineOf(edit: Edit, kept: readonly Span[], scale: Scale): Pick<EditorFrame, "pieces" | "tags"> {
+  const drawn = drawnCuts(edit).filter((cut): cut is { readonly place: number; readonly part: Span } => cut !== null);
+  const selection = selectionOf(edit);
+  // A stable sort with the kept pieces listed first keeps a kept piece ahead of a cut at the same left.
+  const pieces = [...kept.map((part) => pieceOf(scale, "kept", part)), ...drawn.map(({ part }) => pieceOf(scale, "cut", part))]
+    .sort((one, other) => one.left - other.left);
+  const tags = drawn.map(({ place, part }) => tagOf(scale, cutName(place), part, false));
+  return selection === null
+    ? { pieces, tags }
+    : { pieces: [...pieces, pieceOf(scale, "selected", selection)], tags: [...tags, tagOf(scale, EDITOR_WORDS.selected, selection, true)] };
+}
+
+function rulerOf(duration: number, scale: Scale): readonly RulerTick[] {
+  const step = RULER_STEPS.find((each) => Math.ceil(duration / each) - 1 <= MAX_TICKS) ?? LAST_STEP;
+  const ticks: RulerTick[] = [];
+  // A mark closer to the end than half a step is dropped, so it never sits under the end's own label.
+  for (let tick = step; tick <= duration - step / 2; tick += step) ticks.push({ text: editorClock(tick), left: scale(tick) / 100 });
+  return [{ text: editorClock(0), left: 0 }, ...ticks, { text: editorClock(duration), left: 100 }];
+}
+
+function rowsOf(edit: Edit): readonly CutRow[] {
+  return edit.cuts.map(({ id, start, end, earlier }, index) => {
+    const link = earlier ? "bringBack" : "undo";
+    return {
+      id, text: cutRowText(index + 1, start, end), isNew: !earlier, link,
+      linkText: earlier ? EDITOR_WORDS.bringBack : EDITOR_WORDS.undo, linkLabel: cutLinkLabel(link, index + 1),
+    };
+  });
+}
+
+// Decision 7. Make the new version is on when something is kept and the body differs from the one
+// the live version's own edit would send; both come from the same code, so opening and closing
+// never reads as a change. Go back to the original is on when the live version's body differs from
+// the whole original's, so it is off for a video never edited and again after a Go back.
+function buttonsOf(edit: Edit, kept: readonly Span[]): Pick<EditorFrame, "canMake" | "canGoBack"> {
+  const { originalMs, capSeconds } = edit;
+  const mine = editBody(kept, originalMs, capSeconds);
+  const lives = editBody(keptOf(openEdit({ originalMs, kept: edit.live }, capSeconds)), originalMs, capSeconds);
+  const whole = wholeBody(originalMs, capSeconds);
+  return {
+    canMake: mine !== null && (lives === null || !sameKept(mine.kept, lives.kept)),
+    canGoBack: lives !== null && whole !== null && !sameKept(lives.kept, whole.kept),
+  };
+}
+
+/** What frame E2 shows for the edit, with the pauses taken out and the playhead at position, in seconds. */
+export function editorFrame(edit: Edit, pauses: readonly Span[], position: number): EditorFrame {
+  const { duration, cuts, trimStart, trimEnd } = edit;
+  const scale = scaleOf(duration);
+  const kept = keptOf(edit, pauses);
+  // The parts are whole milliseconds, so they are summed in those: a sum in seconds can fall just
+  // under a half and round a second short (decision 12).
+  const keptSeconds = kept.reduce((sum, { start, end }) => sum + Math.round(end * 1000) - Math.round(start * 1000), 0) / 1000;
+  const at = Number.isFinite(position) ? Math.min(duration, Math.max(0, position)) : 0;
+  const label = timelineLabel({
+    source: "lesson", originalSeconds: duration, cuts: cuts.map(({ start, end }, index) => ({ place: index + 1, start, end })),
+    selection: selectionOf(edit), playhead: at, keptSeconds,
+  });
+  return {
+    ...timelineOf(edit, kept, scale),
+    playhead: scale(at) / 100,
+    ruler: rulerOf(duration, scale),
+    label,
+    lengthLine: lengthLine("lesson", keptSeconds, duration, pauses.length, cuts.length),
+    trim: { max: duration, start: { label: startAtLine(trimStart), value: trimStart }, end: { label: endAtLine(trimEnd), value: trimEnd } },
+    markStart: markLabel("start", edit.startMark),
+    markEnd: markLabel("end", edit.endMark),
+    canCut: canCut(edit),
+    rows: rowsOf(edit),
+    keepsAnything: kept.length > 0,
+    ...buttonsOf(edit, kept),
+  };
+}
