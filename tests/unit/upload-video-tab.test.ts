@@ -45,6 +45,7 @@ const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py
 function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
     frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, captions: null, seconds: 2538,
+    versionLimit: null, onTryVersionAgain: jest.fn(),
     onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
     onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
@@ -112,7 +113,7 @@ const PROCESSING: ProcessingFrame = {
   kind: "processing", step: "processing", assetId: UPLOAD.assetId, fileName: UPLOAD.fileName, sizeBytes: UPLOAD.sizeBytes, startedAt: T, sent: true,
   canRemove: true, replacing: false,
 };
-const READY: UploadTabFrame = { kind: "ready", fileName: UPLOAD.fileName, durationMs: 2_538_000 };
+const READY: UploadTabFrame = { kind: "ready", assetId: UPLOAD.assetId, fileName: UPLOAD.fileName, durationMs: 2_538_000, canEdit: true, done: null };
 /** Puts a stand-in for the browser's input behind the tree's picker, and gives its click spy. */
 function pickerOf(tree: ReactElement): jest.Mock {
   const click = jest.fn();
@@ -254,8 +255,9 @@ describe("the Upload video tab", () => {
     expect(markup).toMatch(/emerald[^"]*">Ready</);
     // A published lesson leaves the line out, and nothing unknown is drawn.
     expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove].join(" "));
-    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(`${READY_FRAME.chip} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}`);
-    // Preview and Edit video come with later work.
+    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", assetId: UPLOAD.assetId, fileName: null, durationMs: null, canEdit: true, done: null }, lessonPublished: true }))))
+      .toBe(`${READY_FRAME.chip} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}`);
+    // Edit video shows only with a handler (upload-video-tab-versions.test.ts); Preview comes with later work.
     expect(markup).not.toMatch(/1080p|Preview|Edit video/);
   });
 
@@ -275,7 +277,7 @@ describe("the Upload video tab", () => {
   });
 
   it("U5 asks for a save to switch a text or code lesson; U2 says neither", () => {
-    const ready: UploadTabFrame = { kind: "ready", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000 };
+    const ready: UploadTabFrame = { kind: "ready", assetId: UPLOAD.assetId, fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000, canEdit: true, done: null };
     // After the file block, published or not, so unpublished it comes after "Learners can watch it once the
     // lesson is published.", where U5's buttons will sit above it once 3.2d draws them.
     for (const lessonPublished of [false, true]) {

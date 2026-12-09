@@ -26,13 +26,16 @@ const UPLOAD: UploadEntry = {
 };
 const CHOOSE: UploadTabFrame = { kind: "choose", waiting: false, openUploads: null };
 /** U5 for the mock's file: 42 minutes 18 seconds. */
-const READY: UploadTabFrame = { kind: "ready", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000 };
+const READY: UploadTabFrame = {
+  kind: "ready", assetId: UPLOAD.assetId, fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000, canEdit: true, done: null,
+};
 /** The card's lines on a published lesson learners can watch, as the mock writes them (mock:495-497). */
 const LINES = ["The video is removed when you save.", "Until then, learners still see it.", "To save, add another video or move the lesson to drafts."];
 
 function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
     frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, captions: null, seconds: 2538,
+    versionLimit: null, onTryVersionAgain: jest.fn(),
     onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
     onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
@@ -186,7 +189,7 @@ describe("removing a lesson's uploaded video on the Upload video tab", () => {
     expect(noteLines([LINES[0], LINES[2]])).toEqual([[LINES[0], true], [LINES[2], false]]);
     expect(noteLines(LINES)).toEqual([[LINES[0], true], [LINES[1], false], [LINES[2], false]]);
     // A video whose read gave no file name and no length: the note alone.
-    const bare: UploadTabFrame = { kind: "ready", fileName: null, durationMs: null };
+    const bare: UploadTabFrame = { kind: "ready", assetId: UPLOAD.assetId, fileName: null, durationMs: null, canEdit: true, done: null };
     expect(textOf(markupOf(propsWith({ frame: bare, removing: LINES.slice(0, 1) })))).toBe("The video is removed when you save. Keep the video");
   });
 

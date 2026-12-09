@@ -14,12 +14,14 @@
 // Remove, U5's Replace video, which asks U6 m before the picker opens, U6 g, U6 b after processing and U6 k,
 // and U5b's line and Cancel in U4 beside a ready live video; a ref holds what the picker's next file is for.
 // 3.2d4 adds U5's Remove and the card that stands in for U5 until the save (removing-video-card.tsx).
-// 5.1g adds a slot at the foot of U5's box for the Captions area, which the wizard mounts.
+// 5.1g adds a slot at the foot of U5's box for the Captions area, which the wizard mounts. E2e adds U5's Edit
+// video, and draws U5's box while a new version of the video is made (E3) and after one failed or went live (E4).
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import type { KeptContent } from "@/lib/courses/lesson-video";
+import { editVideoButton, versionDoneCard, versionProgress } from "@/components/tutor/upload-version-views";
 import type { ChosenVideo } from "@/lib/uploads/choose-video";
 import type { UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
 import { processingSteps } from "@/lib/uploads/upload-tab-frame";
@@ -30,6 +32,7 @@ import {
   GONE_CARD, KEPT_FRAME, NOT_ALLOWED_CARD, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REJECTED_CARD,
   REPLACED_CARD, REPLACEMENT_FRAME, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
+import { doneLine, makingLengthLine, standingLimitLines, VERSION_FAILED, VERSION_MAKING, type VersionLimit } from "@/lib/uploads/version-words";
 import type { LectureVideoLimits, VideoRefusal } from "@/lib/uploads/video-file";
 
 /** What the picker offers: the four containers by extension and by type, as containerOf takes them. */
@@ -54,6 +57,12 @@ export type UploadVideoTabProps = {
   readonly captions: ReactNode;
   /** The length the browser read from the chosen file, or null when it states none. */
   readonly seconds: number | null;
+  /** The day's limit a Try again on a failed new version met, for the video it was for (E4's Daily limit card); null for none. */
+  readonly versionLimit: VersionLimit | null;
+  /** Try again on E4's Failed card: the failed version is made again from the kept parts the server stored. Not U6 g's, which is onTryAgain. */
+  readonly onTryVersionAgain: (assetId: string) => void;
+  /** U5's Edit video: opens the editor on the live video. With no handler the button isn't drawn (the editor is E2f's). */
+  readonly onEditVideo?: (assetId: string) => void;
   readonly onFile: (file: File) => void;
   readonly onRetry: () => void;
   readonly onReload: () => void;
@@ -330,15 +339,41 @@ function processingView(frame: Extract<UploadTabFrame, { readonly kind: "process
   );
 }
 
+/** The ready video's box: U5, or the same box while a new version of the video is made (E3) or after one failed (E4). */
+type VideoBoxFrame = Extract<UploadTabFrame, { readonly kind: "ready" | "versionMaking" | "versionFailed" }>;
+
 /**
- * U5. The badge is for the eye, so the thumbnail is hidden and the length line reads it out. Replace video
- * after the file head, for a new upload that replaces the live video once ready, then Remove, which acts at
- * the save, after the wizard's question; after the file block, the line asking for the save that switches a
- * text or code lesson. Last in the box comes the Captions area the wizard hands in (5.1g), which draws its own
- * top border, or nothing. No Preview or Edit video yet.
+ * What the box draws between its file head and its buttons, where Done and Failed replace E3's progress
+ * (editor.html:612): E3's block; E4's Failed card with Try again, or its Daily limit card in that place while a
+ * limit this tab met for the video stands; E4's Done; nothing for plain U5.
  */
-function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly kind: "ready" }>, props: UploadVideoTabProps, picker: Picker): ReactNode {
+function versionBlock(frame: VideoBoxFrame, props: UploadVideoTabProps): ReactNode {
+  if (frame.kind === "versionMaking") return versionProgress(frame.startedAt, props.now);
+  if (frame.kind === "ready") return frame.done === null ? null : versionDoneCard(doneLine(frame.done.afterMs, frame.done.beforeMs));
+  const limit = standingLimitLines(props.versionLimit, frame.assetId, props.now);
+  const tryAgain = (
+    <Button type="button" size="sm" disabled={props.busy} onClick={() => props.onTryVersionAgain(frame.assetId)}>{VERSION_FAILED.tryAgain}</Button>
+  );
+  return <div className="mt-3">{limit === null ? alertCard("red", [VERSION_FAILED.title, VERSION_FAILED.body], tryAgain) : alertCard("amber", limit)}</div>;
+}
+
+/**
+ * U5, and its box while a new version of the video is made (E3) or after one failed (E4). No frame draws those on
+ * this tab, so the box stays U5's, with E3's chip and length line and the block above the buttons (plan task
+ * E2e). The badge is for the eye, so the thumbnail is hidden and the length line reads it out. Edit video, for
+ * someone who may edit and only once the wizard hands a handler, then Replace video, for a new upload that
+ * replaces the live video once ready; both wait while a version is made (editor.html:548). Then Remove, which
+ * acts at the save, after the wizard's question, and stays on while a version is made (editor.html:535); after
+ * the file block, the line asking for the save that switches a text or code lesson. Last in the box comes the
+ * Captions area the wizard hands in (5.1g), which draws its own top border, or nothing. No Preview yet.
+ */
+function readyView(frame: VideoBoxFrame, props: UploadVideoTabProps, picker: Picker): ReactNode {
+  const { assetId, fileName, durationMs, canEdit } = frame;
+  const { onEditVideo } = props;
+  const making = frame.kind === "versionMaking";
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
+  const waits = making || props.busy || props.discarding;
+  const chip = making ? primaryChip(VERSION_MAKING.chip) : <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>;
   return (
     <div className={BOX}>
       <div className="flex items-start gap-4">
@@ -347,9 +382,11 @@ function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly 
           {length !== "" && <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] font-medium leading-4">{length}</span>}
         </div>
         <div className="min-w-0 flex-1">
-          {fileHead(fileName, <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>, length)}
+          {fileHead(fileName, chip, frame.kind === "versionMaking" ? makingLengthLine(durationMs, frame.keptMs) : length)}
+          {versionBlock(frame, props)}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="outline" disabled={props.busy || props.discarding} onClick={() => picker.replaceVideo(null)}>
+            {canEdit && onEditVideo !== undefined && editVideoButton(waits, () => onEditVideo(assetId))}
+            <Button type="button" size="sm" variant="outline" disabled={waits} onClick={() => picker.replaceVideo(null)}>
               {VIDEO_BUTTONS.replace}
             </Button>
             <Button type="button" size="sm" variant="ghost" disabled={props.busy || props.discarding} onClick={() => props.onRemoveVideo()}>
@@ -464,6 +501,10 @@ function frameView(frame: Exclude<UploadTabFrame, { readonly kind: "off" }>, pro
       return failedView(frame, props, picker);
     case "tooLong":
       return tooLongView(frame, props, picker);
+    // E3 and E4's Failed are the ready video's box too (plan task E2e), and give way to the removing card as U5 does.
+    case "versionMaking":
+    case "versionFailed":
+      return props.removing === null ? readyView(frame, props, picker) : removingVideoCard(frame, props.removing, props.onKeepVideo, props.busy || props.discarding);
     case "stopped":
       return stoppedView(frame, props);
     case "ended":

@@ -18,7 +18,10 @@ export type VideoRemoval = "remove" | "switch";
 export type RemovalQuestion = { readonly title: string; readonly message: string; readonly confirm: string; readonly cancel: string; readonly danger: boolean };
 
 export type UploadedVideo = {
-  /** The Upload tab would draw U5: a ready live video with nothing on its way. Remove shows there, and a chosen Remove stands only while it does. */
+  /**
+   * The Upload tab would draw U5's box: a ready live video with nothing on its way, while a new version of it is made or
+   * after one failed too (plan task E2e). Remove shows there, and a chosen Remove stands only while it does.
+   */
   readonly ready: boolean;
   /** Learners can watch the uploaded video now (the mock's Question 3). */
   readonly learnersWatch: boolean;
@@ -91,7 +94,7 @@ export function uploadedVideoOf(input: UploadedVideoInput): UploadedVideo {
   const published = saved !== null && saved.published !== false;
   const lessonLive = saved !== null && isLessonLive(saved, now);
   return {
-    ready: kind === "ready",
+    ready: kind === "ready" || kind === "versionMaking" || kind === "versionFailed",
     learnersWatch: videoLesson && lessonLive && coursePublished && live !== null && live.status === "ready",
     needsAnother: videoLesson && published,
     // Live, or on its way: U2 or U4, U6 d or e, the tutor's own take from the recorder's tab, and (the main session's
@@ -102,12 +105,12 @@ export function uploadedVideoOf(input: UploadedVideoInput): UploadedVideo {
 }
 
 /**
- * The removal that still stands. A chosen Remove is for the video U5 shows: once the tab would no longer draw U5
- * (another video is on its way, or the video has gone), it lapses, so a save doesn't remove a video the wizard has
- * seen turn up since. Two cases are left (plan task 3.2d4's decision 11, Later): the answer comes from the last
- * status read that answered, whatever its age, so a video that read hasn't shown is still removed; and the mark
- * keeps nothing of the video it was chosen for, so it stands for one that took its place between two reads. A
- * switch stands whatever the tab would draw.
+ * The removal that still stands. A chosen Remove is for the video U5's box shows (U5, or E3 and E4's Failed for the
+ * same video, plan task E2e): once the tab would no longer draw that box (another video is on its way, or the video
+ * has gone), it lapses, so a save doesn't remove a video the wizard has seen turn up since. Two cases are left
+ * (plan task 3.2d4's decision 11, Later): the answer comes from the last status read that answered, whatever its
+ * age, so a video that read hasn't shown is still removed; and the mark keeps nothing of the video it was chosen
+ * for, so it stands for one that took its place between two reads. A switch stands whatever the tab would draw.
  */
 export function standingRemoval(removal: VideoRemoval | null, video: Pick<UploadedVideo, "ready">): VideoRemoval | null {
   return removal === "remove" && !video.ready ? null : removal;

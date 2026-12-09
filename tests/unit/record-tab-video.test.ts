@@ -60,6 +60,7 @@ function uploadPropsWith(frame: UploadTabFrame, keeps: KeptContent | null): Uplo
   return {
     frame, limits: { maxUploadBytes: 16 * GIB, maxDurationSeconds: 1800 }, now: Date.parse(CREATED) + 205_000, draftMade: false, lessonPublished: false, keeps,
     captions: null, seconds: null, onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
+    versionLimit: null, onTryVersionAgain: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
     onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false,
   };
@@ -251,7 +252,7 @@ describe("the lesson's recording on the Record tab", () => {
     expect(markup).toMatch(/aria-hidden="true"><svg[^>]*lucide-play/);
     expect(markup).toMatch(/emerald[^"]*">Ready</);
     // The thumbnail with its badge and the Ready chip are the Upload tab's own for a ready video (U5), mark for mark.
-    const u5 = uploadMarkupOf(uploadPropsWith({ kind: "ready", fileName: RECORDING_FRAME.head, durationMs: 761_000 }, null));
+    const u5 = uploadMarkupOf(uploadPropsWith({ kind: "ready", assetId: ASSET, fileName: RECORDING_FRAME.head, durationMs: 761_000, canEdit: true, done: null }, null));
     const thumbIn = (drawn: string): string => /<div class="[^"]*" aria-hidden="true">[\s\S]*?<\/div>/.exec(drawn)?.[0] ?? "";
     const chipIn = (drawn: string): string => /<span class="[^"]*">Ready<\/span>/.exec(drawn)?.[0] ?? "";
     expect([thumbIn(markup), chipIn(markup)]).toEqual([thumbIn(u5), chipIn(u5)]);

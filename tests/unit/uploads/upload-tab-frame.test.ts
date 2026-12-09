@@ -118,15 +118,19 @@ describe("the Upload video tab's frame", () => {
     // A replacement processing beats the live video.
     expect(frame({ lesson: read(statusOf(pending(), live())) })).toMatchObject({ kind: "processing", step: "processing" });
     // 7. A ready live video with nothing pending: U5.
-    expect(frame({ lesson: read(statusOf(null, live())) })).toEqual({ kind: "ready", fileName: "lecture.mp4", durationMs: 2_538_000 });
-    expect(frame({ lesson: read(statusOf(null, live({ fileName: null, durationMs: null }))) })).toEqual({ kind: "ready", fileName: null, durationMs: null });
+    const shown = live();
+    expect(frame({ lesson: read(statusOf(null, shown)) }))
+      .toEqual({ kind: "ready", assetId: shown.assetId, fileName: "lecture.mp4", durationMs: 2_538_000, canEdit: shown.canEdit, done: null });
+    expect(frame({ lesson: read(statusOf(null, live({ fileName: null, durationMs: null }))) }))
+      .toEqual({ kind: "ready", assetId: shown.assetId, fileName: null, durationMs: null, canEdit: shown.canEdit, done: null });
     // 8. Otherwise U1, waiting while the tab prepares a pick or while the page saves.
     expect(frame({})).toEqual(CHOOSE);
     expect(frame({ preparing: true })).toEqual(WAITING);
     expect(frame({ saving: true })).toEqual(WAITING);
     expect(frame({ savedLesson: false, lesson: read(null) })).toEqual(CHOOSE);
     // A pending upload still taking parts falls through to U1 until 3.2d3 draws it; so do one the file check rejected
-    // (no error, Later), a quarantined one (Stage C) and a live video still processing (E2).
+    // (no error, Later), a quarantined one (Stage C) and a live video still processing, as an edit leaves its video
+    // ready and E2e draws nothing for one that isn't.
     for (const status of ["awaiting_upload", "uploading", "rejected", "quarantined"] as const) {
       expect(frame({ lesson: read(statusOf(pending({ status }))) })).toEqual(CHOOSE);
     }
@@ -451,7 +455,8 @@ describe("the Upload video tab's frame", () => {
     expect(newestUpload([mine, older])).toBe(mine);
     expect(newestUpload([mine, entry({ assetId: OTHER_ASSET })])).toBe(mine);
     expect(newestUpload([])).toBeNull();
-    // The Try again's render the provider follows for the lesson's pending upload, as its last read shows it (3.2d2).
+    // The render the provider follows for the lesson's pending upload, as its last read shows it (3.2d2), or with none
+    // pending for its live video (a new version, plan task E2e).
     const elsewhere = "0b1c2d3e-4f50-4a61-8b72-c3d4e5f60718";
     const renders: UploadsState["renders"] = {
       [ASSET]: { lessonId: LESSON, requestedAt: T }, [OTHER_ASSET]: { lessonId: LESSON, requestedAt: T + 5 },
@@ -459,8 +464,8 @@ describe("the Upload video tab's frame", () => {
     };
     const showing = (waiting: PendingUpload | null): number | null => renderSinceOf({ ...state, renders, lessons: { [LESSON]: read(statusOf(waiting)) } }, LESSON);
     expect([showing(pending()), showing(pending({ assetId: OTHER_ASSET }))]).toEqual([T, T + 5]);
-    // None when the read shows no pending upload, one no render is followed for, or one followed for another lesson; nor
-    // for a lesson with no read, or with nothing followed.
+    // None when the read shows neither a pending upload nor a live video, one no render is followed for, or one followed
+    // for another lesson; nor for a lesson with no read, or with nothing followed.
     const unfollowed = "1c2d3e4f-5061-4b72-8c83-d4e5f6071829";
     expect([showing(null), showing(pending({ assetId: unfollowed })), showing(pending({ assetId: elsewhere }))]).toEqual([null, null, null]);
     expect([renderSinceOf({ ...state, renders }, "intro-course-lesson-3"), renderSinceOf(state, LESSON)]).toEqual([null, null]);

@@ -60,6 +60,7 @@ import {
 import { CHOOSE_FRAME, DISCARD_REFUSED, REPLACE_QUESTION, tryAgainLine } from "@/lib/uploads/upload-words";
 import { removeQuestion, removingLines, standingRemoval, tabPick, unfinishedUpload, uploadedVideoOf, type RemovalQuestion, type VideoRemoval } from "@/lib/uploads/video-removal";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
+import { versionLimitOf, type VersionLimit } from "@/lib/uploads/version-words";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
 import { askConfirm } from "@/components/ui/confirm-dialog";
@@ -1575,6 +1576,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // What the caption editor is open on, as Edit on a language's row found it (plan task 5.2c); null while it is
   // closed. Kept here, not read from the lesson's status, so a status read never closes or changes the editor.
   const [captionEdit, setCaptionEdit] = useState<CaptionEditTarget | null>(null);
+  // The day's limit a Try again on a failed new version met, for the video it was for: E4's Daily limit card takes
+  // the Failed card's place until its time comes (plan task E2e).
+  const [versionLimit, setVersionLimit] = useState<VersionLimit | null>(null);
   const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
   // The Record tab's card (plan task 3.3b): what a draft save that failed as the recorder opened left. Only the opener
   // sets it; the tab's frame drops it once the lesson is saved.
@@ -1607,7 +1611,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   useEffect(() => { saveDraftRef.current = onSaveDraft; });
   const lessonEntry = uploads === null ? null : lessonEntryOf(uploads.state, wizardLessonId);
   const entries = uploads === null ? [] : uploadsOf(uploads.state, wizardLessonId);
-  // When Try again's render for the lesson was asked for, while the provider follows it (plan task 3.2d2).
+  // When the render this tab asked for was asked for, while the provider follows it: Try again's (plan task 3.2d2), or a new version of the live video (plan task E2e).
   const renderSince = uploads === null ? null : renderSinceOf(uploads.state, wizardLessonId);
   // Step 2 — video, reading or code-tutorial content
   // Step 2 decides the lesson format: a YouTube video (pasted, or made by
@@ -2129,6 +2133,18 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     setTryingAgain(false);
     setFormError(tryAgainLine(outcome, Date.now()));
   }
+  // Try again on E4's Failed card (plan task E2e): the failed version is made again from its stored kept parts, one
+  // call at a time with U6 g's. The box draws a version that started, one whose job couldn't start and a video that
+  // has moved on; only the day's limit needs saying, as E4's Daily limit card in the Failed card's place.
+  async function tryVersionAgain(assetId: string) {
+    if (uploads === null || tryingAgain) return;
+    setTryingAgain(true);
+    setFormError(null);
+    const outcome = await uploads.retryRender(assetId, wizardLessonId);
+    if (!openRef.current) return;
+    setTryingAgain(false);
+    setVersionLimit(versionLimitOf(outcome, assetId, Date.now()));
+  }
 
   // A save that removed the video went through (plan task 3.2d4): the mark is spent, so a later save from this form
   // removes nothing more, and the upload a switch left unfinished is discarded through the provider, which outlives
@@ -2410,6 +2426,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                       />
                     }
                     seconds={chosenSeconds}
+                    versionLimit={versionLimit}
+                    onTryVersionAgain={(assetId) => void tryVersionAgain(assetId)}
                     onFile={chooseFile}
                     onRetry={retryFile}
                     onReload={() => void onReloadCourse?.()}

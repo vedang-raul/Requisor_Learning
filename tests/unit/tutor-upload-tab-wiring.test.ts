@@ -6,7 +6,8 @@
 // 3.2d1 wires Retry, Cancel upload and OK to the provider, and has an end card's pick replace its upload.
 // 3.2d2 wires Try again and Remove to the provider, has Replace video ask U6 m once before its pick, sends
 // replaces from a replacement's pick and from U6 k's card, has a card's own pick carry on what the pick that left
-// the card was for, and hands the frame the render the provider follows. 5.1g hands U5 the Captions area.
+// the card was for, and hands the frame the render the provider follows. 5.1g hands U5 the Captions area. E2e hands
+// the tab E4's Try again and the day's limit it met (tutor-version-wiring.test.ts).
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -272,6 +273,8 @@ const PANEL_PROPS = [
   "keeps=video.keeps",
   CAPTIONS_PROP,
   "seconds=chosenSeconds",
+  "versionLimit=versionLimit",
+  "onTryVersionAgain=(assetId) => void tryVersionAgain(assetId)",
   "onFile=chooseFile",
   "onRetry=retryFile",
   "onReload=() => void onReloadCourse?.()",
@@ -652,9 +655,12 @@ describe("the Upload video tab in the lesson wizard", () => {
     expect(replaceSummary(mutated(PAGE, [["{ replaces: otherAssetId, asked: true }", "{ replaces: otherAssetId, asked: false }"]])).callers[1])
       .toBe(REPLACE_CALLERS[1].replace("asked: true", "asked: false"));
     // Try again under the lesson prop's id would follow a new lesson's render under "", one at a time, and say why it was refused.
-    expect(replaceSummary(mutated(PAGE, [["uploads.retryRender(assetId, wizardLessonId)", "uploads.retryRender(assetId, lesson?.id ?? \"\")"]])).tryAgain[3])
+    // Both cuts take Try again's own lines with them, as E2e's tryVersionAgain repeats the call and the guard.
+    const TRY_CALL = "    const outcome = await uploads.retryRender(assetId, wizardLessonId);\n    if (!openRef.current) return;\n    setTryingAgain(false);\n    setFormError(tryAgainLine(";
+    expect(replaceSummary(mutated(PAGE, [[TRY_CALL, TRY_CALL.replace("wizardLessonId", "lesson?.id ?? \"\"")]])).tryAgain[3])
       .toBe("const outcome = await uploads.retryRender(assetId, lesson?.id ?? \"\");");
-    expect(replaceSummary(mutated(PAGE, [["if (uploads === null || tryingAgain) return;", "if (uploads === null) return;"]])).tryAgain[0]).toBe("if (uploads === null) return;");
+    const TRY_GUARD = "async function tryAgain(assetId: string) {\n    if (uploads === null || tryingAgain) return;";
+    expect(replaceSummary(mutated(PAGE, [[TRY_GUARD, TRY_GUARD.replace(" || tryingAgain", "")]])).tryAgain[0]).toBe("if (uploads === null) return;");
     expect(replaceSummary(mutated(PAGE, [["    setFormError(tryAgainLine(outcome, Date.now()));\n", ""]])).tryAgain).toEqual(TRY_AGAIN.slice(0, -1));
     // Remove that never reached the provider would look done and change nothing; busy without the page's own would let
     // Replace video and Try again run beside a save or a pick.

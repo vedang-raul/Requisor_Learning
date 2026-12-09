@@ -11,11 +11,13 @@
 // from the recorder tab as on its way for the publish row, though this tab still draws U1 for it, and splits
 // lessonHasVideo into its saved and status halves for the recorder. 3.2d4: a stop a switch paused draws nothing of its
 // own, as the wizard carries it on before the tab shows again, and pendingTakingParts says whether the lesson's
-// pending upload is still taking parts, whoever sends it.
+// pending upload is still taking parts, whoever sends it. E2e draws a ready video's box while a new version of it is
+// made (E3) and after one failed or went live (E4), and bridges an ask from this tab until a read since.
 import type { AssetStatus } from "@/lib/media/types";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
-import type { LessonEntry, LessonStatus, PendingUpload, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
+import type { LessonEntry, LessonStatus, LiveVideo, PendingUpload, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
 import { PROCESSING_FRAME, uploadedPercent } from "@/lib/uploads/upload-words";
+import { versionBeingMade } from "@/lib/uploads/uploads-store";
 import type { Lesson } from "@/lib/types";
 import { isPlaceholder } from "@/lib/utils";
 
@@ -26,6 +28,12 @@ export type ProcessingStep = "uploaded" | "processing";
 
 /** How this tab's refused upload ended, by the card it shows: U6 l, U6 h, then the composed cards C3, C7, C4, C5 and C6. */
 export type UploadEnd = "replaced" | "wrong_file" | "rejected" | "expired" | "gone" | "not_allowed" | "other";
+
+/** E4's Done: the live video's length now, and before its new version went live, as this tab's provider saw the switch. */
+export type VersionDone = { readonly afterMs: number; readonly beforeMs: number };
+
+/** What a ready live video's box always carries: the video's id, for Edit video and Try again, its name and length, and whether this person may edit it. */
+type LiveBox = { readonly assetId: string; readonly fileName: string | null; readonly durationMs: number | null; readonly canEdit: boolean };
 
 export type UploadTabFrame =
   /** U6 i: the course is an unsaved AI draft, so uploads are off. */
@@ -58,8 +66,16 @@ export type UploadTabFrame =
   | { readonly kind: "failed"; readonly assetId: string; readonly fileName: string | null; readonly sizeBytes: number | null }
   /** U6 b after processing: the pending upload was found longer than the cap while it processed. */
   | { readonly kind: "tooLong"; readonly assetId: string; readonly fileName: string | null }
-  /** U5. */
-  | { readonly kind: "ready"; readonly fileName: string | null; readonly durationMs: number | null }
+  /** U5. done is E4's Done, only after a switch this tab's provider saw to a shorter version. */
+  | (LiveBox & { readonly kind: "ready"; readonly done: VersionDone | null })
+  /**
+   * E3: a new version of the ready video is being made. keptMs is the length it will have, null until a read sent
+   * since it was asked for shows it. startedAt is when it was asked for: this tab's own request while the provider
+   * follows it, else the read's createdAt, and null when that doesn't parse.
+   */
+  | (LiveBox & { readonly kind: "versionMaking"; readonly keptMs: number | null; readonly startedAt: number | null })
+  /** E4's Failed: the newest version couldn't be made. Only for someone who may edit, who alone can try again. */
+  | (LiveBox & { readonly kind: "versionFailed" })
   /**
    * U6 d, or U6 e for a sign-out: this tab's upload stopped, with server set for a server's stop (C1's
    * line). percent is what the server holds, the done parts' share, which is where Retry carries on from.
@@ -88,7 +104,10 @@ export type FrameInput = {
   /** This tab's uploads for the wizard's lesson. */
   readonly entries: readonly UploadEntry[];
   readonly lesson: LessonEntry | null;
-  /** When Try again's render for the lesson's pending upload was asked for, while the provider follows it (renderSinceOf); null for none. */
+  /**
+   * When the render this tab asked for was asked for, while the provider follows it (renderSinceOf): Try again's for
+   * the lesson's pending upload, or with none pending a new version of its live video; null for none.
+   */
   readonly renderSince: number | null;
 };
 
@@ -169,7 +188,46 @@ function processingOf(
   };
 }
 
-/** The tab's frame, in decision 6's order, with 3.2d2's frames after the finished check. */
+/** A time the status read sent, as a number; null for one that doesn't parse. */
+function timeOf(iso: string): number | null {
+  const at = Date.parse(iso);
+  return Number.isFinite(at) ? at : null;
+}
+
+/**
+ * E4's Done: only after a switch this tab's provider saw (the entry's wentLive, which the store drops once a read
+ * shows the video changed again), and only when the new version is shorter by the clock, in whole seconds, as
+ * "down from" says (editor.html:566): two lengths that read the same would say "9:37, down from 9:37".
+ */
+function doneOf(durationMs: number | null, lesson: LessonEntry | null): VersionDone | null {
+  const beforeMs = lesson?.wentLive?.beforeMs ?? null;
+  if (durationMs === null || beforeMs === null) return null;
+  return Math.floor(durationMs / 1000) < Math.floor(beforeMs / 1000) ? { afterMs: durationMs, beforeMs } : null;
+}
+
+/**
+ * The box of a ready live video with no pending upload (plan task E2e): E3 while a new version is made, E4's
+ * Failed for someone who may edit, else U5, with E4's Done after a switch this tab saw. Exported so that the Record
+ * tab's frame (record-tab-frame.ts, plan task 3.3b) can draw a ready recording by this rule in a later part, never a
+ * copy of it (Q6).
+ */
+export function liveVideoFrame(live: LiveVideo, lesson: LessonEntry | null, renderSince: number | null): UploadTabFrame {
+  const { assetId, fileName, durationMs, canEdit, newVersion } = live;
+  const box = { assetId, fileName, durationMs, canEdit };
+  // A version this tab asked for, until a read sent since: E3 at once, timed from the request, as Try again's
+  // render shows U4 (3.2d2), so the Failed card's Try again can't be pressed twice. The status is from before
+  // the ask, so the new version's length isn't known yet.
+  if (renderSince !== null && !readSince(lesson, renderSince)) return { kind: "versionMaking", ...box, keptMs: null, startedAt: renderSince };
+  if (newVersion !== null && versionBeingMade(live)) {
+    return { kind: "versionMaking", ...box, keptMs: newVersion.keptMs, startedAt: renderSince ?? timeOf(newVersion.createdAt) };
+  }
+  // Failed shows only to someone who may edit: Try again is theirs alone (the renders route answers anyone else
+  // 404), and no frame words a failed version for a manager who can't.
+  if (newVersion !== null && canEdit) return { kind: "versionFailed", ...box };
+  return { kind: "ready", ...box, done: doneOf(durationMs, lesson) };
+}
+
+/** The tab's frame, in decision 6's order, with 3.2d2's frames after the finished check, and E2e's three for a ready live video. */
 export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLesson, entries, lesson, renderSince }: FrameInput): UploadTabFrame {
   if (!allowUploads) return OFF;
   // A saved lesson waits for its first status read, so a drop can't slip past a video it hasn't shown yet.
@@ -202,7 +260,7 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
   // Only duration_over_cap moves a processing upload to rejected (state.ts:54); a rejection by the file check
   // made no render, so it has no error.
   if (pending?.status === "rejected" && pending.error !== null) return { kind: "tooLong", assetId: pending.assetId, fileName: pending.fileName };
-  if (live !== null && replacing && pending === null) return { kind: "ready", fileName: live.fileName, durationMs: live.durationMs };
+  if (live !== null && replacing && pending === null) return liveVideoFrame(live, lesson, renderSince);
   return { kind: "choose", waiting, openUploads: null };
 }
 
@@ -294,13 +352,15 @@ export const uploadsOf = (state: UploadsState, lessonId: string): readonly Uploa
   Object.values(state.uploads).filter((upload) => upload.lessonId === lessonId);
 
 /**
- * When Try again's render the provider follows for the lesson's pending upload, as its last read shows it, was asked
- * for, or null for none (3.2d2). Read by that upload's own key, so an upload another tab put in its place before the
- * read is drawn as the status draws it, never as the render's U4.
+ * When the render this tab asked for, which the provider follows, was asked for, or null for none: Try again's for
+ * the lesson's pending upload (3.2d2) or, with no upload pending, a new version of its live video (plan task E2e),
+ * each as the lesson's last read shows it. Read by that asset's own key, so an upload another tab put in its
+ * place before the read is drawn as the status draws it, never as the render's U4.
  */
 export function renderSinceOf(state: UploadsState, lessonId: string): number | null {
-  const pending = lessonEntryOf(state, lessonId)?.status?.pending ?? null;
-  const render = pending !== null && Object.hasOwn(state.renders, pending.assetId) ? state.renders[pending.assetId] : null;
+  const status = lessonEntryOf(state, lessonId)?.status ?? null;
+  const assetId = status?.pending?.assetId ?? status?.live?.assetId ?? null;
+  const render = assetId !== null && Object.hasOwn(state.renders, assetId) ? state.renders[assetId] : null;
   return render !== null && render.lessonId === lessonId ? render.requestedAt : null;
 }
 

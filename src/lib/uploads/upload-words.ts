@@ -333,14 +333,18 @@ export const TRY_AGAIN_REFUSED = Object.freeze({
 });
 
 /**
- * C12: when Try again may go again, modelled on editor.html E4's line, for the route's limiter and plan 1083's daily
- * limit. The wait's end goes up to the next whole minute, so the minute named never comes before it ends.
+ * When a wait ends, as E4's Daily limit line writes it (editor.html:598, "tomorrow at 2:14 pm"): "today at" on the
+ * same day, and C12's "on Nov 18 at" past tomorrow. The end goes up to the next whole minute, so the minute named
+ * never comes before the wait ends. Exported for that card's own line (version-words.ts, plan task E2e).
  */
-function waitLine(end: number, now: number): string {
+export function whenText(end: number, now: number): string {
   const until = Math.ceil(end / 60_000) * 60_000;
   const day = sameDay(until, now) ? "today" : sameDay(until, nextDay(now)) ? "tomorrow" : `on ${dayText(until)}`;
-  return `You can try again ${day} at ${clockText(until)}.`;
+  return `${day} at ${clockText(until)}`;
 }
+
+/** C12: when Try again may go again, in E4's form, for the route's limiter and plan 1083's daily limit. */
+const waitLine = (end: number, now: number): string => `You can try again ${whenText(end, now)}.`;
 
 /**
  * Try again's red line, or null when the tab says it: a render that started (U4) or whose job couldn't start

@@ -122,6 +122,16 @@ describe("asking before a lesson's uploaded video goes", () => {
 
   it("U5 is where Remove shows, and where a chosen Remove stands", () => {
     expect(video().ready).toBe(true);
+    // U5's box while a new version of the video is made (E3), after one failed for someone who may edit (E4), and from an
+    // ask in this tab until a read sent since (plan task E2e): Remove shows there too, and a chosen Remove stands.
+    const versioned = (renderStatus: "submitted" | "error") => live({ newVersion: { renderStatus, keptMs: 2_400_000, createdAt: "2026-12-05T11:58:00.000Z" } });
+    const boxes: ReadonlyArray<readonly [name: string, over: Over]> = [
+      ["a new version being made", { lesson: read(statusOf(null, versioned("submitted"))) }],
+      ["a failed new version, for someone who may edit", { lesson: read(statusOf(null, versioned("error"))) }],
+      ["a new version this tab asked for, before a read since", { lesson: read(statusOf(null, live()), T + 59_999), renderSince: T + 60_000 }],
+    ];
+    expect(each(boxes, "ready")).toEqual(all(boxes, true));
+    expect(boxes.map(([name, over]) => [name, standingRemoval("remove", video(over))])).toEqual(boxes.map(([name]) => [name, "remove"]));
     const uploading = pending({ status: "uploading", uploadedBytes: 1380 });
     const rows: ReadonlyArray<readonly [name: string, over: Over]> = [
       ["a replacement processing beside the live video", { lesson: read(statusOf(pending(), live())) }],
