@@ -1,5 +1,5 @@
 import type { PartRecord } from "@/lib/media/parts";
-import type { RenderOutcome } from "@/lib/media/render-request";
+import type { EditRequestBody, RenderOutcome } from "@/lib/media/render-request";
 import type { AssetStatus, Container, RenderStatus, UploadSource } from "@/lib/media/types";
 import type { StopReason } from "@/lib/media/upload-answers";
 
@@ -10,7 +10,8 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // sends a stopped upload's parts on from those the server holds, Cancel upload and OK on an end card.
 // 3.2d2 adds Try again, which asks the renders route to process a failed video again, and the renders
 // the store follows until a read shows them settled. 5.1g adds the live video's id and its caption
-// part, which the captions area reads.
+// part, which the captions area reads. E2d adds the live video's new version, edited and canEdit, the
+// length a video had before a new version this tab saw go live, and Make the new version.
 
 /** One caption file of the lesson's live video, as the lesson status route lists it (its CaptionEntry). */
 export type CaptionFile = {
@@ -41,6 +42,18 @@ export type CaptionPart = {
   readonly canChangeCaptions: boolean | null;
 };
 
+/**
+ * The new version an edit is making of the live video, or one that failed (the status route's liveBody).
+ * The route answers it only while its render is not complete: once complete it is the live video itself.
+ */
+export type NewVersion = {
+  readonly renderStatus: Exclude<RenderStatus, "complete">;
+  /** The milliseconds the new version keeps. */
+  readonly keptMs: number;
+  /** When it was asked for. */
+  readonly createdAt: string;
+};
+
 /** The lesson's live video, as the lesson status route answers it (its liveBody). */
 export type LiveVideo = {
   readonly status: AssetStatus;
@@ -48,9 +61,14 @@ export type LiveVideo = {
   readonly fileName: string | null;
   readonly durationMs: number | null;
   readonly assetId: string;
+  readonly newVersion: NewVersion | null;
+  /** Whether the version learners play is an edit. */
+  readonly edited: boolean;
+  /** Whether this person may edit the video. Shown only: the renders route decides. */
+  readonly canEdit: boolean;
 } & CaptionPart;
 
-/** The lesson's pending upload, as the lesson status route answers it (route.ts:110-116). */
+/** The lesson's pending upload, as the lesson status route answers it (its pendingBody). */
 export type PendingUpload = {
   readonly assetId: string;
   readonly status: AssetStatus;
@@ -195,20 +213,31 @@ export type UploadEntry = {
   readonly uploadedAt: number | null;
 };
 
+/** A new version of the lesson's live video that this tab saw go live (frame E4's Done): the length the video had before it. */
+export type WentLive = { readonly beforeMs: number };
+
 /** What the provider knows of a lesson. sentAt is when the last read that answered 200 or 404 was sent. */
 export type LessonEntry = {
   readonly status: LessonStatus | null;
   readonly sentAt: number | null;
   readonly nextReadAt: number;
   readonly missing: boolean;
+  /**
+   * From the read that showed the live video's new version gone live, until a read shows the video changed
+   * again. An entry that saw no switch has no such key: it is never null or undefined.
+   */
+  readonly wentLive?: WentLive;
 };
 
-/** A Try again's render the store follows: the lesson it is for, and when the route answered that it started. */
+/**
+ * A render this tab asked for (Try again's, or a new version) that the store follows: the lesson it is for, and when
+ * the route answered that it started.
+ */
 export type FollowedRender = { readonly lessonId: string; readonly requestedAt: number };
 
 /**
  * The store's state: uploads by asset id, lessons and watcher counts by lesson id, the end of a 429's pause,
- * and the renders Try again started, by asset id, until a read since shows each settled.
+ * and the renders this tab asked for (Try again's, or a new version), by asset id, until a read since shows each settled.
  */
 export type UploadsState = {
   readonly uploads: Readonly<Record<string, UploadEntry>>;
@@ -246,7 +275,7 @@ export type UploadsEvent =
   | { readonly type: "dismissed"; readonly assetId: string }
   /** The lesson is read at once. */
   | { readonly type: "due"; readonly lessonId: string; readonly at: number }
-  /** Try again went through: the asset's render is followed from now, and its lesson read at once. */
+  /** A render this tab asked for (Try again's, or a new version) went through: it is followed from now, and its lesson read at once. */
   | { readonly type: "render_requested"; readonly assetId: string; readonly lessonId: string; readonly at: number };
 
 /** What Cancel upload's DELETE came to: the upload is gone, or it is live, the session ended, or no answer said either. */
@@ -255,9 +284,10 @@ export type DiscardResult = "discarded" | "live" | "signed_out" | "failed";
 /**
  * What the provider hands its context. Each function is made once, so callers may list them in effect
  * deps. retry answers whether a run started; discard sends the DELETE first and stops the upload only
- * once it went through; dismiss drops an end card; retryRender is Try again on a failed video. pause
- * stops a lesson's sending uploads with no DELETE and keeps each one's job; resume carries them on (plan
- * task 3.2d4).
+ * once it went through; dismiss drops an end card; retryRender is Try again on a failed video or on the
+ * live video's failed new version; makeVersion asks for a new version of the live video from its kept
+ * parts (plan task E2d). pause stops a lesson's sending uploads with no DELETE and keeps each one's job;
+ * resume carries them on (plan task 3.2d4).
  */
 export type UploadsController = {
   readonly subscribe: (listener: () => void) => () => void;
@@ -268,6 +298,7 @@ export type UploadsController = {
   readonly discard: (assetId: string, lessonId: string) => Promise<DiscardResult>;
   readonly dismiss: (assetId: string) => void;
   readonly retryRender: (assetId: string, lessonId: string) => Promise<RenderOutcome>;
+  readonly makeVersion: (assetId: string, lessonId: string, body: EditRequestBody) => Promise<RenderOutcome>;
   readonly pause: (lessonId: string) => void;
   readonly resume: (lessonId: string) => void;
   readonly dispose: () => void;

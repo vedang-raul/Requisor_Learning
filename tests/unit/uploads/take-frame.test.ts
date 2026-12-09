@@ -24,8 +24,8 @@ const LINK_TITLE = "Pricing bread";
 const LINES = ["You already have 3 unfinished uploads: in Demand planning, Inventory basics and Course welcome.", "Let one finish, or cancel or discard one, then try again."];
 
 const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
-  status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", captions: null,
-  captionLengthMs: null, canChangeCaptions: null, ...over,
+  status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", newVersion: null,
+  edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
 });
 const pending = (over: Partial<PendingUpload> = {}): PendingUpload => ({
   assetId: ASSET, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",

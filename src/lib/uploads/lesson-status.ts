@@ -2,15 +2,15 @@ import { isUuid } from "@/lib/media/keys";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
 import type { UploadSource } from "@/lib/media/types";
 import { retryAfterMsOf } from "@/lib/media/upload-answers";
-import type { CaptionFile, CaptionPart, FetchFn, LessonRead, LessonStatus, LiveVideo, PendingUpload } from "@/lib/uploads/types";
+import type { CaptionFile, CaptionPart, FetchFn, LessonRead, LessonStatus, LiveVideo, NewVersion, PendingUpload } from "@/lib/uploads/types";
 
 // Reads a lesson's status for the uploads provider (plan task 3.2a, decision 7): the route
 // GET /api/media/lessons/<lessonId>/ (build 2.6b). It mirrors src/lib/player/playback-session.ts:
 // only the exact shapes the route sends get through, nothing here throws, and fetch comes in as
 // an argument. The route's fields are its liveBody's and pendingBody's; its test pins their keys. The
-// live part keeps the video's id and its caption part (plan task 5.1g), and a caption part that
-// doesn't read is dropped alone, never the status. Beside the status path, the renders route's, for
-// Try again (plan task 3.2d2).
+// live part keeps the video's id and its caption part (plan task 5.1g), and its new version, edited
+// and canEdit (plan task E2d). A caption part that doesn't read is dropped alone, never the status.
+// Beside the status path, the renders route's, for Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
 // URL parser drops "." and pops "..", and Next answers the empty id's double slash with a 308.
@@ -99,14 +99,28 @@ function lessonOf(value: unknown): LessonStatus["lesson"] | null {
   return isText(title) && isText(courseTitle) ? { title, courseTitle } : null;
 }
 
+// The statuses a new version is answered with: never complete (lesson-media.ts readNewVersion).
+const isVersionStatus = (value: unknown): value is NewVersion["renderStatus"] => isRenderStatus(value) && value !== "complete";
+
+// undefined for a value that isn't the route's, since null is a valid answer here.
+function versionOf(value: unknown): NewVersion | null | undefined {
+  if (value === null) return null;
+  if (!isFields(value)) return undefined;
+  const { renderStatus, keptMs, createdAt } = value;
+  return isVersionStatus(renderStatus) && isCount(keptMs) && isIsoTime(createdAt) ? { renderStatus, keptMs, createdAt } : undefined;
+}
+
 // undefined for a value that isn't the route's, since null is a valid answer here. The caption part never
 // makes it undefined: captionPartOf gives no part instead.
 function liveOf(value: unknown): LiveVideo | null | undefined {
   if (value === null) return null;
   if (!isFields(value)) return undefined;
-  const { status, source, fileName, durationMs, assetId } = value;
-  if (!isAssetStatus(status) || !isSource(source) || !isTextOrNull(fileName) || !isCountOrNull(durationMs) || !isUuid(assetId)) return undefined;
-  return { status, source, fileName, durationMs, assetId, ...captionPartOf(value) };
+  const { status, source, fileName, durationMs, assetId, edited, canEdit } = value;
+  // A body with no newVersion key gives undefined here, which versionOf refuses.
+  const newVersion = versionOf(value.newVersion);
+  if (!isAssetStatus(status) || !isSource(source) || !isTextOrNull(fileName) || !isCountOrNull(durationMs)) return undefined;
+  if (!isUuid(assetId) || newVersion === undefined || !isFlag(edited) || !isFlag(canEdit)) return undefined;
+  return { status, source, fileName, durationMs, assetId, newVersion, edited, canEdit, ...captionPartOf(value) };
 }
 
 function pendingOf(value: unknown): PendingUpload | null | undefined {

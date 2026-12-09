@@ -1,6 +1,8 @@
 import { isUuid } from "@/lib/media/keys";
 import type { PartRecord } from "@/lib/media/parts";
-import { RENDER_CONFLICTS, requestRender, type EmptyRequestBody, type RenderOutcome } from "@/lib/media/render-request";
+import {
+  RENDER_CONFLICTS, requestRender, type EditRequestBody, type EmptyRequestBody, type RenderOutcome, type RenderRequestBody,
+} from "@/lib/media/render-request";
 import { limitTo, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
 import { requestDiscard } from "@/lib/uploads/upload-requests";
 import { applyUploadsEvent, emptyUploads, lessonsToRead, nextReadAt } from "@/lib/uploads/uploads-store";
@@ -20,7 +22,8 @@ import type {
 // it went through; and OK drops an end card. Plan task 3.2d2: Try again posts {} to a failed video's
 // renders route, and a render that started is followed until a read since shows it settled. Plan task
 // 3.2d4: a switch to another source pauses a lesson's sending upload, with no DELETE and its job kept,
-// and resume carries it on from the parts the server holds.
+// and resume carries it on from the parts the server holds. Plan task E2d: Make the new version posts an
+// edit's kept parts to the live video's renders route, and the version is followed as Try again's render is.
 
 /** How long a status read may take, its body included, before it counts as failed. */
 export const READ_LIMIT_MS = 20_000;
@@ -383,25 +386,42 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   }
 
   /**
-   * Try again on a failed video: {} to its renders route on a signal of its own under the read's time limit,
-   * which a dispose aborts too. A render that started is followed until a read since shows it settled, and a
-   * refusal that means the status has moved on has the lesson read at once; the caller words the rest. A
-   * disposed controller or a bad id sends nothing; no answer within the limit is no answer, as offline is.
+   * One POST to the asset's renders route, for Try again and for Make the new version: the body as given, on a
+   * signal of its own under the read's time limit, which a dispose aborts too. A render that started is followed
+   * until a read since shows it settled, and a refusal that means the status has moved on has the lesson read at
+   * once; the caller words the rest. A disposed controller or a bad id sends nothing; no answer within the limit
+   * is no answer, as offline is.
    */
-  async function retryRender(assetId: string, lessonId: string): Promise<RenderOutcome> {
+  async function askForRender(assetId: string, lessonId: string, body: RenderRequestBody): Promise<RenderOutcome> {
     if (disposed || !isUuid(assetId) || !accepts(lessonId)) return NOT_SENT;
     const limit = limitTo(READ_LIMIT_MS, life.signal);
     let outcome: RenderOutcome;
     try {
       // requestRender never rejects: every fault comes back as an outcome.
-      outcome = await requestRender(rendersPath(assetId), EMPTY_BODY, limit.signal, fetchFn);
+      outcome = await requestRender(rendersPath(assetId), body, limit.signal, fetchFn);
     } finally {
       limit.release();
     }
     if (outcome.kind === "aborted") return disposed ? outcome : NO_ANSWER;
     if (outcome.kind === "started") apply({ type: "render_requested", assetId, lessonId, at: Date.now() });
-    // The video has moved on, so the status shows what it is now once read (decision 4).
+    // The video has moved on, so the status shows what it is now once read (3.2d2, decision 4).
     if (outcome.kind === "refused" && RENDER_CONFLICTS.includes(outcome.reason)) apply({ type: "due", lessonId, at: Date.now() });
+    return outcome;
+  }
+
+  /** Try again on a failed video, or on the live video's failed new version: {} to its renders route. */
+  function retryRender(assetId: string, lessonId: string): Promise<RenderOutcome> {
+    return askForRender(assetId, lessonId, EMPTY_BODY);
+  }
+
+  /**
+   * Make the new version: the kept parts to the live video's renders route. Nothing in the body is checked here:
+   * the route checks it, and the span rules stay out of the shell chunk. A job that couldn't start has left a
+   * failed version behind, so the lesson is read at once while the tab watches it, and the tab shows it.
+   */
+  async function makeVersion(assetId: string, lessonId: string, body: EditRequestBody): Promise<RenderOutcome> {
+    const outcome = await askForRender(assetId, lessonId, body);
+    if (outcome.kind === "failed") apply({ type: "due", lessonId, at: Date.now() });
     return outcome;
   }
 
@@ -418,7 +438,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     };
   }
 
-  /** Clears every timer and aborts every read, DELETE, Try again, create and upload, which releases each one's limit timer. */
+  /** Clears every timer and aborts every read, DELETE, render request, create and upload, which releases each one's limit timer. */
   function dispose(): void {
     disposed = true;
     clearTimeout(scheduleTimer);
@@ -430,5 +450,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     pauses.clear();
   }
 
-  return Object.freeze({ subscribe, getSnapshot: () => state, start, watchLesson, retry, discard, dismiss, retryRender, pause, resume, dispose });
+  return Object.freeze({
+    subscribe, getSnapshot: () => state, start, watchLesson, retry, discard, dismiss, retryRender, makeVersion, pause, resume, dispose,
+  });
 }

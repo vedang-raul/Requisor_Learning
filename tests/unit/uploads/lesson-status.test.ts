@@ -2,11 +2,12 @@
 // GET /api/media/lessons/<lessonId>/, polled for each lesson that needs it. The module takes fetch
 // as an argument, so these tests hand it a stand-in that writes down each call, answers with
 // Node's own Response objects and, as fetch does, rejects once its signal aborts. The answer below
-// follows the route's test as 5.1f left it (lesson-status-route.test.ts, "answers the lesson, its
-// live video and its pending upload"), with mine set to true, two caption files and without the
-// new version, which the reader doesn't keep: route.ts itself isn't run here, so the route test's
-// pin of its keys is what keeps the two alike, and lesson-status-captions.test.ts reads the route's
-// real answer with this reader (plan task 5.1g). How Retry-After reads is 3.1's retryAfterMsOf,
+// follows the route's test as E2a left it (lesson-status-route.test.ts, "answers the lesson, its
+// live video and its pending upload"), with mine set to true and two caption files. Its new version
+// is null, as there, and the reader keeps it, with edited and canEdit (plan task E2d): route.ts
+// itself isn't run here, so the route test's pin of its keys is what keeps the two alike, and
+// lesson-status-captions.test.ts reads the route's real answer with this reader (plan task 5.1g).
+// How Retry-After reads is 3.1's retryAfterMsOf,
 // which upload-answers.test.ts covers. The time limit is a setTimeout, so its tests run on Jest's
 // fake timers and count the live ones.
 import { readFileSync } from "node:fs";
@@ -38,12 +39,15 @@ const SPANISH: CaptionFile = deepFreeze({
   language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-03T12:00:00.000Z", revision: "fedcba9876543210",
 });
 
+/** A new version an edit is making of the live video, as the route answers it (its liveBody's newVersion). */
+const VERSION: Body = deepFreeze({ renderStatus: "submitted", keptMs: 577_000, createdAt: "2026-11-20T09:30:00.000Z" });
+
 /** The route's answer, as its test pins it, for the owner of the pending upload. */
 const ANSWER: LessonStatus = deepFreeze({
   lesson: { title: "Week 1", courseTitle: "Intro" },
   live: {
-    status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, captions: [ENGLISH, SPANISH],
-    captionLengthMs: 754_000, canChangeCaptions: true,
+    status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, newVersion: null, edited: false,
+    canEdit: true, captions: [ENGLISH, SPANISH], captionLengthMs: 754_000, canChangeCaptions: true,
   },
   pending: {
     assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -54,7 +58,7 @@ const ANSWER: LessonStatus = deepFreeze({
 /** The fields whose loss fails the read. The live video's caption part never does: CAPTION_FIELDS. */
 const FIELDS: Readonly<Record<string, readonly string[]>> = {
   lesson: ["title", "courseTitle"],
-  live: ["status", "source", "fileName", "durationMs", "assetId"],
+  live: ["status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit"],
   pending: ["assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine"],
 };
 const CAPTION_FIELDS = ["captions", "captionLengthMs", "canChangeCaptions"];
@@ -62,7 +66,9 @@ const ENTRY_FIELDS = ["language", "label", "cueCount", "updatedAt", "revision"];
 /** The caption part the reader gives when there is none, or when the route's doesn't read. */
 const NO_PART = { captions: null, captionLengthMs: null, canChangeCaptions: null };
 /** The live video's own fields, without its caption part. */
-const VIDEO = { status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID };
+const VIDEO = {
+  status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, newVersion: null, edited: false, canEdit: true,
+};
 
 /** The answer with one field set: a top-level one, or one inside lesson, live or pending, as "pending.status". */
 function answerWith(path: string, value: unknown): Body {
@@ -177,6 +183,7 @@ describe("reading the lesson status route's answer", () => {
       ["live", "ready"], ["live", []], ["live.status", "READY"], ["live.status", "live"], ["live.status", "constructor"],
       ["live.source", "youtube"], ["live.fileName", 7], ["live.durationMs", -1], ["live.durationMs", 1.5], ["live.durationMs", "754000"],
       ["live.durationMs", 2 ** 53], ["live.assetId", null], ["live.assetId", LIVE_ASSET_ID.toUpperCase()],
+      ["live.newVersion", "queued"], ["live.newVersion", { ...VERSION, renderStatus: "complete" }], ["live.edited", null], ["live.canEdit", 1],
       ["pending", "processing"], ["pending.assetId", ASSET_ID.toUpperCase()], ["pending.assetId", ASSET_ID.slice(0, 35)], ["pending.assetId", null],
       ["pending.status", "transcoding"], ["pending.status", "__proto__"], ["pending.renderStatus", "done"], ["pending.renderStatus", "constructor"],
       ["pending.error", 500], ["pending.source", "screen"], ["pending.fileName", false], ["pending.sizeBytes", -1], ["pending.sizeBytes", 6.5],
@@ -200,17 +207,57 @@ describe("reading the lesson status route's answer", () => {
       ownerUserId: 7,
       lesson: { ...ANSWER.lesson, id: LESSON },
       live: {
-        ...ANSWER.live, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93", newVersion: null,
+        ...ANSWER.live, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93",
+        newVersion: { ...VERSION, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93" },
         captions: [{ ...ENGLISH, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f" }, SPANISH],
       },
       pending: { ...ANSWER.pending, ownerUserId: 7, errorCode: "job_error", sourceKey: "dev-test/assets/x/source.mp4" },
     };
     const read = readLessonStatus(extra);
-    expect(read).toStrictEqual({ lesson: { ...ANSWER.lesson }, live: { ...ANSWER.live }, pending: { ...ANSWER.pending } });
+    expect(read).toStrictEqual({ lesson: { ...ANSWER.lesson }, live: { ...ANSWER.live, newVersion: { ...VERSION } }, pending: { ...ANSWER.pending } });
     expect(Object.keys(read ?? {})).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(read?.lesson ?? {})).toEqual(FIELDS.lesson);
     expect(Object.keys(read?.live ?? {})).toEqual([...FIELDS.live, ...CAPTION_FIELDS]);
     expect(Object.keys(read?.pending ?? {})).toEqual(FIELDS.pending);
+  });
+});
+
+describe("reading the live video's new version, edited and canEdit (plan task E2d)", () => {
+  it("keeps the live video's new version, edited and canEdit, and refuses a live part without them", () => {
+    const live = readLessonStatus(ANSWER)?.live;
+    expect(live).toStrictEqual({ ...ANSWER.live });
+    expect(Object.keys(live ?? {})).toEqual([...FIELDS.live, ...CAPTION_FIELDS]);
+    // Each status the route answers a new version with: never complete, which is the live video itself.
+    const versions = (["queued", "submitted", "error", "canceled"] as const).map((renderStatus) => deepFreeze({ ...VERSION, renderStatus }));
+    const read = versions.map((version) => readLessonStatus(answerWith("live.newVersion", version))?.live?.newVersion);
+    expect(read).toStrictEqual(versions.map((version) => ({ ...version })));
+    // A new object each time, never the body's own.
+    expect(read.map((version, index) => version === versions[index])).toEqual([false, false, false, false]);
+    // A key the route never sends, such as the render's id, its job or its cut list, is left out.
+    const extra = { ...VERSION, renderId: "c8679fca-e325-470d-a65d-e863c47e6d93", jobId: "1671476818694-live01", kept: [{ startMs: 0, endMs: 1000 }] };
+    expect(Object.keys(readLessonStatus(answerWith("live.newVersion", extra))?.live?.newVersion ?? {})).toEqual(["renderStatus", "keptMs", "createdAt"]);
+    expect(readLessonStatus(answerWith("live.newVersion", { ...VERSION, keptMs: 0 }))?.live?.newVersion).toStrictEqual({ ...VERSION, keptMs: 0 });
+    const edited = readLessonStatus({ ...ANSWER, live: { ...ANSWER.live, edited: true, canEdit: false } })?.live;
+    expect([edited?.edited, edited?.canEdit]).toEqual([true, false]);
+    // While an edit renders, the route sends its new version beside the current render's caption list: both are kept...
+    expect(readLessonStatus(answerWith("live.newVersion", VERSION))?.live).toStrictEqual({ ...ANSWER.live, newVersion: { ...VERSION } });
+    // ... and a list that doesn't read beside it drops the caption part alone, never the new version.
+    const broken = readLessonStatus({ ...ANSWER, live: { ...ANSWER.live, newVersion: VERSION, captions: [null] } });
+    expect(broken).toStrictEqual({ ...DROPPED, live: { ...DROPPED.live, newVersion: { ...VERSION } } });
+    // Each of the three is a field whose loss fails the read, and so is any value the route wouldn't send.
+    expect(["live.newVersion", "live.edited", "live.canEdit"].map((path) => readLessonStatus(answerWithout(path)))).toEqual([null, null, null]);
+    const versionWithout = (name: string): Body => Object.fromEntries(Object.entries(VERSION).filter(([key]) => key !== name));
+    const wrong: ReadonlyArray<readonly [path: string, value: unknown]> = [
+      ...["queued", [], {}, ...["complete", "done", "constructor"].map((renderStatus) => ({ ...VERSION, renderStatus }))]
+        .map((value) => ["live.newVersion", value] as const),
+      ...["renderStatus", "keptMs", "createdAt"].map((name) => ["live.newVersion", versionWithout(name)] as const),
+      ...[-1, 1.5, "577000", null, 2 ** 53].map((keptMs) => ["live.newVersion", { ...VERSION, keptMs }] as const),
+      ...["2026-11-20", null, 1763631000000].map((createdAt) => ["live.newVersion", { ...VERSION, createdAt }] as const),
+      ...["false", null, 0].map((value) => ["live.edited", value] as const),
+      ...["true", null, 1].map((value) => ["live.canEdit", value] as const),
+    ];
+    expect(wrong.map(([path, value]) => [path, value, readLessonStatus(answerWith(path, value))]))
+      .toEqual(wrong.map(([path, value]) => [path, value, null]));
   });
 });
 

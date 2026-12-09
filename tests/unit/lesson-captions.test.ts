@@ -86,7 +86,7 @@ const drawn = (view: Shown, waiting = false): ReactNode => captionsAreaTree(view
 const treeAfter = (...events: readonly AreaEvent[]): ReactNode => drawn(shown(after(...events)));
 
 const LIVE: LiveVideo = {
-  status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: LENGTH_MS, assetId: ASSET,
+  status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: LENGTH_MS, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
   captions: [{ ...ENGLISH, revision: "0123456789abcdef" }, { ...SPANISH, revision: "fedcba9876543210" }], captionLengthMs: LENGTH_MS, canChangeCaptions: true,
 };
 const areaMarkup = (over: Partial<LessonCaptionsProps> = {}): string => renderToStaticMarkup(createElement(LessonCaptions, {

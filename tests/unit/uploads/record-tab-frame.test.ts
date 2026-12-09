@@ -21,7 +21,7 @@ const take = (over: Partial<PendingUpload> = {}): PendingUpload => ({
 });
 const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
   status: "ready", source: "recording", fileName: "pricing-bread-recording.webm", durationMs: 761_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930",
-  captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
+  newVersion: null, edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
 });
 const statusOf = (waiting: PendingUpload | null, shown: LiveVideo | null = null): LessonStatus =>
   ({ lesson: { title: "Pricing bread", courseTitle: "Intro" }, live: shown, pending: waiting });

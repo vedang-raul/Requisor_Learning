@@ -79,6 +79,7 @@ jest.mock("@/lib/uploads/uploads-controller", () => ({
     discard: jest.fn(),
     dismiss: jest.fn(),
     retryRender: jest.fn(),
+    makeVersion: jest.fn(),
     pause: jest.fn(),
     resume: jest.fn(),
     dispose: jest.fn(),
@@ -144,7 +145,7 @@ function lastOf<T>(calls: readonly T[]): T {
 /** A controller of the test's own, as a later owner's effect would make. */
 const otherController = (): UploadsController => ({
   subscribe: jest.fn(), getSnapshot: jest.fn(), start: jest.fn(), watchLesson: jest.fn(), retry: jest.fn(), discard: jest.fn(), dismiss: jest.fn(),
-  retryRender: jest.fn(), pause: jest.fn(), resume: jest.fn(), dispose: jest.fn(),
+  retryRender: jest.fn(), makeVersion: jest.fn(), pause: jest.fn(), resume: jest.fn(), dispose: jest.fn(),
 });
 
 beforeEach(() => {
@@ -239,7 +240,7 @@ describe("UploadsProvider, with its effect run by hand", () => {
     const state: UploadsState = { uploads: {}, lessons: {}, watching: { "intro-course-lesson-1": 1 }, pausedUntil: 0, renders: {} };
     const controller: UploadsController = {
       subscribe: () => () => undefined, getSnapshot: () => state, start: jest.fn(), watchLesson: jest.fn(), retry: jest.fn(), discard: jest.fn(),
-      dismiss: jest.fn(), retryRender: jest.fn(), pause: jest.fn(), resume: jest.fn(), dispose: jest.fn(),
+      dismiss: jest.fn(), retryRender: jest.fn(), makeVersion: jest.fn(), pause: jest.fn(), resume: jest.fn(), dispose: jest.fn(),
     };
     let seen: unknown = "not rendered";
     const Probe = (): null => {
@@ -257,12 +258,15 @@ describe("UploadsProvider, with its effect run by hand", () => {
     expect([typeof unsubscribe, unsubscribe()]).toEqual(["function", undefined]);
     renderToStaticMarkup(createElement(UploadsContext.Provider, { value: controller }, createElement(Probe)));
     const uploads = seen as {
-      state: unknown; start: unknown; watchLesson: unknown; retry: unknown; discard: unknown; dismiss: unknown; retryRender: unknown; pause: unknown; resume: unknown;
+      state: unknown; start: unknown; watchLesson: unknown; retry: unknown; discard: unknown; dismiss: unknown; retryRender: unknown; makeVersion: unknown;
+      pause: unknown; resume: unknown;
     };
-    // Retry, Cancel upload and OK reach the controller's own functions (plan task 3.2d1), and so do Try again (3.2d2) and a
-    // switch's pause and resume (3.2d4).
-    expect(Object.keys(uploads)).toEqual(["state", "start", "watchLesson", "retry", "discard", "dismiss", "retryRender", "pause", "resume"]);
+    // Retry, Cancel upload and OK reach the controller's own functions (plan task 3.2d1), and so do Try again (3.2d2), Make
+    // the new version (E2d) and a switch's pause and resume (3.2d4).
+    expect(Object.keys(uploads))
+      .toEqual(["state", "start", "watchLesson", "retry", "discard", "dismiss", "retryRender", "makeVersion", "pause", "resume"]);
     expect(uploads.retryRender).toBe(controller.retryRender);
+    expect(uploads.makeVersion).toBe(controller.makeVersion);
     expect([uploads.pause === controller.pause, uploads.resume === controller.resume]).toEqual([true, true]);
     expect([uploads.state === state, uploads.start === controller.start, uploads.watchLesson === controller.watchLesson]).toEqual([true, true, true]);
     expect([uploads.retry === controller.retry, uploads.discard === controller.discard, uploads.dismiss === controller.dismiss]).toEqual([true, true, true]);

@@ -76,7 +76,7 @@ const SPANISH: CaptionFile = {
   language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: new Date(2026, 11, 3, 9, 0, 0).toISOString(), revision: "fedcba9876543210",
 };
 const LIVE: LiveVideo = {
-  status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000, assetId: ASSET,
+  status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
   captions: [ENGLISH, SPANISH], captionLengthMs: 2_538_000, canChangeCaptions: true,
 };
 /** The add form's cases list Spanish alone, so the browser's en-US gives English. */

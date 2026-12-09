@@ -24,8 +24,8 @@ import { CAPTION_FILE, CAPTION_UPDATED, captionRow, fileIdOf } from "./fixtures/
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  CAPTIONS, LESSON, LIVE_EDIT, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, STATE, allSteps, newVersionRow, paramsFor, reads, readsAround,
-  routeSteps, stateRow, statusRequest, wentLiveRow,
+  CAPTIONS, EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, STATE, allSteps, newVersionRow, paramsFor, reads,
+  readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
@@ -233,8 +233,8 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect(readLessonStatus(body)).toEqual({
       lesson: { title: "Week 1", courseTitle: "Intro" },
       live: {
-        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, captions: [entryFor(OTHER_RENDER)],
-        captionLengthMs: 754_000, canChangeCaptions: true,
+        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null, edited: false,
+        canEdit: expect.any(Boolean), captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000, canChangeCaptions: true,
       },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
@@ -253,8 +253,8 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect(readLessonStatus(await (await get()).json())).toEqual({
       lesson: { title: "Week 1", courseTitle: "Intro" },
       live: {
-        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, captions: null, captionLengthMs: null,
-        canChangeCaptions: null,
+        status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null, edited: false,
+        canEdit: expect.any(Boolean), captions: null, captionLengthMs: null, canChangeCaptions: null,
       },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
@@ -332,5 +332,17 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
     const live = await liveOf(await get());
     expect(live).toMatchObject({ newVersion: { renderStatus: "submitted" }, captions: [entryFor(OTHER_RENDER_ID)], captionLengthMs: length });
     expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+  });
+
+  // The browser's reader on the route's real answer while an edit renders (plan task E2d): the new version beside the
+  // current render's caption list. If this fails, the route and the reader disagree, and the reader must not be loosened.
+  it("is read by the uploads provider while a new version is made: its status, the length it keeps and when it was asked for", async () => {
+    withState(newVersionRow({ live_render_claimable: false }));
+    const body: unknown = await (await get()).json();
+    expect(readLessonStatus(body)?.live).toEqual({
+      status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 600_000, assetId: ASSET_ID,
+      newVersion: { renderStatus: "submitted", keptMs: KEPT_MS, createdAt: EDITED.toISOString() }, edited: false, canEdit: expect.any(Boolean),
+      captions: [entryFor(OTHER_RENDER_ID)], captionLengthMs: 600_000, canChangeCaptions: true,
+    });
   });
 });

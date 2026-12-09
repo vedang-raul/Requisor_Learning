@@ -1,13 +1,17 @@
 import type { AssetStatus } from "@/lib/media/types";
 import type { UserState } from "@/lib/types";
-import type { FollowedRender, LessonEntry, RunOutcome, UploadEntry, UploadFailure, UploadsEvent, UploadsState } from "@/lib/uploads/types";
+import type {
+  FollowedRender, LessonEntry, LessonStatus, LiveVideo, NewVersion, RunOutcome, UploadEntry, UploadFailure, UploadsEvent, UploadsState, WentLive,
+} from "@/lib/uploads/types";
 
 // The uploads provider's store (plan task 3.2a, decision 8): pure and immutable. Every change
 // makes new objects, and an event that changes nothing hands back the very same state, so
 // useSyncExternalStore renders only on a real change. Entries are read by own key only, as
 // state.ts:115-116 does, so a lesson id such as "constructor" never finds Object's. 3.2d1 adds a
 // Retry's restart, Cancel upload's discard, OK on an end card, and a lesson read at once. 3.2d2 follows
-// a Try again's render, reading its lesson until a read sent since the request shows it settled.
+// a Try again's render, reading its lesson until a read sent since the request shows it settled. E2d
+// follows a new version of the live video the same way, until a read shows none being made, and keeps
+// the length the video had before a new version this tab saw go live.
 
 /** How often each lesson is read at most (the status route's comment, route.ts:24). */
 export const POLL_MS = 5_000;
@@ -21,6 +25,8 @@ const EMPTY: UploadsState = Object.freeze({
 const NEW_LESSON: LessonEntry = Object.freeze({ status: null, sentAt: null, nextReadAt: 0, missing: false });
 // The pending statuses of an upload the render hasn't settled yet; any other means it has (types.ts:41-51).
 const WAITING: ReadonlySet<AssetStatus> = new Set<AssetStatus>(["awaiting_upload", "uploading", "uploaded", "processing"]);
+// The statuses of a new version still being made; error and canceled are one that failed (frame E4).
+const MAKING: ReadonlySet<NewVersion["renderStatus"]> = new Set<NewVersion["renderStatus"]>(["queued", "submitted"]);
 
 const own = <V>(record: Readonly<Record<string, V>>, key: string): V | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 
@@ -70,7 +76,10 @@ function discarded(state: UploadsState, event: Extract<UploadsEvent, { type: "di
   return dueNow(canceled, event.lessonId, event.at);
 }
 
-/** Try again went through (plan task 3.2d2, decision 2): the render is followed from the request, and its lesson read at once. */
+/**
+ * A render this tab asked for went through, Try again's (plan task 3.2d2, decision 2) or a new version's (E2d): it
+ * is followed from the request, and its lesson read at once.
+ */
 function renderRequested(state: UploadsState, { assetId, lessonId, at }: Extract<UploadsEvent, { type: "render_requested" }>): UploadsState {
   return dueNow({ ...state, renders: { ...state.renders, [assetId]: { lessonId, requestedAt: at } } }, lessonId, at);
 }
@@ -127,14 +136,44 @@ function unwatched(state: UploadsState, lessonId: string): UploadsState {
   return { ...state, watching: Object.fromEntries(Object.entries(state.watching).filter(([key]) => key !== lessonId)) };
 }
 
-/** A read, and the lesson's followed renders it shows settled dropped, so their lesson is no longer read for them. */
+/**
+ * Whether a new version of the lesson's live video is still being made (frame E3): the video is ready and its
+ * new version queued or submitted. Exported, so the Upload tab's frame reads the store's own rule.
+ */
+export function versionBeingMade(live: LiveVideo | null): boolean {
+  return live !== null && live.status === "ready" && live.newVersion !== null && MAKING.has(live.newVersion.renderStatus);
+}
+
+/**
+ * The length the live video had before a new version this tab saw go live, or null. Seen: the last status
+ * kept showed the video with a version being made, and this one shows the same video ready with none. Kept
+ * while later reads show the video as the switch left it. A new length with no version seen being made is a
+ * switch the tab missed, so nothing is kept for it.
+ */
+function wentLiveAfter(before: LessonEntry, status: LessonStatus | null): WentLive | null {
+  const was = before.status?.live ?? null;
+  const now = status?.live ?? null;
+  if (was === null || now === null || now.assetId !== was.assetId || now.status !== "ready" || now.newVersion !== null) return null;
+  if (versionBeingMade(was)) return was.durationMs === null ? null : { beforeMs: was.durationMs };
+  const kept = before.wentLive ?? null;
+  return kept !== null && was.durationMs === now.durationMs ? kept : null;
+}
+
+/**
+ * A read. The lesson keeps the length its live video had before a new version this tab saw go live, and the
+ * lesson's followed renders the read shows settled are dropped, so their lesson is no longer read for them.
+ */
 function read(state: UploadsState, event: Extract<UploadsEvent, { type: "read" }>): UploadsState {
   const { lessonId, sentAt, at, result } = event;
   const status = result.kind === "ok" ? result.status : null;
-  const next = withLesson(state, lessonId, { status, sentAt, nextReadAt: at + POLL_MS, missing: result.kind === "missing" });
-  const lesson = own(next.lessons, lessonId);
+  const wentLive = wentLiveAfter(own(state.lessons, lessonId) ?? NEW_LESSON, status);
+  // Built whole, so a length this read no longer bears out leaves no key behind.
+  const lesson: LessonEntry = {
+    status, sentAt, nextReadAt: at + POLL_MS, missing: result.kind === "missing", ...(wentLive === null ? {} : { wentLive }),
+  };
+  const next: UploadsState = { ...state, lessons: { ...state.lessons, [lessonId]: lesson } };
   const settled = (assetId: string, render: FollowedRender): boolean =>
-    render.lessonId === lessonId && settledSince(lesson, assetId, render.requestedAt);
+    render.lessonId === lessonId && renderSettled(lesson, assetId, render.requestedAt);
   const following = Object.entries(next.renders).filter(([assetId, render]) => !settled(assetId, render));
   return following.length === Object.keys(next.renders).length ? next : { ...next, renders: Object.fromEntries(following) };
 }
@@ -179,8 +218,9 @@ export function applyUploadsEvent(state: UploadsState, event: UploadsEvent): Upl
 }
 
 /**
- * Whether the asset's render has settled: a read sent at or after the moment (the upload's finish, or Try
- * again's request) shows no pending upload, another asset's, a status past processing, or the lesson missing.
+ * Whether the asset's render has settled: a read sent at or after the moment (the upload's finish, or the request
+ * of a render this tab asked for: Try again's or a new version's) shows no pending upload, another asset's, a
+ * status past processing, or the lesson missing.
  * A read sent before that can show no pending upload yet, or the failure Try again answered, and in dev the
  * read is what brings the render up to date (route.ts:1-7), so stopping early would leave the video never going live.
  */
@@ -188,6 +228,18 @@ function settledSince(lesson: LessonEntry | undefined, assetId: string, since: n
   if (lesson === undefined || lesson.sentAt === null || lesson.sentAt < since) return false;
   const pending = lesson.status?.pending ?? null;
   return lesson.missing || pending === null || pending.assetId !== assetId || !WAITING.has(pending.status);
+}
+
+/**
+ * Whether a render this tab asked for has settled. As the lesson's pending upload it settles as an uploaded
+ * upload does. As the lesson's live video it is a new version, and it settles once a read sent since shows
+ * none being made: it went live, or it failed. In dev that read is also what makes it live, so stopping while
+ * one is being made would leave learners on the old version.
+ */
+function renderSettled(lesson: LessonEntry, assetId: string, since: number): boolean {
+  if (!settledSince(lesson, assetId, since)) return false;
+  const live = lesson.status?.live ?? null;
+  return live === null || live.assetId !== assetId || !versionBeingMade(live);
 }
 
 const hasSettled = (state: UploadsState, upload: UploadEntry): boolean =>
@@ -198,7 +250,7 @@ const needsRead = (state: UploadsState, upload: UploadEntry): boolean =>
 
 /**
  * Every lesson that needs reading, once each: the watched ones, then those of uploads still sending or settling,
- * then those of the renders Try again started, which a settling read drops.
+ * then those of the renders this tab asked for (Try again's, or a new version), which a settling read drops.
  */
 function lessonsNeeded(state: UploadsState): readonly string[] {
   const uploading = Object.values(state.uploads).filter((upload) => needsRead(state, upload)).map((upload) => upload.lessonId);

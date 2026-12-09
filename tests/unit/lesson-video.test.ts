@@ -37,8 +37,8 @@ const READY_MEDIA = Object.freeze({ status: "ready", hasCaptions: false } as con
 const UPLOADED = saved({ media: READY_MEDIA });
 
 const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
-  status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", captions: null,
-  captionLengthMs: null, canChangeCaptions: null, ...over,
+  status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", newVersion: null,
+  edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
 });
 const pending = (over: Partial<PendingUpload> = {}): PendingUpload => ({
   assetId: "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607", status: "processing", renderStatus: "submitted", error: null, source: "file",
