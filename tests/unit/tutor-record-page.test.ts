@@ -63,7 +63,7 @@ describe("the recorder page", () => {
     // The lesson tab's link names the wizard's lesson, for the take to upload into (plan task 3.3a, decision 4).
     mockSearch = new URLSearchParams({ rid: "rec-123", title: "Pricing bread", lesson: "intro-course-1733400000000" });
     expect(await propsForOneRequest()).toMatchObject({ lessonTitle: "Pricing bread", sessionId: "rec-123", lessonId: "intro-course-1733400000000" });
-    // A link with none, such as one from an unsaved AI-draft course, gives "": the recorder then says at once that a take
+    // A link with none, such as one typed by hand, gives "": the recorder then says at once that a take
     // can't be added. Never null, and never another parameter's value.
     mockSearch = new URLSearchParams({ rid: "rec-123", title: "Pricing bread", lessonId: "intro-course-1733400000000" });
     expect((await propsForOneRequest()).lessonId).toBe("");

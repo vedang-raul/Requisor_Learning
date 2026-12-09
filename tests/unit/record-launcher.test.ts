@@ -3,14 +3,15 @@
 // lesson as a draft), and the YouTube steps go, since the take uploads from the recorder's own tab. With it off,
 // the launcher is today's. Jest renders it to static markup in node, where effects never run; its handlers are
 // read from the element tree it returns, through a component that calls it, so its hooks run. The brief it
-// leaves the recorder is written in an effect, so that part is read from the source.
+// leaves the recorder is written in an effect, so that part is read from the source. 3.3b lets the wizard hand
+// it a box for the lesson's recording, which it draws in the launcher's place.
 import { join } from "node:path";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
-import { functionNamed, mutated, nodesOf, parsePage, written } from "./fixtures/page-ast";
-import { RecordStudio } from "@/components/tutor/video-recorder";
+import { ancestorsOf, functionNamed, mutated, nodesOf, parsePage, written } from "./fixtures/page-ast";
+import { RecordStudio, type RecorderLink } from "@/components/tutor/video-recorder";
 
 // The launcher uses neither, and loading them would put about 1,100 untested lines into the coverage report.
 jest.mock("@/components/tutor/video-edit-studio", () => ({ VideoEditStudio: () => null }));
@@ -139,5 +140,80 @@ describe("the Record tab's launcher", () => {
       .filter((member) => member.name.getText(source) === "savedYoutube")
       .map((member) => `${member.name.getText(source)}${member.questionToken === undefined ? "" : "?"}: ${member.type?.getText(source) ?? ""}`);
     expect(declared(parsePage(TELEPROMPTER_FILE))).toEqual(["savedYoutube?: boolean"]);
+  });
+
+  it("RecordStudio draws the Record tab's box in place of the launcher, and keeps its brief", () => {
+    const BOX_TEXT = "The lesson's recording";
+    const drawn = createElement("p", { id: "lesson-recording" }, BOX_TEXT);
+    const boxOf = (shown: ReactNode) => jest.fn((_link: RecorderLink): ReactNode => shown);
+    const onOpen = jest.fn();
+    /** The markup with the session id, random on every render, read as RID. */
+    const ridless = (markup: string): string => markup.replace(/\?rid=[a-z0-9]+&amp;/g, "?rid=RID&amp;");
+    // A box that returns an element is all the launcher card's place shows, with a lesson id and without one: no intro,
+    // no Open the recorder and no YouTube steps. So an unsaved AI-draft course's off state stands alone, though the
+    // wizard hands that course no lesson id.
+    const lessons: ReadonlyArray<readonly [Partial<StudioProps>, string]> = [
+      [{ lessonId: LESSON, onOpen }, `/app/tutor/record/?rid=RID&title=Pricing%20bread&lesson=${LESSON}`],
+      [{}, "/app/tutor/record/?rid=RID&title=Pricing%20bread"],
+    ];
+    for (const [over, href] of lessons) {
+      const box = boxOf(drawn);
+      const tree = treeOf(propsWith({ ...over, box }));
+      // Called once, with the link the launcher would have written.
+      expect(box.mock.calls.map(([link]) => [shownHref(link.href), link.onOpen])).toEqual([[href, over.onOpen]]);
+      expect(elementsOf(tree).filter((element) => element.type === "a" || typeof propsOf(element).onClick === "function")).toEqual([]);
+      const markup = markupOf(propsWith({ ...over, box: boxOf(drawn) }));
+      expect(textOf(markup)).toBe(BOX_TEXT);
+      expect(markup).toContain("<p id=\"lesson-recording\">");
+      expect(markup).not.toMatch(/<ol|<a |<button/);
+    }
+    // The box gets the recorder's link once per render, as the launcher writes it: the launcher link's own href, and the
+    // wizard's opener. One that returns null leaves the launcher exactly as the two cases above expect it.
+    for (const over of [{ lessonId: LESSON, savedYoutube: true, onOpen }, {}]) {
+      const box = boxOf(null);
+      const tree = treeOf(propsWith({ ...over, box }));
+      const links = linksIn(tree);
+      expect(links.map((link) => [link.text, link.onClick])).toEqual([["Open the recorder", over.onOpen]]);
+      expect(box.mock.calls).toStrictEqual([[{ href: links[0].href, onOpen: over.onOpen }]]);
+      expect(ridless(markupOf(propsWith({ ...over, box: boxOf(null) })))).toBe(ridless(markupOf(propsWith(over))));
+    }
+    expect(textOf(markupOf(propsWith({ box: boxOf(null) })))).toBe([INTRO, "Open the recorder", ...STEPS, PASTE].join(" "));
+    const withLesson = propsWith({ lessonId: LESSON, onOpen, box: boxOf(null) });
+    expect(textOf(markupOf(withLesson))).toBe([INTRO, "Open the recorder"].join(" "));
+    expect(linksIn(treeOf(withLesson)).map((link) => ({ ...link, href: shownHref(link.href) }))).toEqual([
+      { href: `/app/tutor/record/?rid=RID&title=Pricing%20bread&lesson=${LESSON}`, target: "_blank", rel: "opener", onClick: onOpen, text: "Open the recorder" },
+    ]);
+    // While the tidy-up panel covers the launcher's place (a job the wizard kept), the box isn't worked out at all.
+    const covered = boxOf(drawn);
+    expect(textOf(markupOf(propsWith({ jobId: 7, box: covered })))).toBe("Back to recording");
+    expect(covered).not.toHaveBeenCalled();
+    // The box is a plain function called after the tidy-up branch's return, and every hook sits before that branch, so the
+    // same hooks run whatever shows: the brief the recorder reads stays written while a box stands in the launcher's place.
+    const placesOf = (source: ts.SourceFile) => {
+      const studio = functionNamed(source, source, "RecordStudio");
+      const statements: readonly ts.Statement[] = studio.body !== undefined && ts.isBlock(studio.body) ? studio.body.statements : [];
+      const tidyAt = statements.findIndex((statement) => ts.isIfStatement(statement) && statement.expression.getText(source) === "tidy");
+      const placeOf = (node: ts.Node): string => {
+        const at = statements.findIndex((statement) => ancestorsOf(node).includes(statement));
+        return at < tidyAt ? "before" : at === tidyAt ? "in" : "after";
+      };
+      const calls = nodesOf(studio).filter(ts.isCallExpression);
+      return {
+        tidy: tidyAt,
+        hooks: calls.filter((call) => /^(React\.)?use[A-Z]/.test(call.expression.getText(source))).map((call) => `${call.expression.getText(source)} ${placeOf(call)}`),
+        box: calls.filter((call) => call.expression.getText(source) === "box").map((call) => `${written(call, source)} ${placeOf(call)}`),
+      };
+    };
+    const HOOKS = [...Array<string>(5).fill("useState before"), ...Array<string>(5).fill("useEffect before")];
+    const BOX_CALL = "box({ href: recorderHref, onOpen })";
+    const places = placesOf(parsePage(RECORDER_FILE));
+    expect(places.tidy).toBeGreaterThan(0);
+    expect([places.hooks, places.box]).toEqual([HOOKS, [`${BOX_CALL} after`]]);
+    // A hook below the branch would run only while the launcher's place shows, and React would stop the wizard when the
+    // tidy-up panel opened; the box called above it would be worked out while that panel covers its place.
+    const CLEAR = "  useEffect(() => () => { try { window.localStorage.removeItem(lessonBriefKey(sessionId)); } catch { /* nothing to clear */ } }, [sessionId]);\n";
+    const SHOWN = `  const shown = box === undefined ? null : ${BOX_CALL};\n`;
+    expect(placesOf(mutated(RECORDER_FILE, [[CLEAR, ""], [SHOWN, `${SHOWN}${CLEAR}`]])).hooks).toEqual([...HOOKS.slice(0, 9), "useEffect after"]);
+    expect(placesOf(mutated(RECORDER_FILE, [[SHOWN, ""], ["  if (tidy) {\n", `${SHOWN}  if (tidy) {\n`]])).box).toEqual([`${BOX_CALL} before`]);
   });
 });

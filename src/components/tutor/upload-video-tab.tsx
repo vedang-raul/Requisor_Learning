@@ -13,9 +13,11 @@
 // picker in every frame but U6 i, so a button in any frame can open it. 3.2d2 adds U4's Replace video and
 // Remove, U5's Replace video, which asks U6 m before the picker opens, U6 g, U6 b after processing and U6 k,
 // and U5b's line and Cancel in U4 beside a ready live video; a ref holds what the picker's next file is for.
+// 3.2d4 adds U5's Remove and the card that stands in for U5 until the save (removing-video-card.tsx).
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import type { KeptContent } from "@/lib/courses/lesson-video";
 import type { ChosenVideo } from "@/lib/uploads/choose-video";
 import type { UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
@@ -60,6 +62,12 @@ export type UploadVideoTabProps = {
   readonly onDismiss: (assetId: string) => void;
   /** A Cancel's DELETE is out, so Retry and Cancel upload wait for its answer. */
   readonly discarding: boolean;
+  /** Remove is chosen (plan task 3.2d4): the lines of the card that stands in for U5 until the save, the first in bold; null otherwise. */
+  readonly removing: readonly string[] | null;
+  /** U5's Remove: the wizard asks, then marks the save. Nothing is removed until then. Not U4's Remove, which is onRemove. */
+  readonly onRemoveVideo: () => void;
+  /** Keep the video on that card: the undo, which waits as U5's buttons do. */
+  readonly onKeepVideo: () => void;
   /** U6 m's question, which Replace video asks before the picker opens; true to replace. */
   readonly askReplace: () => Promise<boolean>;
   /** A file picked to replace the lesson's video: the pending upload it replaces, if any, and whether U6 m has asked. */
@@ -101,18 +109,18 @@ const TONES: Readonly<Record<Tone, string>> = {
   amber: "rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900",
 };
 
-const STEP_PREFIX: Readonly<Record<StepState, string>> = {
+export const STEP_PREFIX: Readonly<Record<StepState, string>> = {
   done: PROCESSING_FRAME.done,
   active: PROCESSING_FRAME.inProgress,
   todo: PROCESSING_FRAME.notStarted,
 };
 
-const CHIP = "rounded-full px-2 py-0.5 text-xs font-medium";
-const BOX = "rounded-2xl border border-border bg-white p-4";
-const THUMB = "relative flex h-16 w-28 shrink-0 items-center justify-center rounded-lg";
+export const CHIP = "rounded-full px-2 py-0.5 text-xs font-medium";
+export const BOX = "rounded-2xl border border-border bg-white p-4";
+export const THUMB = "relative flex h-16 w-28 shrink-0 items-center justify-center rounded-lg";
 
 /** A role=alert card: its first line in bold, then the others, then its buttons. */
-function alertCard(tone: Tone, [title, ...rest]: readonly string[], actions: ReactNode = null): ReactNode {
+export function alertCard(tone: Tone, [title, ...rest]: readonly string[], actions: ReactNode = null): ReactNode {
   return (
     <div role="alert" className={TONES[tone]}>
       <div className="flex items-start gap-3">
@@ -214,7 +222,7 @@ function offView(hintId: string): ReactNode {
 }
 
 /** The file's name, when known, beside the frame's chip, and its size and length line, when either is known. */
-function fileHead(fileName: string | null, chip: ReactNode, line: string): ReactNode {
+export function fileHead(fileName: string | null, chip: ReactNode, line: string): ReactNode {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -226,10 +234,10 @@ function fileHead(fileName: string | null, chip: ReactNode, line: string): React
   );
 }
 
-const primaryChip = (text: string): ReactNode => <span className={`${CHIP} bg-primary/10 text-primary`}>{text}</span>;
+export const primaryChip = (text: string): ReactNode => <span className={`${CHIP} bg-primary/10 text-primary`}>{text}</span>;
 
 /** U2's bar, read out as the upload's progress under the frame's label; U6 d draws it amber, at what the server holds. */
-function progressBar(percent: number, fill: string, label: string): ReactNode {
+export function progressBar(percent: number, fill: string, label: string): ReactNode {
   return (
     <div role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label={label} className="mt-3 h-2 overflow-hidden rounded-full bg-zinc-100">
       <div className={`h-full rounded-full ${fill}`} style={{ width: `${percent}%` }} />
@@ -238,7 +246,7 @@ function progressBar(percent: number, fill: string, label: string): ReactNode {
 }
 
 /** A line on what learners keep, at the foot of the video's box, read out as a status; nothing for none. */
-function keptNote(line: string | null): ReactNode {
+export function keptNote(line: string | null): ReactNode {
   if (line === null) return null;
   return <p role="status" className="mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-zinc-800">{line}</p>;
 }
@@ -267,7 +275,7 @@ function uploadingView(upload: UploadEntry, props: UploadVideoTabProps): ReactNo
   );
 }
 
-function stepIcon(state: StepState): ReactNode {
+export function stepIcon(state: StepState): ReactNode {
   if (state === "done") return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />;
   if (state === "active") return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />;
   return <Circle className="h-4 w-4 shrink-0 text-zinc-300" aria-hidden="true" />;
@@ -321,8 +329,9 @@ function processingView(frame: Extract<UploadTabFrame, { readonly kind: "process
 
 /**
  * U5. The badge is for the eye, so the thumbnail is hidden and the length line reads it out. Replace video
- * after the file head, for a new upload that replaces the live video once ready; after the file block, the
- * line asking for the save that switches a text or code lesson. No Preview, Edit video or Remove yet.
+ * after the file head, for a new upload that replaces the live video once ready, then Remove, which acts at
+ * the save, after the wizard's question; after the file block, the line asking for the save that switches a
+ * text or code lesson. No Preview or Edit video yet.
  */
 function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly kind: "ready" }>, props: UploadVideoTabProps, picker: Picker): ReactNode {
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
@@ -338,6 +347,9 @@ function readyView({ fileName, durationMs }: Extract<UploadTabFrame, { readonly 
           <div className="mt-3 flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="outline" disabled={props.busy || props.discarding} onClick={() => picker.replaceVideo(null)}>
               {VIDEO_BUTTONS.replace}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={props.busy || props.discarding} onClick={() => props.onRemoveVideo()}>
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{VIDEO_BUTTONS.remove}
             </Button>
           </div>
           {!props.lessonPublished && <p className="mt-2 text-xs text-zinc-500">{READY_FRAME.whenPublished}</p>}
@@ -442,7 +454,7 @@ function frameView(frame: Exclude<UploadTabFrame, { readonly kind: "off" }>, pro
     case "processing":
       return processingView(frame, props, picker);
     case "ready":
-      return readyView(frame, props, picker);
+      return props.removing === null ? readyView(frame, props, picker) : removingVideoCard(frame, props.removing, props.onKeepVideo, props.busy || props.discarding);
     case "failed":
       return failedView(frame, props, picker);
     case "tooLong":

@@ -30,26 +30,31 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   already sent, and Cancel upload. It also says when the server refused the file once it was
   sent, or when a newer video replaced the upload. A video that failed to process can be tried
   again. A video can be replaced, after a question when learners would switch, and one still
-  processing can be removed. When another upload for the lesson is waiting, the tab asks before
-  replacing it. A video found to be too long while processing says so. While a lecture video
-  uploads, closing or reloading the tab, or a link that loads a new page, first brings up the
-  browser's own "Leave site?" warning (on desktop browsers; iPhone and iPad Safari never show
-  it). Logging out from the menu still stops the upload without asking. While a lesson's uploaded
-  video is still uploading or processing, saving the lesson keeps what learners see now, its
-  YouTube video or its text, and the Upload video tab says so. Once the video is ready, the tab
-  asks for one more save, which switches a text or code lesson to the video. A ready uploaded
-  video counts as the lesson's video when publishing; while a lesson's first video is still on
-  its way, the publish step shows "Video (still processing)" and asks for the lesson to be saved
-  as a draft until it is ready. A video upload counts as activity, so you stay signed in while it
-  sends, for up to 4 hours 30 minutes after you last used the page. With lecture video on, the
-  recorder adds a take to the lesson itself: after Stop, "Use this take for the lesson" uploads
-  it from the recorder's tab, first asking "Replace the current video?" when the lesson already
-  has one, and shows how far the upload has got until it is uploaded. Opening the recorder for a
-  new lesson saves the lesson as a draft. While a take isn't uploaded, closing or reloading the
-  recorder's tab brings up the browser's own "Leave site?" warning. The Record tab no longer
-  lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to tidy up or
-  trim; trimming a take comes back with the editor. With lecture video off, step 2, the recorder
-  and the publish step look and save as before. No database change.
+  processing can be removed. Removing a lesson's uploaded video asks first and takes effect when
+  the lesson is saved; until then, Keep the video undoes it. When another upload for the lesson
+  is waiting, the tab asks before replacing it. A video found to be too long while processing
+  says so. While a lecture video uploads, closing or reloading the tab, or a link that loads a
+  new page, first brings up the browser's own "Leave site?" warning (on desktop browsers; iPhone
+  and iPad Safari never show it). Logging out from the menu still stops the upload without
+  asking. While a lesson's uploaded video is still uploading or processing, saving the lesson
+  keeps what learners see now, its YouTube video or its text, and the Upload video tab says so.
+  Once the video is ready, the tab asks for one more save, which switches a text or code lesson
+  to the video. A ready uploaded video counts as the lesson's video when publishing; while a
+  lesson's first video is still on its way, the publish step shows "Video (still processing)" and
+  asks for the lesson to be saved as a draft until it is ready. A video upload counts as
+  activity, so you stay signed in while it sends, for up to 4 hours 30 minutes after you last
+  used the page. With lecture video on, the recorder adds a take to the lesson itself: after
+  Stop, "Use this take for the lesson" uploads it from the recorder's tab, first asking "Replace
+  the current video?" when the lesson already has one, and shows how far the upload has got until
+  it is uploaded. Opening the recorder for a new lesson saves the lesson as a draft. While a take
+  isn't uploaded, closing or reloading the recorder's tab brings up the browser's own "Leave
+  site?" warning. The Record tab no longer lists the YouTube steps, and the lesson's tab no
+  longer gets a copy of the take to tidy up or trim; trimming a take comes back with the editor.
+  The Record tab then shows the lesson's recording as the Upload video tab shows a file: while it
+  uploads from the recorder's tab, how much the server has, then its processing and the ready
+  video, each with Record again. In a course that is still an unsaved AI draft, the recorder is
+  off until the course is saved. With lecture video off, step 2, the recorder and the publish
+  step look and save as before. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now

@@ -46,8 +46,8 @@ function propsWith(over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps
   return {
     frame: CHOOSE, limits: LIMITS, now: T + 205_000, draftMade: false, lessonPublished: false, keeps: null, seconds: 2538,
     onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
-    discarding: false, askReplace: jest.fn(async () => true), onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(),
-    onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
+    discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
+    onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
   };
 }
 
@@ -246,14 +246,14 @@ describe("the Upload video tab", () => {
     const ready = READY;
     const markup = markupOf(propsWith({ frame: ready }));
     // The badge on the thumbnail is for the eye; the length line reads it out.
-    expect(textOf(markup)).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace, READY_FRAME.whenPublished].join(" "));
+    expect(textOf(markup)).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove, READY_FRAME.whenPublished].join(" "));
     expect(markup).toMatch(/aria-hidden="true"><svg[^>]*lucide-play/);
     expect(markup).toMatch(/emerald[^"]*">Ready</);
     // A published lesson leaves the line out, and nothing unknown is drawn.
-    expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace].join(" "));
-    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(`${READY_FRAME.chip} ${VIDEO_BUTTONS.replace}`);
-    // Preview and Edit video come with later work, and U5's Remove with 3.2d4.
-    expect(markup).not.toMatch(/1080p|Preview|Edit video|Remove/);
+    expect(textOf(markupOf(propsWith({ frame: ready, lessonPublished: true })))).toBe(["42:18", "week-3-supply-chains.mp4", READY_FRAME.chip, "42:18", VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove].join(" "));
+    expect(textOf(markupOf(propsWith({ frame: { kind: "ready", fileName: null, durationMs: null }, lessonPublished: true })))).toBe(`${READY_FRAME.chip} ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove}`);
+    // Preview and Edit video come with later work.
+    expect(markup).not.toMatch(/1080p|Preview|Edit video/);
   });
 
   it("U4 says what learners keep, under the steps", () => {
@@ -474,7 +474,7 @@ describe("the Upload video tab", () => {
     expect([VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove].map((name) => propsOf(buttonNamed(tree, name)).disabled)).toEqual([false, false]);
     // U5: Replace video after the file head, before "Learners can watch it once the lesson is published.", waiting as U4's does.
     const ready = markupOf(propsWith({ frame: READY }));
-    expect(textOf(ready)).toContain(`42:18 ${VIDEO_BUTTONS.replace} ${READY_FRAME.whenPublished}`);
+    expect(textOf(ready)).toContain(`42:18 ${VIDEO_BUTTONS.replace} ${VIDEO_BUTTONS.remove} ${READY_FRAME.whenPublished}`);
     expect(propsOf(buttonNamed(treeOf(propsWith({ frame: READY })), VIDEO_BUTTONS.replace))).toMatchObject({ variant: "outline", size: "sm", disabled: false });
     expect(propsOf(buttonNamed(treeOf(propsWith({ frame: READY, busy: true })), VIDEO_BUTTONS.replace)).disabled).toBe(true);
   });

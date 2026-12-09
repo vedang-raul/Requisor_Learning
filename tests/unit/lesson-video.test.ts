@@ -3,7 +3,8 @@
 // wizard asks lessonVideoSave once per render and every line that needs the answer reads it, so the rules
 // are tested here; tutor-lesson-video-wiring.test.ts pins the page's lines. Lessons are built as course
 // reads give them and statuses as the uploads provider keeps them, all made up: nothing calls the network.
-// Plan task 3.3a: with lecture video on, the Record tab saves as the Upload tab does.
+// Plan task 3.3a: with lecture video on, the Record tab saves as the Upload tab does. Plan task 3.2d4a: a save that
+// removes the lesson's uploaded video sends removeVideo, and that video stops counting.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PictureLesson } from "@/lib/courses/lesson-list-video";
@@ -59,8 +60,8 @@ const DOCUMENT: Content = { ...EMPTY, bodyFileUrl: FILE_URL };
 const STARTER: Content = { ...EMPTY, starterCode: "  print(1)  ", language: "javascript" };
 
 const input = (over: Partial<LessonVideoInput> = {}): LessonVideoInput => ({
-  tab: "upload", uploadOn: true, allowUploads: true, saved: null, entry: null, answeredSince: 0, detectedId: null, onItsWay: false, content: EMPTY,
-  ...over,
+  tab: "upload", uploadOn: true, allowUploads: true, saved: null, entry: null, answeredSince: 0, detectedId: null, onItsWay: false, remove: false,
+  content: EMPTY, ...over,
 });
 const save = (over: Partial<LessonVideoInput> = {}) => lessonVideoSave(input(over));
 /** A case as its failure names it. */
@@ -309,7 +310,7 @@ describe("what a lesson save sends for its video", () => {
   });
 
   it("in a course that can't take uploads yet (an unsaved AI draft), the Record tab saves as the link tab, as before 3.3a", () => {
-    // Its Record tab still teaches the YouTube path (the recorder's link names no lesson), so a link and a transcript
+    // With lecture video on its Record tab is off (plan task 3.3b), so its save stays a link save: a link and a transcript
     // typed in the link tab are saved from Record too. The Upload tab keeps 3.2c's rule there: it says uploads are off.
     const cases = [null, YOUTUBE, READING, UPLOADED].flatMap((lesson) => [null, LIVE, PROCESSING].flatMap((entry) => [null, TYPED_ID].flatMap((detectedId) =>
       [false, true].map((onItsWay) => ({ saved: lesson, entry, detectedId, onItsWay, uploadOn: true, allowUploads: false })))));
@@ -372,6 +373,99 @@ describe("what a lesson save sends for its video", () => {
       return [upload, kept];
     })).toEqual(TABS.map((tab) => [tab === "text" || tab === "code" ? null : { source: "file" }, "ready"]));
     expect(TABS.map((tab) => save({ tab, saved: YOUTUBE, entry: LIVE, content: NOTES }).keeps)).toEqual(TABS.map(() => null));
+  });
+
+  it("with lecture video off, a removal changes nothing", () => {
+    // Remove shows only with lecture video on, so the wizard marks none with it off; the save ignores one all the same.
+    for (const tab of TABS) {
+      const given = { tab, uploadOn: false, saved: UPLOADED, entry: LIVE, detectedId: TYPED_ID };
+      const removed = save({ ...given, remove: true });
+      expect([tab, removed]).toEqual([tab, save({ ...given, remove: false })]);
+      expect([tab, Object.hasOwn(removed.lesson, "removeVideo")]).toEqual([tab, false]);
+    }
+  });
+
+  it("Remove on the Upload tab: the save sends removeVideo and the placeholder, never the saved YouTube id, and the video stops counting", () => {
+    // A YouTube lesson whose upload went live, and an uploaded-video lesson: once the video is removed neither has one,
+    // so the save sends no id the upload had replaced (plan 1060), step 2 is unmet (plan 1065), the transcript goes, and
+    // no line says what learners keep.
+    for (const lesson of [YOUTUBE, UPLOADED]) {
+      const removed = save({ saved: lesson, entry: LIVE, remove: true });
+      expect([lesson.youtubeId, removed]).toEqual([lesson.youtubeId, {
+        choice: "upload",
+        lesson: { format: "video", youtubeId: PLACEHOLDER_VIDEO, body: undefined, bodyFileUrl: undefined, starterCode: undefined, language: undefined, removeVideo: true },
+        upload: null,
+        contentOk: false,
+        transcript: "clear",
+        row: { label: W.none, waiting: false },
+        refusal: W.refused,
+        keeps: null,
+      }]);
+      expect(Object.keys(removed.lesson).sort()).toEqual(["body", "bodyFileUrl", "format", "language", "removeVideo", "starterCode", "youtubeId"]);
+    }
+    // Without Remove, the same save counts the upload.
+    expect(save({ saved: YOUTUBE, entry: LIVE })).toMatchObject({ upload: { source: "file" }, contentOk: true, row: { label: W.uploaded, waiting: false } });
+  });
+
+  it("a text or code lesson keeps its text when its video is removed", () => {
+    // Its ready video waited for the save that would switch the lesson to it (U5's line); removed instead, the lesson
+    // saves as it is, from the Upload tab too.
+    expect(save({ saved: READING, entry: LIVE, content: NOTES, remove: true })).toMatchObject({
+      lesson: { format: "reading", youtubeId: "", body: "Notes for learners", removeVideo: true }, upload: null, contentOk: true,
+      row: { label: W.text, waiting: false }, keeps: null,
+    });
+    expect(save({ saved: CODE, entry: LIVE, content: STARTER, remove: true })).toMatchObject({
+      lesson: { format: "code-tutorial", youtubeId: "", starterCode: "print(1)", language: "javascript", removeVideo: true }, upload: null, contentOk: true,
+      row: { label: W.code, waiting: false }, keeps: null,
+    });
+  });
+
+  it("after a removal, each tab's save counts only its own content, and never waits for a video on its way", () => {
+    // The link tab with a typed link: that link is the lesson's video now, so the box's transcript is sent again.
+    const linked = { saved: UPLOADED, entry: LIVE, detectedId: TYPED_ID, remove: true };
+    expect(save({ ...linked, tab: "youtube" })).toMatchObject({
+      choice: "link", lesson: { format: "video", youtubeId: TYPED_ID, removeVideo: true }, upload: null, contentOk: true, transcript: "send",
+      row: { label: W.youtube, waiting: false },
+    });
+    // With no link, step 2 is unmet and never waits: the video on its way goes with the save too (U7's unmet message).
+    const unlinked = { saved: PLACEHOLDER, entry: PROCESSING, onItsWay: true, remove: true };
+    expect(save({ ...unlinked, tab: "youtube" })).toMatchObject({ contentOk: false, row: { label: W.none, waiting: false }, refusal: W.refused });
+    // AI video fills the link, so it saves as the link tab does.
+    for (const given of [linked, unlinked]) expect(save({ ...given, tab: "ai" })).toEqual(save({ ...given, tab: "youtube" }));
+    // Text and code saves send their own format, as today, with the order beside it.
+    expect(save({ tab: "text", saved: UPLOADED, entry: LIVE, content: NOTES, remove: true })).toMatchObject({
+      lesson: { format: "reading", youtubeId: "", body: "Notes for learners", removeVideo: true }, upload: null, contentOk: true, transcript: "clear",
+    });
+    expect(save({ tab: "code", saved: UPLOADED, entry: LIVE, content: STARTER, remove: true })).toMatchObject({
+      lesson: { format: "code-tutorial", youtubeId: "", starterCode: "print(1)", removeVideo: true }, upload: null, contentOk: true, transcript: "clear",
+    });
+    // Record makes an upload save where the course takes uploads, so it sends the placeholder; where it doesn't, it
+    // makes a link save, which sends the typed link.
+    const recorded = { tab: "edit" as const, saved: YOUTUBE, entry: LIVE, detectedId: TYPED_ID, remove: true };
+    expect(save(recorded)).toMatchObject({ choice: "upload", lesson: { format: "video", youtubeId: PLACEHOLDER_VIDEO, removeVideo: true }, upload: null, contentOk: false });
+    expect(save({ ...recorded, allowUploads: false })).toMatchObject({
+      choice: "link", lesson: { format: "video", youtubeId: TYPED_ID, removeVideo: true }, upload: null, contentOk: true,
+    });
+  });
+
+  it("removeVideo is sent only by a save that removes the video", () => {
+    const cases = TABS.flatMap((tab) => [null, YOUTUBE, READING, UPLOADED].flatMap((lesson) =>
+      [UNREAD, LIVE, PROCESSING].map((entry) => input({ tab, saved: lesson, entry }))));
+    expect(cases).toHaveLength(72);
+    // The key is absent, not false or undefined: the course save reads it as an order for that save.
+    expect(cases.filter((given) => Object.hasOwn(lessonVideoSave(given).lesson, "removeVideo")).map(named)).toEqual([]);
+  });
+
+  it("a lesson saved with removeVideo no longer counts the course read's ready video", () => {
+    // The form's copy after a save that removed the video, when its quiz or rubric save then failed and the form stayed
+    // open: it keeps the course read's media, beside the order that save carried. The read from before the save still
+    // says live and ready; counted, a lesson with no video could be published.
+    const removed = { ...UPLOADED, removeVideo: true };
+    expect(save({ saved: removed, entry: LIVE, answeredSince: T + 1 })).toMatchObject({ upload: null, contentOk: false, row: { label: W.none, waiting: false } });
+    // Without the order, that copy's media counts, as before.
+    expect(save({ saved: UPLOADED, entry: LIVE, answeredSince: T + 1 }).upload).toEqual({ source: null });
+    // A read sent since the save decides, as for any lesson: a video that went live after it counts again.
+    expect(save({ saved: removed, entry: LIVE, answeredSince: T })).toMatchObject({ upload: { source: "file" }, contentOk: true });
   });
 
   it("the words are U7's and today's, frozen, in an ASCII file", () => {

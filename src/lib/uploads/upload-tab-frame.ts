@@ -207,8 +207,10 @@ export function uploadTabFrame({ allowUploads, card, preparing, saving, savedLes
  * The tutor's own take still taking parts from the recorder's tab (plan task 3.3a, decision 2): a pending recording,
  * theirs, awaiting_upload or uploading, and not past its 3 days. Another tutor's reads as missing (the product
  * owner's Q10 ruling), and the recorder's tab holds the take's entry, so this tab knows it only from the status read.
+ * The Record tab's frame draws R2's box by it too (plan task 3.3b, record-tab-frame.ts), so the tab and the publish
+ * row can't disagree.
  */
-function recordingOnItsWay(status: LessonStatus | null): boolean {
+export function recordingOnItsWay(status: LessonStatus | null): boolean {
   const pending = status?.pending ?? null;
   return pending !== null && pending.source === "recording" && pending.mine && UNFINISHED.has(pending.status) && !pending.expired;
 }

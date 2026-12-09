@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Camera, CircleDot, Sparkles, Download, ExternalLink, Loader2, MonitorUp, Pause, Play, RotateCcw, Scissors, ScrollText, Square, Wand2, X, Youtube } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -916,14 +916,18 @@ export function VideoRecorder({
   );
 }
 
+/** The recorder's link as the launcher writes it: where it goes, and what tells the wizard it was opened. */
+export type RecorderLink = { readonly href: string; readonly onOpen: (() => void) | undefined };
+
 /**
  * The wizard's Record tab: opens the recorder in its own tab, and offers the optional tidy-up for what comes back. With
  * lecture video on, the wizard hands it the lesson's id: the link names the lesson, opening it tells the wizard, and the
- * YouTube steps go, as the take uploads from the recorder's tab (plan task 3.3a).
+ * YouTube steps go, as the take uploads from the recorder's tab (plan task 3.3a). The wizard also hands it a box for the
+ * lesson's recording, which it draws in the launcher's place (plan task 3.3b).
  */
 export function RecordStudio({
   lessonTitle, courseSlug, jobId, onJobChange, onReadyToLink, onVideoPosted, lessonDescription = "", lessonSection = "", lessonMinutes = null, courseTitle = "", aiNote = "",
-  lessonId, savedYoutube, onOpen,
+  lessonId, savedYoutube, onOpen, box,
 }: {
   lessonTitle: string;
   courseSlug: string;
@@ -945,6 +949,8 @@ export function RecordStudio({
   savedYoutube?: boolean;
   /** Called as the recorder opens from its link, so the wizard can save a never-saved lesson as a draft meanwhile. */
   onOpen?: () => void;
+  /** What to draw in the launcher's place, given the recorder's link. Null or undefined leaves the launcher; anything else takes its place, so false or "" would leave it bare. It runs after a return, so it calls no hooks. */
+  box?: (link: RecorderLink) => ReactNode;
 }) {
   // Links this tab to the recorder tab it opens.
   const [sessionId] = useState(() => Math.random().toString(36).slice(2) + Date.now().toString(36));
@@ -1005,30 +1011,35 @@ export function RecordStudio({
     );
   }
 
+  // The lesson's recording, the tab's off state or its card, when the wizard hands a box over: after every hook above.
+  const shown = box === undefined ? null : box({ href: recorderHref, onOpen });
+
   return (
     <div className="space-y-3">
-      <div className="space-y-3 rounded-xl border border-border bg-white p-4">
-        <p className="text-sm text-zinc-600">
-          Record your lesson in a full-screen recorder that opens in a new tab: just you on camera, or your screen with you in a corner bubble.
-          You can add a teleprompter script there too, or have AI draft one from this lesson&apos;s title and description.
-        </p>
-        <a
-          href={recorderHref} target="_blank" rel="opener" onClick={onOpen}
-          className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90"
-        >
-          <Camera className="h-4 w-4" />{received ? "Record again" : "Open the recorder"}<ExternalLink className="h-3.5 w-3.5 opacity-80" />
-        </a>
-        {lessonId === undefined && (
-          <>
-            <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-600">
-              <li>Record, then download the video from the recorder.</li>
-              <li>Upload it to your YouTube channel (public or unlisted).</li>
-              <li>Come back here and paste its YouTube link.</li>
-            </ol>
-            <Button type="button" size="sm" variant="outline" onClick={onReadyToLink}><Youtube className="h-4 w-4" />Paste the YouTube link</Button>
-          </>
-        )}
-      </div>
+      {shown ?? (
+        <div className="space-y-3 rounded-xl border border-border bg-white p-4">
+          <p className="text-sm text-zinc-600">
+            Record your lesson in a full-screen recorder that opens in a new tab: just you on camera, or your screen with you in a corner bubble.
+            You can add a teleprompter script there too, or have AI draft one from this lesson&apos;s title and description.
+          </p>
+          <a
+            href={recorderHref} target="_blank" rel="opener" onClick={onOpen}
+            className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90"
+          >
+            <Camera className="h-4 w-4" />{received ? "Record again" : "Open the recorder"}<ExternalLink className="h-3.5 w-3.5 opacity-80" />
+          </a>
+          {lessonId === undefined && (
+            <>
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-600">
+                <li>Record, then download the video from the recorder.</li>
+                <li>Upload it to your YouTube channel (public or unlisted).</li>
+                <li>Come back here and paste its YouTube link.</li>
+              </ol>
+              <Button type="button" size="sm" variant="outline" onClick={onReadyToLink}><Youtube className="h-4 w-4" />Paste the YouTube link</Button>
+            </>
+          )}
+        </div>
+      )}
 
       {received && (
         <div role="status" className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">

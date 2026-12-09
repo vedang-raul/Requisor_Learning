@@ -46,13 +46,16 @@ import { failedSaveOutcome, type LessonSaveOutcome } from "@/lib/courses/course-
 import { lessonVideoSave, transcriptToSave, LESSON_VIDEO_WORDS } from "@/lib/courses/lesson-video";
 import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
+import { recordTabVideo } from "@/components/tutor/record-tab-video";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
 import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
+import { recordCardOf, recordTabFrame, type RecordCard } from "@/lib/uploads/record-tab-frame";
 import {
   cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, renderSinceOf, replacesOf, savedYoutubeVideo, uploadTabFrame, uploadUnderWay, uploadsOf,
   videoTabFor, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 import { CHOOSE_FRAME, DISCARD_REFUSED, REPLACE_QUESTION, tryAgainLine } from "@/lib/uploads/upload-words";
+import { removeQuestion, removingLines, standingRemoval, uploadedVideoOf, type RemovalQuestion, type VideoRemoval } from "@/lib/uploads/video-removal";
 import { readVideoSeconds } from "@/lib/uploads/video-file";
 import { SubmissionSourceBadge } from "@/components/lesson/submission-source-badge";
 import type { SubmissionSource } from "@/lib/courses/submission-source";
@@ -1562,7 +1565,13 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const [discarding, setDiscarding] = useState(false);
   // While Try again's call is out, so the tab's buttons wait for its answer (plan task 3.2d2).
   const [tryingAgain, setTryingAgain] = useState(false);
+  // Remove chosen on U5, or (3.2d4b) a switch to another source confirmed: the next save removes the lesson's video, and
+  // nothing changes before it (plan task 3.2d4).
+  const [videoRemoval, setVideoRemoval] = useState<VideoRemoval | null>(null);
   const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
+  // The Record tab's card (plan task 3.3b): what a draft save that failed as the recorder opened left. Only the opener
+  // sets it; the tab's frame drops it once the lesson is saved.
+  const [recordCard, setRecordCard] = useState<RecordCard | null>(null);
   // What the pick that left the card was for, which the card's own pick carries on (plan task 3.2d2, decision 5): a
   // replacement's next file, after the browser refused one or the start found too many uploads, replaces the same
   // upload, and asks U6 m only if that replacement hadn't.
@@ -1733,13 +1742,17 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
 
   const step: WizardStep = WIZARD_STEPS[stepIndex].key;
   const detectedVideoId = format === "video" && youtubeId.trim() ? extractYouTubeId(youtubeId) : null;
+  // The lesson's uploaded video as the tab knows it, and the removal that still stands for it (plan task 3.2d4): read
+  // before the save's answer below, which sends removeVideo only for a removal that stands.
+  const uploadedVideo = uploadedVideoOf({ saved: savedLesson, coursePublished, uploadOn, allowUploads, entries, lesson: lessonEntry, renderSince, now: Date.now() });
+  const removal = standingRemoval(videoRemoval, uploadedVideo);
   const wasPublished = savedLesson !== null && savedLesson.published !== false;
   // What a save sends for the video, worked out once per render (plan task 3.2c): buildLesson, the link
   // check, the gate, the tracker, the refusal, step 2's publish row, the transcript and the tab all read it.
   const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });
   const video = lessonVideoSave({
     tab: videoMode, uploadOn, allowUploads, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, onItsWay: videoOnItsWay,
-    answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage }
+    remove: removal !== null, answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage }
   });
   // Steps 2 and 5 read the lesson's status while they show, step 5 for its publish row; a new lesson's reads
   // answer 404 until its draft is saved.
@@ -1755,6 +1768,14 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     const tab = videoTabFor(newestUpload(entries), lessonEntry.status);
     if (tab !== null) setVideoMode(tab);
   });
+  // A Remove that no longer stands, because another video is on its way or the video has gone, is dropped for good:
+  // it must never come back for a video added since.
+  useEffect(() => {
+    if (videoRemoval !== null && removal === null) setVideoRemoval(null);
+  });
+  // While a removal is marked, the lesson is watched on every step, not only steps 2 and 5: the wizard saves from
+  // each, and a Remove must lapse there too once another video is on its way.
+  useEffect(() => (watchLesson && videoRemoval !== null ? watchLesson(wizardLessonId) : undefined), [watchLesson, videoRemoval, wizardLessonId]);
   function pickTab(mode: VideoMode) {
     followedRef.current = true;
     setVideoMode(mode);
@@ -1996,17 +2017,30 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // Opening the recorder (plan task 3.3a, decision 9): its tab opens at once from the link, as a window opened after a
   // wait is blocked as a pop-up, while a never-saved lesson is saved as a draft for the take; the save buttons wait
   // meanwhile. A pick or a save already out makes the lesson itself. The recorder finds the lesson through its own
-  // reads, so a save that failed shows there as a lesson that can't be found.
+  // reads, so a save that failed shows there as a lesson that can't be found, and on the Record tab as U6 j's card,
+  // from the outcome kept here (plan task 3.3b). The card's Try again comes back through here, so it opens no tab,
+  // and the card stays up, its button waiting, while that save is out.
   async function openRecorder() {
     if (!needsDraft || !uploadOn || !allowUploads || preparing || saving) return;
     setPreparing(true);
-    await saveDraft(null);
-    if (openRef.current) setPreparing(false);
+    const outcome = await saveDraft(null);
+    if (!openRef.current) return;
+    setPreparing(false);
+    setRecordCard(recordCardOf(outcome));
   }
   // U6 m's question, as the app's confirm box, Cancel first. Replace video asks it before its picker opens (plan
   // task 3.2d2), and any other pick asks it only when learners would switch from a video (S1), so once per pick.
   const askToReplace = () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel });
   const pickAsk = lessonHasVideo(savedLesson, lessonEntry?.status ?? null) ? askToReplace : null;
+  // Remove's box and (3.2d4b) the switch's, as the app's confirm box, Cancel first (plan task 3.2d4): the words and
+  // the style come with the question.
+  const askRemoval = (question: RemovalQuestion) => askConfirm(question.message, { title: question.title, confirmLabel: question.confirm, cancelLabel: question.cancel, danger: question.danger });
+  // U5's Remove: nothing is removed until the save, and Keep the video on the card undoes it before then.
+  async function askRemove() {
+    if (!(await askRemoval(removeQuestion(uploadedVideo))) || !openRef.current) return;
+    setVideoRemoval("remove");
+  }
+  const keepVideo = () => setVideoRemoval(null);
   // A pick, or U6 j's Try again: one at a time and never while the page saves, so no draft goes beside another
   // save from this tab, clearing the last card and red line first. A refused start with no card of its
   // own goes to the wizard's red line. The caller says what the pick replaces, and whether U6 m has asked about
@@ -2072,6 +2106,11 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
     setFormError(tryAgainLine(outcome, Date.now()));
   }
 
+  // A save that removed the video went through (plan task 3.2d4): the mark is spent, so a later save from this form
+  // removes nothing more.
+  function videoRemoved() {
+    setVideoRemoval(null);
+  }
   function save(published: boolean) {
     try {
       if (quizOn && !allowUploads) throw new Error("Save the course first, then add the quiz.");
@@ -2092,6 +2131,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
         // lesson whose quiz or rubric save then fails makes no second draft, and its header follows the save.
         setSavedHere(built);
         setSavedAt(Date.now());
+        if (built.removeVideo === true) videoRemoved();
         if (transcriptChanged) {
           await fetch("/api/tutor/lessons/transcript/", {
             method: "PUT", headers: { "Content-Type": "application/json" },
@@ -2311,6 +2351,13 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onJobChange={setEditJobId}
                     onReadyToLink={() => pickTab("youtube")}
                     onVideoPosted={(videoId) => { setYoutubeId(videoId); pickTab("youtube"); }}
+                    // With lecture video on, a box takes the launcher's place (plan task 3.3b): the lesson's recording as the
+                    // uploads provider last read it, the off state in an unsaved AI-draft course, or a failed draft's card.
+                    box={uploadOn ? (link) => recordTabVideo({
+                      frame: recordTabFrame({ allowUploads, savedLesson: savedLesson !== null, card: recordCard, lesson: lessonEntry }),
+                      link, draftMade, lessonPublished: wasPublished, keeps: video.keeps, busy: busy || tryingAgain, discarding,
+                      onRemove: (assetId) => void cancelUpload(assetId), onRetryDraft: () => void openRecorder(), onReload: () => void onReloadCourse?.()
+                    }) : undefined}
                   />
                 )}
                 {videoMode === "upload" && uploadOn && (
@@ -2329,6 +2376,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onCancelUpload={(assetId) => void cancelUpload(assetId)}
                     onDismiss={dismissUpload}
                     discarding={discarding}
+                    removing={removal === "remove" ? removingLines(uploadedVideo) : null}
+                    onRemoveVideo={() => void askRemove()}
+                    onKeepVideo={keepVideo}
                     askReplace={askToReplace}
                     onReplaceFile={replaceFile}
                     onReplaceOther={replaceOtherFile}

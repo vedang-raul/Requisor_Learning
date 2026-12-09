@@ -7,14 +7,15 @@
 // ended (U6 h, U6 l and the composed cards), whose pick replaces it. 3.2d2 draws a failed video (U6 g), one
 // found too long while processing (U6 b), a Try again's render until a read since (U4), U6 k's card, U4's
 // Remove for the upload's owner only, and asks U6 m only when learners would switch. 3.3a counts the tutor's own take
-// uploading from the recorder tab as on its way, and splits lessonHasVideo into its saved and status halves.
+// uploading from the recorder tab as on its way, and splits lessonHasVideo into its saved and status halves. 3.3b
+// exports that take's rule, recordingOnItsWay, for the Record tab's frame.
 import type { StopReason } from "@/lib/media/upload-answers";
 import type { ChooseOutcome } from "@/lib/uploads/choose-video";
 import type { LessonEntry, LessonStatus, LiveVideo, PendingUpload, UploadEntry, UploadsState } from "@/lib/uploads/types";
 import type { Lesson } from "@/lib/types";
 import {
-  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, renderSinceOf, replacesOf, savedYoutubeVideo, statusHasVideo,
-  uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor, type FrameInput, type UploadCard,
+  cardOf, filledDuration, lessonEntryOf, lessonHasVideo, newestUpload, processingSteps, recordingOnItsWay, renderSinceOf, replacesOf, savedYoutubeVideo,
+  statusHasVideo, uploadTabFrame, uploadUnderWay, uploadsOf, videoTabFor, type FrameInput, type UploadCard,
 } from "@/lib/uploads/upload-tab-frame";
 
 const T = Date.UTC(2026, 11, 5, 12, 0, 0);
@@ -352,6 +353,31 @@ describe("the Upload video tab's frame", () => {
     ];
     expect(notOnItsWay.map(([name, lesson]) => [name, under({ lesson })])).toEqual(notOnItsWay.map(([name]) => [name, false]));
     expect(under({ allowUploads: false, lesson: take() })).toBe(false);
+  });
+
+  it("recordingOnItsWay is the tutor's own take, still taking parts, inside its 3 days", () => {
+    // Exported for the Record tab's frame (plan task 3.3b), which draws R2's box by the very rule the publish row counts a
+    // take by. It reads the status alone: a pending recording, the tutor's own, awaiting_upload or uploading, not expired.
+    const take = (over: Partial<PendingUpload> = {}): LessonStatus =>
+      statusOf(pending({ source: "recording", fileName: "pricing-bread-recording.webm", status: "uploading", uploadedBytes: 1200, ...over }));
+    expect([recordingOnItsWay(take()), recordingOnItsWay(take({ status: "awaiting_upload", uploadedBytes: 0 }))]).toEqual([true, true]);
+    // Beside a live video too: the take is what is on its way.
+    expect(recordingOnItsWay(statusOf(pending({ source: "recording", status: "uploading" }), live()))).toBe(true);
+    const others: ReadonlyArray<readonly [string, LessonStatus | null]> = [
+      ["another tutor's", take({ mine: false })],
+      ["past its 3 days, uploading", take({ expired: true })],
+      ["past its 3 days, awaiting_upload", take({ status: "awaiting_upload", expired: true })],
+      ["a file's", take({ source: "file", fileName: "lecture.mp4" })],
+      ["uploaded", take({ status: "uploaded" })],
+      ["processing", take({ status: "processing" })],
+      ["failed", take({ status: "failed" })],
+      ["rejected", take({ status: "rejected" })],
+      ["quarantined", take({ status: "quarantined" })],
+      ["nothing pending", statusOf(null)],
+      ["a live recording alone", statusOf(null, live({ source: "recording" }))],
+      ["no read", null],
+    ];
+    expect(others.map(([name, status]) => [name, recordingOnItsWay(status)])).toEqual(others.map(([name]) => [name, false]));
   });
 
   it("filledDuration fills from the video unless the tutor typed", () => {

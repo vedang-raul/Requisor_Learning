@@ -3,9 +3,10 @@
 // U5 and U7 in the upload mock). Before a lesson's uploaded video is live, a save from the Upload tab
 // keeps what learners see now, its saved YouTube video, text or code; once the video is ready, that
 // save switches the lesson to it (the mocks' decision 9). The publish gate counts a ready uploaded video,
-// and a first video still on its way doesn't count (decision 2). With lecture video off, every answer is
-// today's. Jest renders no page, so the rules live here: the wizard calls lessonVideoSave once per
-// render, and every line that needs the answer reads that one result.
+// and a first video still on its way doesn't count (decision 2). A chosen Remove, or a confirmed switch to
+// another source, has the save send removeVideo, and the video stops counting from then (plan task 3.2d4).
+// With lecture video off, every answer is today's. Jest renders no page, so the rules live here: the wizard
+// calls lessonVideoSave once per render, and every line that needs the answer reads that one result.
 import { playsUploadedVideo, type PictureLesson } from "@/lib/courses/lesson-list-video";
 import type { UploadSource } from "@/lib/media/types";
 import type { Lesson } from "@/lib/types";
@@ -34,17 +35,20 @@ export type VideoContent = {
   readonly language: NonNullable<Lesson["language"]>;
 };
 
+/** The lesson as saved, with the order its last save from this form carried: removeVideo means that save removed its uploaded video. */
+export type SavedLesson = PictureLesson & Pick<Lesson, "removeVideo">;
+
 export type LessonVideoInput = {
   readonly tab: VideoTab;
   /** Lecture video is on and the uploads provider is ready: the wizard's uploadOn. */
   readonly uploadOn: boolean;
   /**
-   * The course can take uploads: false in a course that is still an unsaved AI draft, whose Record tab still
-   * teaches the YouTube path (the wizard's allowUploads).
+   * The course can take uploads (the wizard's allowUploads): false in an unsaved AI-draft course, whose Record tab is
+   * off with lecture video on (plan task 3.3b), so its save stays a link save and a link typed on the link tab is kept.
    */
   readonly allowUploads: boolean;
   /** The lesson as saved, as the course read gave it or the wizard saved it, or null for one never saved. */
-  readonly saved: PictureLesson | null;
+  readonly saved: SavedLesson | null;
   /** The lesson as the uploads provider last read it: a read that answered 200 or 404 sets sentAt, and a 404 sets missing. */
   readonly entry: Pick<LessonEntry, "status" | "sentAt" | "missing"> | null;
   /**
@@ -56,11 +60,20 @@ export type LessonVideoInput = {
   readonly detectedId: string | null;
   /** A first video is on its way: uploadUnderWay's answer. */
   readonly onItsWay: boolean;
+  /**
+   * Remove is chosen, or a switch to another source confirmed (plan task 3.2d4): the save removes the lesson's
+   * uploaded video, so that video no longer counts (plan 1060, 1065). Ignored with lecture video off.
+   */
+  readonly remove: boolean;
   readonly content: VideoContent;
 };
 
-/** The lesson's fields the save decides; buildLesson spreads them. It never sends removeVideo: that is 3.2d's. */
-export type VideoFields = Pick<Lesson, "format" | "youtubeId" | "body" | "bodyFileUrl" | "starterCode" | "language">;
+/**
+ * The lesson's fields the save decides; buildLesson spreads them. removeVideo is present, as true, only in a save
+ * that removes the video: the course save takes it as an order for that save and drops it (course-catalog.ts:378-379,
+ * :394).
+ */
+export type VideoFields = Pick<Lesson, "format" | "youtubeId" | "body" | "bodyFileUrl" | "starterCode" | "language" | "removeVideo">;
 
 /** A ready uploaded video in the save; the source is null when only the course read has said it is ready. */
 export type SaveUpload = { readonly source: UploadSource | null };
@@ -101,8 +114,8 @@ const isTextFormat = (format: Lesson["format"]): format is "reading" | "code-tut
 
 /**
  * The kind of save the tab makes. The Upload tab makes upload saves with lecture video on; the Record tab only
- * when the course can take uploads too, since an unsaved AI draft's Record tab still sends the tutor to the link
- * tab, and a link typed there is saved from Record as before.
+ * when the course can take uploads too: with lecture video on, an unsaved AI draft's Record tab is off (plan task
+ * 3.3b), so its save stays a link save, and a link typed on the link tab is kept.
  */
 function choiceOf(tab: VideoTab, uploadOn: boolean, allowUploads: boolean): VideoChoice {
   if (tab === "text" || tab === "code") return tab;
@@ -114,16 +127,19 @@ function choiceOf(tab: VideoTab, uploadOn: boolean, allowUploads: boolean): Vide
  * The lesson's ready uploaded video, with lecture video on only. A status read sent since answeredSince
  * that answered decides, a 404 meaning no video; before one has, the course read does, through 4.4's rule
  * (which reads video lessons only), with the source unknown. One definition, so the lists and the wizard agree.
+ * None once the save removes the video (plan task 3.2d4).
  */
-function readyUpload({ uploadOn, saved, entry, answeredSince }: Pick<LessonVideoInput, "uploadOn" | "saved" | "entry" | "answeredSince">): SaveUpload | null {
-  if (!uploadOn) return null;
+function readyUpload({ uploadOn, saved, entry, answeredSince }: Pick<LessonVideoInput, "uploadOn" | "saved" | "entry" | "answeredSince">, remove: boolean): SaveUpload | null {
+  if (!uploadOn || remove) return null;
   if (entry !== null && entry.sentAt !== null && entry.sentAt >= answeredSince) {
     // The store clears the status on a 404 (uploads-store.ts:86-87); missing wins over any status beside it all the same.
     const status = entry.missing ? null : entry.status;
     const live = status?.live ?? null;
     return live !== null && live.status === "ready" ? { source: live.source } : null;
   }
-  return saved !== null && playsUploadedVideo(saved) ? { source: null } : null;
+  // A form that stayed open after a save that removed the video (its quiz or rubric save failed) holds the saved
+  // lesson with removeVideo beside the course read's old media key: that video is gone, so it never counts.
+  return saved !== null && saved.removeVideo !== true && playsUploadedVideo(saved) ? { source: null } : null;
 }
 
 /**
@@ -131,13 +147,14 @@ function readyUpload({ uploadOn, saved, entry, answeredSince }: Pick<LessonVideo
  * is the lesson's then; before that it sends the lesson as saved, never a link typed since, so learners
  * keep what they have. A video lesson's saved id stands only when it is real.
  */
-function formatAndId(choice: VideoChoice, saved: PictureLesson | null, ready: SaveUpload | null, detectedId: string | null): { readonly format: Format; readonly youtubeId: string } {
+function formatAndId(choice: VideoChoice, saved: PictureLesson | null, ready: SaveUpload | null, detectedId: string | null, remove: boolean): { readonly format: Format; readonly youtubeId: string } {
   if (choice === "text") return { format: "reading", youtubeId: "" };
   if (choice === "code") return { format: "code-tutorial", youtubeId: "" };
   if (choice === "link") return { format: "video", youtubeId: detectedId ?? PLACEHOLDER_VIDEO };
   if (ready !== null || saved === null) return { format: "video", youtubeId: PLACEHOLDER_VIDEO };
   if (isTextFormat(saved.format)) return { format: saved.format, youtubeId: "" };
-  return { format: "video", youtubeId: isPlaceholder(saved.youtubeId) ? PLACEHOLDER_VIDEO : saved.youtubeId };
+  // After a removal the lesson has no video, never the saved YouTube id the upload had replaced (plan 1060).
+  return { format: "video", youtubeId: remove || isPlaceholder(saved.youtubeId) ? PLACEHOLDER_VIDEO : saved.youtubeId };
 }
 
 /**
@@ -167,11 +184,13 @@ function hasContent(lesson: VideoFields, upload: SaveUpload | null): boolean {
  * What the save does with the transcript, the one place this rule lives (plan 1061's "only with a real
  * YouTube id" gives way to it). Learners watch a ready upload, so a YouTube transcript would mislead the
  * assistant; the Upload tab has no box, and before go-live its save keeps the saved video, so its
- * transcript too. Text and code saves clear it, as today; a link save sends the box's text.
+ * transcript too. Text and code saves clear it, as today; a link save sends the box's text. An upload-choice save
+ * that removes the video clears it, as the lesson has no video left (plan task 3.2d4).
  */
-function transcriptRule(choice: VideoChoice, format: Format, upload: SaveUpload | null): TranscriptRule {
+function transcriptRule(choice: VideoChoice, format: Format, upload: SaveUpload | null, remove: boolean): TranscriptRule {
   if (format !== "video" || upload !== null) return "clear";
-  return choice === "upload" ? "keep" : "send";
+  if (choice === "upload") return remove ? "clear" : "keep";
+  return "send";
 }
 
 /** A met row's label: a ready upload wins over a typed link, because learners watch the upload. */
@@ -185,14 +204,15 @@ function metLabel(format: Format, upload: SaveUpload | null): string {
 /**
  * Step 2's publish row and the refusal (U7). The row waits, with the processing message, only for a video
  * save with a first video on its way; a text or code save of a video lesson unlinks its upload
- * (lesson-media.ts:227), so it never waits. With lecture video off, today's words.
+ * (lesson-media.ts:227), so it never waits. Nor does a save that removes the video, which takes the one on its
+ * way with it (plan task 3.2d4). With lecture video off, today's words.
  */
-function rowAndRefusal(input: LessonVideoInput, format: Format, upload: SaveUpload | null, contentOk: boolean): Pick<LessonVideoSave, "row" | "refusal"> {
+function rowAndRefusal(input: LessonVideoInput, format: Format, upload: SaveUpload | null, contentOk: boolean, remove: boolean): Pick<LessonVideoSave, "row" | "refusal"> {
   if (!input.uploadOn) {
     const label = contentOk ? (format === "video" ? WORDS.youtube : WORDS.text) : WORDS.none;
     return { row: { label, waiting: false }, refusal: WORDS.refusedOff };
   }
-  const waiting = format === "video" && input.onItsWay && !contentOk;
+  const waiting = format === "video" && input.onItsWay && !remove && !contentOk;
   const label = contentOk ? metLabel(format, upload) : waiting ? WORDS.processing : WORDS.none;
   return { row: { label, waiting }, refusal: waiting ? WORDS.stillProcessing : WORDS.refused };
 }
@@ -213,10 +233,12 @@ function keptContent(uploadOn: boolean, saved: PictureLesson | null, ready: Save
 
 /** What a save from the wizard sends for the lesson's video, and what the gate, the row and the tab read from it. */
 export function lessonVideoSave(input: LessonVideoInput): LessonVideoSave {
+  const remove = input.uploadOn && input.remove;
   const choice = choiceOf(input.tab, input.uploadOn, input.allowUploads);
-  const ready = readyUpload(input);
-  const head = formatAndId(choice, input.saved, ready, input.detectedId);
-  const lesson: VideoFields = { ...head, ...fieldsFor(head.format, input.content) };
+  const ready = readyUpload(input, remove);
+  const head = formatAndId(choice, input.saved, ready, input.detectedId, remove);
+  // removeVideo rides only on a save that removes the video, so every other answer is unchanged.
+  const lesson: VideoFields = { ...head, ...fieldsFor(head.format, input.content), ...(remove ? { removeVideo: true } : {}) };
   // Only a video save carries the upload: a text or code save is its text.
   const upload = head.format === "video" ? ready : null;
   const contentOk = hasContent(lesson, upload);
@@ -225,9 +247,9 @@ export function lessonVideoSave(input: LessonVideoInput): LessonVideoSave {
     lesson,
     upload,
     contentOk,
-    transcript: transcriptRule(choice, head.format, upload),
-    ...rowAndRefusal(input, head.format, upload, contentOk),
-    keeps: keptContent(input.uploadOn, input.saved, ready),
+    transcript: transcriptRule(choice, head.format, upload, remove),
+    ...rowAndRefusal(input, head.format, upload, contentOk, remove),
+    keeps: remove ? null : keptContent(input.uploadOn, input.saved, ready),
   };
 }
 

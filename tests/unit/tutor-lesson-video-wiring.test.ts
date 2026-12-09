@@ -27,7 +27,7 @@ const declared = (root: ts.Node, source: Source, name: string): readonly string[
 const WAS_PUBLISHED = "const wasPublished = savedLesson !== null && savedLesson.published !== false;";
 const ON_ITS_WAY = "const videoOnItsWay = uploadOn && uploadUnderWay({ allowUploads, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince });";
 const VIDEO = "const video = lessonVideoSave({ tab: videoMode, uploadOn, allowUploads, saved: savedLesson, entry: lessonEntry, detectedId: detectedVideoId, "
-  + "onItsWay: videoOnItsWay, answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage } });";
+  + "onItsWay: videoOnItsWay, remove: removal !== null, answeredSince: savedAt ?? openedAt, content: { body, bodyFileUrl, starterCode, language: codeLanguage } });";
 const SAVED_AT = "const [savedAt, setSavedAt] = useState<number | null>(null);";
 
 /** The two statements after wasPublished, how often the page calls the two helpers, and what it imports beside them. */
@@ -51,7 +51,7 @@ const ANSWER = {
 };
 
 /** The fields the save sends for the video, which buildLesson must not write itself. */
-const VIDEO_FIELDS: ReadonlySet<string> = new Set(["format", "youtubeId", "body", "bodyFileUrl", "starterCode", "language"]);
+const VIDEO_FIELDS: ReadonlySet<string> = new Set(["format", "youtubeId", "body", "bodyFileUrl", "starterCode", "language", "removeVideo"]);
 /** buildLesson's returned object: its spreads, what follows the description, own properties named for the save's fields, and the thumbnail. */
 function builtSummary(source: Source) {
   const built = functionNamed(wizardOf(source), source, "buildLesson");
@@ -133,6 +133,12 @@ describe("what a lesson save sends for its video, in the lesson wizard", () => {
     // Without the course's say, an unsaved AI draft's Record tab would make an upload save and drop a link typed in
     // the link tab (3.3a's review, R3).
     expect(answerSummary(mutated(PAGE, [["uploadOn, allowUploads, saved", "uploadOn, saved"]])).after).toEqual([ON_ITS_WAY, VIDEO.replace("allowUploads, ", "")]);
+    // Asked of the mark itself, a Remove that has lapsed (another video is on its way) would still remove at the save
+    // (plan task 3.2d4a).
+    expect(answerSummary(mutated(PAGE, [["remove: removal !== null", "remove: videoRemoval !== null"]])).after)
+      .toEqual([ON_ITS_WAY, VIDEO.replace("remove: removal !== null", "remove: videoRemoval !== null")]);
+    // Never asked, a chosen Remove would remove nothing: the save would keep the video the card says it removes.
+    expect(answerSummary(mutated(PAGE, [["remove: removal !== null", "remove: false"]])).after).toEqual([ON_ITS_WAY, VIDEO.replace("remove: removal !== null", "remove: false")]);
   });
 
   it("the save sets aside a read sent before the wizard opened or last saved", () => {
@@ -144,7 +150,7 @@ describe("what a lesson save sends for its video, in the lesson wizard", () => {
     expect(answerSummary(mutated(PAGE, [["answeredSince: savedAt ?? openedAt", "answeredSince: openedAt"]])).after)
       .toEqual([ON_ITS_WAY, VIDEO.replace("savedAt ?? openedAt", "openedAt")]);
     // Not noted, the save time stays null, which is the same mistake.
-    expect(bodyOf(mutated(PAGE, [["        setSavedAt(Date.now());\n", ""]]), "afterSave")[1]).toMatch(/^if \(transcriptChanged\) \{/);
+    expect(bodyOf(mutated(PAGE, [["        setSavedAt(Date.now());\n", ""]]), "afterSave")[1]).toBe("if (built.removeVideo === true) videoRemoved();");
   });
 
   it("buildLesson takes the lesson's format and video fields from the save", () => {
@@ -154,6 +160,8 @@ describe("what a lesson save sends for its video, in the lesson wizard", () => {
     expect(builtSummary(mutated(PAGE, [["...video.lesson,\n", "...video.lesson,\n      youtubeId: detectedVideoId ?? \"REPLACE_ME\",\n"]])).own)
       .toEqual(["youtubeId: detectedVideoId ?? \"REPLACE_ME\""]);
     expect(builtSummary(mutated(PAGE, [["...video.lesson,\n", "...video.lesson, format,\n"]])).own).toEqual(["format"]);
+    // An order of its own would have every save remove the lesson's uploaded video, asked or not (plan task 3.2d4a).
+    expect(builtSummary(mutated(PAGE, [["...video.lesson,\n", "...video.lesson,\n      removeVideo: true,\n"]])).own).toEqual(["removeVideo: true"]);
     // Without the spread, the lesson would carry no format and no video.
     expect(builtSummary(mutated(PAGE, [["      ...video.lesson,\n", ""]]))).toMatchObject({ spreads: [], afterDescription: "durationMin: lessonMinutes(duration)" });
   });

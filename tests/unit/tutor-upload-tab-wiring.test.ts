@@ -147,6 +147,7 @@ const HEADER = {
 
 const WATCH = "useEffect(() => { if (!watchLesson || !uploadOn || !allowUploads || (step !== \"video\" && step !== \"publish\")) return undefined; "
   + "return watchLesson(wizardLessonId); }, [watchLesson, uploadOn, allowUploads, step, wizardLessonId]);";
+const REMOVAL_WATCH = "useEffect(() => (watchLesson && videoRemoval !== null ? watchLesson(wizardLessonId) : undefined), [watchLesson, videoRemoval, wizardLessonId]);";
 const FOLLOW = "useEffect(() => { if (followedRef.current || !uploadOn || step !== \"video\" || lessonEntry === null || lessonEntry.sentAt === null "
   + "|| lessonEntry.sentAt < openedAt) return; followedRef.current = true; const tab = videoTabFor(newestUpload(entries), lessonEntry.status); "
   + "if (tab !== null) setVideoMode(tab); });";
@@ -274,6 +275,9 @@ const PANEL_PROPS = [
   "onCancelUpload=(assetId) => void cancelUpload(assetId)",
   "onDismiss=dismissUpload",
   "discarding=discarding",
+  "removing=removal === \"remove\" ? removingLines(uploadedVideo) : null",
+  "onRemoveVideo=() => void askRemove()",
+  "onKeepVideo=keepVideo",
   "askReplace=askToReplace",
   "onReplaceFile=replaceFile",
   "onReplaceOther=replaceOtherFile",
@@ -450,15 +454,16 @@ describe("the Upload video tab in the lesson wizard", () => {
 
   it("the wizard watches its lesson on steps 2 and 5", () => {
     const watches = (source: Source) => wizardStatements(source, "useEffect(").filter((statement) => statement.includes("watchLesson(wizardLessonId)"));
-    expect(watches(parsePage(PAGE))).toEqual([WATCH]);
+    // The second effect is 3.2d4a's, which watches on every step while a removal is marked: tutor-video-removal-wiring.test.ts pins it.
+    expect(watches(parsePage(PAGE))).toEqual([WATCH, REMOVAL_WATCH]);
     // Without step 5, the publish row would read a status from whenever step 2 last showed, and a tutor who
     // jumps there from the tracker would get none.
-    expect(watches(mutated(PAGE, [[" && step !== \"publish\")", ")"]]))).toEqual([WATCH.replace(" && step !== \"publish\"", "")]);
+    expect(watches(mutated(PAGE, [[" && step !== \"publish\")", ")"]]))).toEqual([WATCH.replace(" && step !== \"publish\"", ""), REMOVAL_WATCH]);
     // Off steps 2 and 5 it would keep reading the status, and without returning the unwatch, it would never stop.
     expect(watches(mutated(PAGE, [[" || (step !== \"video\" && step !== \"publish\")) return undefined;", ") return undefined;"]])))
-      .toEqual([WATCH.replace(" || (step !== \"video\" && step !== \"publish\")", "")]);
+      .toEqual([WATCH.replace(" || (step !== \"video\" && step !== \"publish\")", ""), REMOVAL_WATCH]);
     expect(watches(mutated(PAGE, [["return watchLesson(wizardLessonId);", "watchLesson(wizardLessonId); return undefined;"]])))
-      .toEqual([WATCH.replace("return watchLesson(wizardLessonId);", "watchLesson(wizardLessonId); return undefined;")]);
+      .toEqual([WATCH.replace("return watchLesson(wizardLessonId);", "watchLesson(wizardLessonId); return undefined;"), REMOVAL_WATCH]);
   });
 
   it("the tab follows the lesson's video once, on step 2, after the first read answers", () => {
