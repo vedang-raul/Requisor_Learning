@@ -19,6 +19,8 @@ export type PlayerWords = {
   readonly dismiss: string;
   /** P5: under the video after it was replaced. */
   readonly videoUpdated: string;
+  /** P6 b: under the video after the tutor's edit went live. */
+  readonly videoEdited: string;
   /** P7: above a lesson that changed after a refused session. */
   readonly lessonUpdated: string;
 };
@@ -38,5 +40,8 @@ export const PLAYER_WORDS: PlayerWords = {
   // The approved frame's full sentence rather than the P5 heading's shorter one: it tells the
   // learner why the time went back to the start (open question 1).
   videoUpdated: "This video was updated, so it starts from the beginning.",
+  // The video carries on at the same time, which the edit may have moved to another part of the
+  // talk, so the note says why (decision 24, the mock's option b).
+  videoEdited: "The tutor edited this video, so some parts may have moved.",
   lessonUpdated: "This lesson was updated.",
 };

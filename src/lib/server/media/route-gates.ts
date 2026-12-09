@@ -31,7 +31,10 @@ export type RefusalStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
 /** What a refusal is about, so the browser can act on it without reading the message. */
 export type RefusalCode =
   | "upload_exists" | "too_many_uploads" | "replaced" | "live" | "expired" | "wrong_state" | "rejected" | "upload_gone"
-  | "edit_not_available" | "not_pending" | "not_retryable" | "render_in_progress" | "stale";
+  | "edit_not_available" | "not_pending" | "not_retryable" | "render_in_progress" | "stale"
+  // The caption screens' codes (task 5.1f): each names one refusal of the caption route that a screen has a card for.
+  | "caption_bad_name" | "caption_not_utf8" | "caption_no_cues" | "caption_none_inside" | "caption_too_many_cues" | "caption_long_text"
+  | "caption_too_large" | "caption_too_many_languages" | "caption_edited_video" | "caption_not_uploader" | "captions_off";
 
 /**
  * The fields a refusal may carry beside its message. The browser sees every one, so none names
@@ -62,7 +65,13 @@ const STATUSES: Readonly<Record<RefusalStatus, true>> = {
 const CODES: Readonly<Record<RefusalCode, true>> = {
   upload_exists: true, too_many_uploads: true, replaced: true, live: true, expired: true, wrong_state: true, rejected: true, upload_gone: true,
   edit_not_available: true, not_pending: true, not_retryable: true, render_in_progress: true, stale: true,
+  caption_bad_name: true, caption_not_utf8: true, caption_no_cues: true, caption_none_inside: true, caption_too_many_cues: true,
+  caption_long_text: true, caption_too_large: true, caption_too_many_languages: true, caption_edited_video: true, caption_not_uploader: true,
+  captions_off: true,
 };
+// Every code, in the record's order, for checkExtra's message: built from the record, so the message can't fall behind the list.
+const CODE_NAMES: readonly string[] = Object.keys(CODES);
+const CODE_RULE = `extra.code must be ${CODE_NAMES.slice(0, -1).join(", ")} or ${CODE_NAMES[CODE_NAMES.length - 1]}`;
 const EXTRA_KEYS: Readonly<Record<keyof RefusalExtra, true>> = {
   code: true, assetId: true, status: true, source: true, createdAt: true, mine: true, lessons: true, reason: true,
 };
@@ -97,10 +106,7 @@ function checkExtra(extra: unknown): void {
   }
   const { code } = extra as { readonly code?: unknown };
   if (Object.hasOwn(extra, "code") && (typeof code !== "string" || !Object.hasOwn(CODES, code))) {
-    throw new TypeError(
-      "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
-        + "edit_not_available, not_pending, not_retryable, render_in_progress or stale",
-    );
+    throw new TypeError(CODE_RULE);
   }
 }
 

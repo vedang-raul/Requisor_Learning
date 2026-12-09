@@ -77,16 +77,16 @@ const ACCOUNT = "111122223333";
 const NO_CAPTIONS = { error: "No captions are available for this lesson." };
 const UNAVAILABLE = { error: "Lecture video is not available right now." };
 const NO_SUCH_LESSON = { error: "No such lesson." };
-const NOT_THE_UPLOADER = { error: "Only the video's uploader or a university admin can change its captions." };
+const NOT_THE_UPLOADER = { error: "Only the video's uploader or a university admin can change its captions.", code: "caption_not_uploader" };
 const NOT_READY = { error: "Captions can be added once the lesson's video is ready.", code: "wrong_state" };
 const NOTHING_TO_REMOVE = { error: "The lesson has no ready video to remove captions from.", code: "wrong_state" };
-const EDITED = { error: "Captions can't be added to an edited video yet." };
-const TOO_MANY = { error: "A video can have captions in at most 10 languages." };
-const OFF = { error: "Captions are switched off." };
+const EDITED = { error: "Captions can't be added to an edited video yet.", code: "caption_edited_video" };
+const TOO_MANY = { error: "A video can have captions in at most 10 languages.", code: "caption_too_many_languages" };
+const OFF = { error: "Captions are switched off.", code: "captions_off" };
 // Both bodies the PUT takes: the upload area's, and the caption editor's with its revision (task 5.2s).
 const NOT_A_CAPTION_BODY = { error: "The request must be a JSON object with exactly a label and a text, or a label, a text and a revision." };
-const BAD_NAME = { error: "The captions' name must be 1 to 40 characters." };
-const NO_CUES = { error: "That file has no captions in it. Use a .vtt or .srt subtitle file." };
+const BAD_NAME = { error: "The captions' name must be 1 to 40 characters.", code: "caption_bad_name" };
+const NO_CUES = { error: "That file has no captions in it. Use a .vtt or .srt subtitle file.", code: "caption_no_cues" };
 const STALE = { error: "These captions were changed somewhere else. Reload them, then make your changes again.", code: "stale" };
 
 /** A tutor's .srt file as the browser reads it: CRLF line ends, and a character outside ASCII. */
@@ -448,7 +448,7 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
     const response = await putCaption();
     const [fileId] = putIds(world);
     // The new file's revision, as the status read lists it, so an editor's next save names this file (task 5.2s).
-    expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOut: 0, revision: revisionOf(fileId) }]);
+    expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 0, leftOutNoLength: 0, revision: revisionOf(fileId) }]);
     // No revision sent, so no read of the language's file: the upload area's Replace overwrites on purpose.
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
@@ -604,12 +604,12 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
     const short = setUp({ asset: storedAsset({ duration_ms: 10_000 }) }, [PUT_DONE]);
     const tenSeconds = "WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nOne\n\n00:00:09.000 --> 00:00:12.000\nTwo\n\n00:00:10.000 --> 00:00:11.000\nThree\n";
     const shortAnswer = await (await putCaption({ label: "English", text: tenSeconds })).json();
-    expect(shortAnswer).toEqual({ language: "en", label: "English", cueCount: 2, leftOut: 1, revision: revisionOf(putIds(short)[0]) });
+    expect(shortAnswer).toEqual({ language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 1, leftOutNoLength: 0, revision: revisionOf(putIds(short)[0]) });
     expect(short.requests[0].body).toBe("WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\nOne\n\n2\n00:00:09.000 --> 00:00:10.000\nTwo\n");
     const unknown = setUp({ asset: storedAsset({ duration_ms: null }) }, [PUT_DONE]);
     const fourHours = "WEBVTT\n\n00:31:00.000 --> 00:31:01.000\nPast the setting\n\n04:00:01.000 --> 04:00:02.000\nCut\n\n"
       + "04:00:01.500 --> 04:00:03.000\nLeft out\n";
-    expect(await (await putCaption({ label: "English", text: fourHours })).json()).toMatchObject({ cueCount: 2, leftOut: 1 });
+    expect(await (await putCaption({ label: "English", text: fourHours })).json()).toMatchObject({ cueCount: 2, leftOutAfterEnd: 1, leftOutNoLength: 0 });
     expect(unknown.requests[0].body).toBe("WEBVTT\n\n1\n00:31:00.000 --> 00:31:01.000\nPast the setting\n\n2\n04:00:01.000 --> 04:00:01.500\nCut\n");
   });
 
@@ -667,7 +667,7 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
     const world = setUp({ held: [{ language: "en", file_id: CAPTION_FILE }] }, [PUT_DONE, DELETE_DONE]);
     const response = await putCaption(editorBody(revisionOf(CAPTION_FILE)));
     const [fileId] = putIds(world);
-    expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOut: 0, revision: revisionOf(fileId) }]);
+    expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 0, leftOutNoLength: 0, revision: revisionOf(fileId) }]);
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "find", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
       "BEGIN", "lock", "held", "save", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,

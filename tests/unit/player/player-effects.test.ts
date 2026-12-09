@@ -86,6 +86,7 @@ const SESSION: PlaybackSession = {
   captions: [],
   expiresAt: "2026-12-03T17:10:00.000Z",
   version: "0123456789abcdef",
+  edit: "a1b2c3d4e5f60718",
 };
 const ROUTE_ANSWER = { ...SESSION, captions: [] };
 const SESSION_OK: SessionResult = { kind: "ok", session: SESSION, serverNow: null };

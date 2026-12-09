@@ -1,89 +1,15 @@
 // The inactivity guard's rules (plan task 3.4), run against Jest's fake timers, which Date follows.
 // The controller reaches the world only through what it is handed: here the clock and the timers
 // are Jest's, the shared stamp is a variable behind two mock functions, the session read and the
-// sign-out are mock functions, and the session holds are a stand-in with a held flag and a
-// listener list. The browser's side, the real holds module and next-auth's calls are
+// sign-out are mock functions, and the session holds are a stand-in with the longest limit taken,
+// or null, and a listener list. That setup is fixtures/guard.ts, shared with
+// inactivity-limits.test.ts, which has the cases for how long a hold or an upload keeps the
+// session. The browser's side, the real holds module and next-auth's calls are
 // inactivity-guard.test.ts's. Times are written out rather than taken from the module's
-// constants, so a changed constant fails here instead of moving the expectations with it.
-import { createInactivityGuard, readBusyStamp, type GuardDependencies } from "@/lib/session/inactivity";
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-// Saturday 5 December 2026, 09:00:00 UTC.
-const START = Date.UTC(2026, 11, 5, 9, 0, 0);
-
-/** A stand-in for the session holds: a held flag, and the listeners told when it is set. */
-function makeHolds(initiallyHeld: boolean) {
-  let held = initiallyHeld;
-  let listeners: readonly (() => void)[] = [];
-  return {
-    subscribe(listener: () => void): () => void {
-      listeners = [...listeners, listener];
-      return () => {
-        listeners = listeners.filter((each) => each !== listener);
-      };
-    },
-    isHeld: (): boolean => held,
-    /** Sets the flag and tells every listener, as a hold or a release does. */
-    set(next: boolean): void {
-      held = next;
-      listeners.forEach((listener) => listener());
-    },
-    /** Sets the flag and tells no one. */
-    quietly(next: boolean): void {
-      held = next;
-    },
-    listeners: (): readonly (() => void)[] => listeners,
-  };
-}
-
-type Options = {
-  readonly held?: boolean;
-  readonly stamp?: string | null;
-  /** Storage, the session read and the sign-out all throw, as a blocked browser API does. */
-  readonly failing?: boolean;
-  readonly setTimer?: GuardDependencies["setTimer"];
-};
-
-function setup({ held = false, stamp = null, failing = false, setTimer }: Options = {}) {
-  let stored = stamp;
-  const holds = makeHolds(held);
-  const blocked = (): never => {
-    throw new Error("blocked");
-  };
-  const readShared = jest.fn<string | null, []>(() => (failing ? blocked() : stored));
-  const writeShared = jest.fn<void, [string]>((value) => {
-    if (failing) blocked();
-    stored = value;
-  });
-  const refresh = jest.fn<void, []>(() => {
-    if (failing) blocked();
-  });
-  const signOut = jest.fn<void, []>(() => {
-    if (failing) blocked();
-  });
-  const deps: GuardDependencies = {
-    now: () => Date.now(),
-    setTimer: setTimer ?? ((run, ms) => setTimeout(run, ms)),
-    clearTimer: (timer) => clearTimeout(timer),
-    readShared,
-    writeShared,
-    refresh,
-    signOut,
-    subscribeHolds: (listener) => holds.subscribe(listener),
-    isHeld: holds.isHeld,
-  };
-  const guard = createInactivityGuard(deps);
-  const setStamp = (value: string | null): void => {
-    stored = value;
-  };
-  return { guard, holds, readShared, writeShared, refresh, signOut, setStamp };
-}
-
-/** Moves the clock to the given time after START, running every timer due by then on the way. */
-function advanceTo(offset: number): void {
-  jest.advanceTimersByTime(START + offset - Date.now());
-}
+// constants, so a changed constant fails here instead of moving the expectations with it. Every
+// hold here has the long limit, 16,200,000 ms, which no case in this file outlasts.
+import { readBusyStamp } from "@/lib/session/inactivity";
+import { advanceTo, HOUR, MINUTE, setup, START } from "./fixtures/guard";
 
 beforeEach(() => {
   jest.useFakeTimers({ now: START });
@@ -133,7 +59,7 @@ describe("createInactivityGuard", () => {
     expect(signOut).toHaveBeenCalledTimes(2);
   });
 
-  it("while uploading, renews at once and every 10 minutes, stamps the time each time, and never signs out", () => {
+  it("while uploading, renews at once and every 10 minutes, stamps the time each time, and does not sign out while input is recent", () => {
     const { guard, refresh, writeShared, signOut } = setup();
     guard.setUploading(true);
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -169,9 +95,9 @@ describe("createInactivityGuard", () => {
 
   it("a session hold counts like uploading, from the hold to its release", () => {
     const { holds, refresh, signOut } = setup();
-    holds.set(true);
+    holds.set(16_200_000);
     advanceTo(70 * MINUTE);
-    holds.set(false);
+    holds.set(null);
     expect(refresh).toHaveBeenCalledTimes(8);
     advanceTo(130 * MINUTE - 1);
     expect(signOut).not.toHaveBeenCalled();
@@ -181,7 +107,7 @@ describe("createInactivityGuard", () => {
   });
 
   it("a hold already taken when the guard starts makes it busy at once", () => {
-    const { refresh, writeShared } = setup({ held: true });
+    const { refresh, writeShared } = setup({ held: 16_200_000 });
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(writeShared.mock.calls).toEqual([[String(START)]]);
     expect(jest.getTimerCount()).toBe(2);
@@ -191,18 +117,18 @@ describe("createInactivityGuard", () => {
     const { guard, holds, refresh, writeShared } = setup();
     // A repeated false, before anything is busy, is no end of busy: no stamp.
     guard.setUploading(false);
-    holds.set(false);
+    holds.set(null);
     expect(writeShared).not.toHaveBeenCalled();
     guard.setUploading(true);
     guard.setUploading(true);
-    holds.set(true);
-    holds.set(true);
+    holds.set(16_200_000);
+    holds.set(16_200_000);
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(2);
     guard.setUploading(false);
     advanceTo(10 * MINUTE);
     expect(refresh).toHaveBeenCalledTimes(2);
-    holds.set(false);
+    holds.set(null);
     expect(jest.getTimerCount()).toBe(1);
     advanceTo(HOUR);
     expect(refresh).toHaveBeenCalledTimes(2);
@@ -299,18 +225,19 @@ describe("createInactivityGuard", () => {
         },
       });
       if (source === "uploading") guard.setUploading(true);
-      else holds.set(true);
+      else holds.set(16_200_000);
       const [listener] = holds.listeners();
       expect(jest.getTimerCount()).toBe(2);
       guard.dispose();
       expect(jest.getTimerCount()).toBe(0);
       expect(holds.listeners()).toEqual([]);
       guard.activity();
+      guard.visibility();
       guard.setUploading(false);
       guard.setUploading(true);
-      holds.quietly(false);
+      holds.quietly(null);
       listener();
-      holds.quietly(true);
+      holds.quietly(16_200_000);
       listener();
       // Counted before the clock moves: a timer armed by a late call would fire into its own
       // check and leave nothing behind by the end.
@@ -329,18 +256,19 @@ describe("createInactivityGuard", () => {
     });
   });
 
-  // next-auth's sign-out can fail offline and leave the page, with no idle timer. A take started
-  // and stopped from the floating controls brings this tab no input, so only the release is left
-  // to start the next hour.
+  // next-auth's sign-out can fail offline and leave the page, with no idle timer. A press usually
+  // comes as input first, from the tab or from the recorder's floating window, and starts an hour
+  // itself. One that comes as a click alone, as assistive software can send it, is no input, so
+  // for a take started and stopped that way only the release is left to start the next hour.
   it("the end of busy after a sign-out that left the page starts a new hour", () => {
     const { holds, signOut } = setup();
     advanceTo(HOUR);
     expect(signOut).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
     advanceTo(65 * MINUTE);
-    holds.set(true);
+    holds.set(16_200_000);
     advanceTo(70 * MINUTE);
-    holds.set(false);
+    holds.set(null);
     expect(jest.getTimerCount()).toBe(1);
     advanceTo(130 * MINUTE - 1);
     expect(signOut).toHaveBeenCalledTimes(1);

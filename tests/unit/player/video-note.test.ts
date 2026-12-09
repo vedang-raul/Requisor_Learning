@@ -20,8 +20,9 @@ const ignore = (): void => undefined;
 const render = (message: string | null, className?: string): string =>
   renderToStaticMarkup(createElement(VideoNote, { message, onDismiss: ignore, className }));
 
-// The two notes the player shows: P5 under a replaced video, P7 above a lesson that changed.
-const MESSAGES: readonly string[] = [PLAYER_WORDS.videoUpdated, PLAYER_WORDS.lessonUpdated];
+// The three notes the player shows: P5 under a replaced video, P6 b under one the tutor edited,
+// and P7 above a lesson that changed.
+const MESSAGES: readonly string[] = [PLAYER_WORDS.videoUpdated, PLAYER_WORDS.videoEdited, PLAYER_WORDS.lessonUpdated];
 const NOTE_LOOK = "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-primary/20 bg-primary/5 px-3 py-2.5 text-sm text-zinc-800";
 
 const visibleText = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();

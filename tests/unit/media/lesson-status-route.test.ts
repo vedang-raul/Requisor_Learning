@@ -178,7 +178,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
         lesson: { title: "Week 1", courseTitle: "Intro" },
         live: {
           status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-          captions: null, captionLengthMs: null,
+          captions: null, captionLengthMs: null, canChangeCaptions: null,
         },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -204,7 +204,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
     expect(Object.keys(body.live ?? {})).toEqual([
-      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "captions", "captionLengthMs",
+      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "captions", "captionLengthMs", "canChangeCaptions",
     ]);
     expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
     expect((body.live?.captions as readonly object[]).map((entry) => Object.keys(entry))).toEqual([

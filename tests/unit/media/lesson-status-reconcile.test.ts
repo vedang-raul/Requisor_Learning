@@ -68,7 +68,7 @@ const GO_LIVE_START = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lo
 const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
 const OLD_LIVE = {
   status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-  captions: null, captionLengthMs: null,
+  captions: null, captionLengthMs: null, canChangeCaptions: null,
 };
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
@@ -132,7 +132,7 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null,
-        captions: null, captionLengthMs: null,
+        captions: null, captionLengthMs: null, canChangeCaptions: null,
       },
       pending: null,
     });
@@ -183,7 +183,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null,
-        captions: null, captionLengthMs: null,
+        captions: null, captionLengthMs: null, canChangeCaptions: null,
       },
       pending: null,
     });

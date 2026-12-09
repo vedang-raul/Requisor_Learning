@@ -12,16 +12,22 @@
 // removed, a test fails when sampleActions leaves a type or kind out, and the phase checks fail
 // when no sample state is in a phase. Its review (M3) added a sweep of every failed status but 0.
 // Task 4.3 adds Safari's own player's nativeError to the report kinds, the samples and mayAsk.
+// Task E1 adds the tutor's edit (decision 24): answers that carry another edit, states with the edit
+// note up, and the rule on what turns that note on and off. Its review added Try again's request
+// out, with the notes off and with both up (T1), play pressed with both notes up, for the pause that
+// acts only before the first frame (S1), a renewal out under the replacement's note (R3), and the
+// rule that the view's note follows the two notes in every phase (R1).
 import { isDeepStrictEqual } from "node:util";
 import type { PlayerReport } from "@/lib/player/hls-controller";
 import { errorForStatus } from "@/lib/player/playback-errors";
 import type { SessionResult } from "@/lib/player/playback-session";
 import {
-  initialPlayerState, playerReducer, renewalDueOrExpired, type PlayerAction, type PlayerPhase, type PlayerState,
+  initialPlayerState, playerReducer, renewalDueOrExpired, viewOf, type PlayerAction, type PlayerPhase, type PlayerState,
 } from "@/lib/player/player-state";
+import { PLAYER_WORDS } from "@/lib/player/player-words";
 import { isDue, renewalClock } from "@/lib/player/renewal";
 import {
-  DUE, EXPIRED, FAILED, NEW_VERSION, OPENED, SECOND, after, answer, carriedOn, idle, okAt, reaching, refusal, refused,
+  DUE, EXPIRED, FAILED, NEW_EDIT, NEW_VERSION, OPENED, SECOND, after, answer, carriedOn, idle, okAt, reaching, refusal, refused,
   refusedOnce, renewing, report, reportFrom, rereading, run, tick, watching, zero,
 } from "./fixtures/player-state-fixtures";
 
@@ -74,6 +80,18 @@ describe("the player's state machine", () => {
       const opening = initialPlayerState();
       const out = renewing();
       const replaced = playerReducer(out, answer(2, okAt(DUE, { version: NEW_VERSION }), DUE));
+      // The new video's playlist refused while it opened: the note shows, with a request out.
+      const replacedOut = run(replaced, report(refusal(null), DUE));
+      // Task E1. The renewal brought the tutor's edit of the same video: the edit note shows.
+      const edited = playerReducer(out, answer(2, okAt(DUE, { edit: NEW_EDIT }), DUE));
+      // A link refused after the edit: a request is out, so a new version is seen turning the edit note off.
+      const editedOut = run(edited, report(refusal(12), DUE));
+      // The replacement edited while its own note is still up: both notes are on.
+      const bothNotes = playerReducer(replacedOut, answer(3, okAt(DUE, { version: NEW_VERSION, edit: NEW_EDIT }), DUE));
+      // The edit came early instead, with the session a link refused at the start asked for, and a
+      // fragment has buffered since. So its renewal falls due and its links run out at the readings
+      // sampled, with D4's budget whole: each kind of step that asks for a session asks with the note up.
+      const editedEarly = run(watching(), report(refusal(12)), answer(2, okAt(OPENED, { edit: NEW_EDIT })), report({ kind: "buffered", start: 20 }));
       // Play inside the renewal window before the first frame: starting with a renewal out, and idle after a pause.
       const inside = after(545 * SECOND);
       const startingOut = run(idle(), report({ kind: "play" }, inside));
@@ -100,10 +118,31 @@ describe("the player's state machine", () => {
         // A renewal refused with 404 while the video played.
         playerReducer(out, answer(2, refused(404), DUE)),
         run(watching(), report(refusal(12, 401))),
+        // Try again under that error (the task's review, T1): its request is out and nothing plays,
+        // so its answer is the one that comes to a state with no playback.
+        run(watching(), report(refusal(12, 401)), { type: "retry" }),
         playerReducer(watching(), { type: "caught" }),
         replaced,
-        // The new video's playlist refused while it opened: the note shows, with a request out.
-        run(replaced, report(refusal(null), DUE)),
+        replacedOut,
+        // The new video played until its own renewal fell due (the review, R3): a renewal is out
+        // under the replacement's note. One that fails only arms again and must keep that note, and
+        // one that brings the tutor's edit finds the replaced video playing.
+        playerReducer(run(replaced, report({ kind: "play" }, DUE), report({ kind: "playing" }, DUE)), tick(after(540 * SECOND, DUE))),
+        edited,
+        editedOut,
+        bothNotes,
+        // Play pressed with both notes up (the review, S1): a pause before the first frame acts only then.
+        run(bothNotes, report({ kind: "play" }, DUE)),
+        // An error with both notes up: Try again acts only on an error, and must keep both.
+        run(bothNotes, report({ kind: "unsupported" }, DUE)),
+        // Try again under it (the review, T1): its request is out with both notes up, so a new version
+        // and the same edit each come to a state with the edit note on and no playback.
+        run(bothNotes, report({ kind: "unsupported" }, DUE), { type: "retry" }),
+        // A re-read with the edit note up: its timeout and a fresh media object act only then.
+        playerReducer(editedOut, answer(3, refused(404), DUE)),
+        editedEarly,
+        // Its renewal out, with the edit note up: one that fails only arms again, and must keep the note.
+        playerReducer(editedEarly, tick(DUE)),
       ];
     }
 
@@ -115,8 +154,12 @@ describe("the player's state machine", () => {
     function sampleActions(state: PlayerState): readonly PlayerAction[] {
       const readings = [OPENED, DUE, EXPIRED];
       const ids = [state.request?.id ?? 1, state.nextId];
+      // An ok answer comes with each pair of version and edit (task E1). To a state on the first
+      // video, another edit alone is the tutor's edit, and both new is a real replacement, whose
+      // render is new too. To a state on the replacement, both new is an edit of the replacement.
       const results: readonly SessionResult[] = [
-        okAt(OPENED), okAt(OPENED, { version: NEW_VERSION }), ...[401, 403, 404, 429, 500, 503].map(refused), FAILED,
+        okAt(OPENED), okAt(OPENED, { version: NEW_VERSION }), okAt(OPENED, { edit: NEW_EDIT }),
+        okAt(OPENED, { version: NEW_VERSION, edit: NEW_EDIT }), ...[401, 403, 404, 429, 500, 503].map(refused), FAILED,
       ];
       const reports: readonly PlayerReport[] = [
         { kind: "ready" }, { kind: "play" }, { kind: "playing" }, { kind: "pause" }, { kind: "ended" }, { kind: "unsupported" },
@@ -160,13 +203,24 @@ describe("the player's state machine", () => {
     const replaces = ({ state, action }: Step): boolean => action.type === "session" && action.id === state.request?.id
       && action.result.kind === "ok" && state.session !== null && action.result.session.version !== state.session.version;
 
-    /** The state an ok answer to the request out leaves when its version is the session's, or null for any other step (D6). */
+    /** Whether the step is an ok answer to the request out with the session's version and another edit: the tutor's edit went live. */
+    const edits = ({ state, action }: Step): boolean => action.type === "session" && action.id === state.request?.id
+      && action.result.kind === "ok" && state.session !== null && action.result.session.version === state.session.version
+      && action.result.session.edit !== state.session.edit;
+
+    /**
+     * The state an ok answer to the request out leaves when its version is the session's, or null for
+     * any other step (D6). Another edit also turns the edit note on, and the same edit leaves it as it was.
+     */
     function carried({ state, action }: Step): PlayerState | null {
       if (action.type !== "session" || action.id !== state.request?.id || action.result.kind !== "ok") return null;
       const { session: answered, serverNow } = action.result;
       if (answered.version !== state.session?.version) return null;
       const clock = renewalClock(answered.expiresAt, serverNow, action.at);
-      return { ...state, session: answered, clock, playback: { src: answered.src, resume: "carry" }, request: null, halted: false };
+      return {
+        ...state, session: answered, clock, playback: { src: answered.src, resume: "carry" }, request: null, halted: false,
+        editedNote: state.editedNote || answered.edit !== state.session?.edit,
+      };
     }
 
     type PlayingStep = Step & { readonly action: Extract<PlayerAction, { readonly type: "player" }> };
@@ -262,7 +316,7 @@ describe("the player's state machine", () => {
       expect(shown(fromStopped.filter(({ action, next }) => next.request !== null && action.type !== "retry"))).toEqual([]);
     });
 
-    it("the same version keeps the phase and changes only the session, its clock and links", () => {
+    it("the same version keeps the phase and changes only the session, its clock, links and a new edit's note", () => {
       const carries = everyStep().filter((step) => carried(step) !== null);
       expect(new Set(carries.map(({ state }) => state.phase))).toEqual(new Set(["opening", "idle", "starting", "watching"]));
       expect(shown(carries.filter((step) => !isDeepStrictEqual(step.next, carried(step))))).toEqual([]);
@@ -278,6 +332,67 @@ describe("the player's state machine", () => {
       const notes = steps.filter((step) => (replaces(step) ? !step.next.updatedNote
         : step.next.updatedNote !== step.state.updatedNote && (step.action.type !== "dismiss" || step.next.updatedNote)));
       expect([shown(exits), shown(notes)]).toEqual([[], []]);
+    });
+
+    // Decision 24 (task E1): the tutor's edit keeps the video, so the player carries on where it
+    // stood, in full screen if it was, and says so in a note that stays until Dismiss or a new video.
+    it("only a new edit of the same version turns the edit note on, only Dismiss and a new version turn it off, and an edit never leaves full screen", () => {
+      const steps = everyStep();
+      const reasons = (among: readonly Step[]): ReadonlySet<string | undefined> => new Set(among.map(({ state }) => state.request?.reason));
+      // Each case is among the samples, so the rule never passes with nothing to check. An edit with
+      // the note off comes with the answer to every kind of request but the first, which has no
+      // session to differ from: the note shows whenever such an edit arrives. An edit while the
+      // replacement's note is up, and a new version while the edit note is on, each come with a
+      // renewal's answer, a refused link's and Try again's (the task's review, T1 and R3).
+      expect(reasons(steps.filter((step) => edits(step) && !step.state.editedNote))).toEqual(new Set(["play", "renew", "refused", "retry"]));
+      expect(reasons(steps.filter((step) => edits(step) && step.state.updatedNote))).toEqual(new Set(["renew", "refused", "retry"]));
+      expect(reasons(steps.filter((step) => replaces(step) && step.state.editedNote))).toEqual(new Set(["renew", "refused", "retry"]));
+      // So are a Dismiss with the edit note on, one with both notes on, and a Try again that acts.
+      expect(steps.some(({ state, action, next }) => action.type === "dismiss" && state.editedNote && !next.editedNote)).toBe(true);
+      expect(steps.some(({ state, action }) => action.type === "dismiss" && state.editedNote && state.updatedNote)).toBe(true);
+      expect(steps.some(({ state, action, next }) => action.type === "retry" && state.editedNote && next !== state)).toBe(true);
+      // So are the other steps that act only in a state of their own, each from one with the edit note
+      // on: a renewal that fails and only arms again, which is the one refused or failed answer that
+      // changes the state and keeps its phase, the end of a re-read, a pause before the first frame
+      // (the review, T2 and S1), and every kind of step that asks for a session.
+      const noted = steps.filter(({ state }) => state.editedNote);
+      const armsAgain = ({ state, action, next }: Step): boolean =>
+        action.type === "session" && action.result.kind !== "ok" && next !== state && next.phase === state.phase;
+      expect(noted.some(armsAgain)).toBe(true);
+      expect(noted.some(({ state, action, next }) => (action.type === "rereadTimeout" || action.type === "mediaChanged") && next !== state)).toBe(true);
+      expect(noted.some((step) => kindOf(step) === "pause" && step.state.phase === "starting" && step.next.phase === "idle")).toBe(true);
+      expect(new Set(noted.filter(({ state, next }) => next.request !== null && next.request !== state.request).map(kindOf)))
+        .toEqual(new Set(["tick", "play", "playing", "refused", "failed", "nativeError", "retry"]));
+      // On after an edit, off after a new version or Dismiss, and as it was after any other step: an
+      // error, Try again, a re-read and its end, a failed renewal, a stale answer, a tick or a report.
+      const noteAfter = (step: Step): boolean => edits(step) || (!replaces(step) && step.action.type !== "dismiss" && step.state.editedNote);
+      const notes = steps.filter((step) => step.next.editedNote !== noteAfter(step));
+      // One Dismiss hides both notes (the review, R2): the replacement's must not come up in the edit's place.
+      const left = steps.filter(({ action, next }) => action.type === "dismiss" && (next.editedNote || next.updatedNote));
+      // The same video plays on: an edit neither takes the page out of full screen nor remounts the player.
+      const moved = steps.filter((step) => edits(step)
+        && (step.next.fullscreenExits !== step.state.fullscreenExits || step.next.mountKey !== step.state.mountKey));
+      expect([shown(notes), shown(left), shown(moved)]).toEqual([[], [], []]);
+    });
+
+    // The task's review, R1. The note is the learner's only word of an edit or a new video, and it
+    // sits under the frame, which P2 and P4 only cover. So an error, a re-read or a wait for play
+    // hides neither note: the view reads the two notes and nothing else.
+    it("shows the edit's note while it is up, else the replacement's, in every phase", () => {
+      const steps = everyStep();
+      const phasesWith = (up: (state: PlayerState) => boolean): ReadonlySet<PlayerPhase> =>
+        new Set(steps.filter(({ next }) => up(next)).map(({ next }) => next.phase));
+      // Each note is up after some step in every phase, the replacement's on its own too.
+      expect(phasesWith(({ editedNote }) => editedNote)).toEqual(new Set(PHASES));
+      expect(phasesWith(({ editedNote, updatedNote }) => updatedNote && !editedNote)).toEqual(new Set(PHASES));
+      const words = ({ editedNote, updatedNote }: PlayerState): string | null => {
+        if (editedNote) return PLAYER_WORDS.videoEdited;
+        return updatedNote ? PLAYER_WORDS.videoUpdated : null;
+      };
+      // A wrong view is shown once for its phase and notes, not once for every step that led there.
+      const wrong = steps.filter(({ next }) => viewOf(next).note !== words(next))
+        .map(({ next }) => `${next.phase}, edit note ${next.editedNote}, replacement's ${next.updatedNote}: ${viewOf(next).note}`);
+      expect(Array.from(new Set(wrong))).toEqual([]);
     });
 
     // D5 and D9: only Try again remounts; a caught error remounting would be caught again, in a loop.

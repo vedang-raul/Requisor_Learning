@@ -10,7 +10,8 @@ import { defaultScriptMinutes, followSpeech, lessonBriefKey, normalizeWord, pars
 import { lessonBrief } from "@/lib/courses/lesson-brief";
 import { cn } from "@/lib/utils";
 import { askConfirm } from "@/components/ui/confirm-dialog";
-import { useSessionHold } from "@/lib/session/session-holds";
+import { LONG_HOLD_MS, PAUSED_HOLD_MS } from "@/lib/session/inactivity";
+import { useSessionHold, watchSessionInput } from "@/lib/session/session-holds";
 import { browserLeaveTarget, useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { firstScreenNote, TakePanel } from "@/components/tutor/take-panel";
@@ -491,6 +492,8 @@ export function VideoRecorder({
     win.document.body.style.margin = "0";
     win.document.body.style.height = "100vh";
     win.addEventListener("pagehide", () => { if (prompterRef.current === win) { prompterRef.current = null; setPrompter(null); } });
+    // A press in this window is input that the tab's own listeners can't hear.
+    watchSessionInput(win);
     prompterRef.current = win;
     setPrompterOnTop(onTop);
     setPrompter(win);
@@ -529,8 +532,9 @@ export function VideoRecorder({
     return () => clearInterval(timer);
   }, [phase]);
 
-  // The take lives only in this tab's memory, so recording and pausing keep the session alive (plan 3.4).
-  useSessionHold(phase === "recording" || phase === "paused");
+  // The take lives only in this tab's memory, so it keeps the session alive while input is recent (plan 3.4, 3.4-L3):
+  // a recording for 4 hours 30 minutes after the last input, a paused take for 60 minutes.
+  useSessionHold(phase === "recording" ? LONG_HOLD_MS : phase === "paused" ? PAUSED_HOLD_MS : null);
 
   useEffect(() => {
     mountedRef.current = true;

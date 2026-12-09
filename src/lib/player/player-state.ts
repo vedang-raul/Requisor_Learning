@@ -6,9 +6,10 @@
 // task 4.2.12a, only reports from the hls.js instance that plays the current playback count, and
 // since 4.2.12b, a renewal that fell due before the first frame goes out at playing.
 // Since 4.2.10b, P2 always dims, so its view carries no dim. Since 5.1d, the view hands the player
-// the session's caption tracks. It runs in the browser, Safari 15 included (package.json's
-// browserslist): no lookbehind, no regex v flag, and none of .at, findLast, toSorted,
-// Object.hasOwn or isWellFormed.
+// the session's caption tracks. Since E1, a session that keeps its version and brings another edit
+// is the tutor's edit of the same video: the player carries on and shows the edit's note (decision
+// 24). It runs in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no
+// regex v flag, and none of .at, findLast, toSorted, Object.hasOwn or isWellFormed.
 import type { Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -72,8 +73,16 @@ export type PlayerState = {
   readonly caught: boolean;
   /** Whether a loading phase has lasted 10 s, which adds the slow line. */
   readonly slow: boolean;
-  /** Whether "This video was updated" shows under the video (D7). */
+  /**
+   * Whether the replacement's note, "This video was updated", is up (D7). It shows under the video
+   * unless the edit's note is up too, which then shows in its place.
+   */
   readonly updatedNote: boolean;
+  /**
+   * Whether the edit's note, "The tutor edited this video", is up (task E1, decision 24): from a
+   * session that keeps the version and brings another edit, until Dismiss or a new version.
+   */
+  readonly editedNote: boolean;
   /** How many new versions have taken the page out of full screen (D7); the container acts on each. */
   readonly fullscreenExits: number;
   /** The error boundary's key: Try again remounts the boundary and the video (D5). */
@@ -104,7 +113,10 @@ export type PlayerView = {
   readonly poster: string | undefined;
   /** The session's caption tracks, for the video's <track> children, or none before a session (task 5.1d). */
   readonly captions: readonly SessionCaption[];
-  /** The words of the note under the video, or null while it is hidden (D7). */
+  /**
+   * The words of the note under the video, or null while it is hidden (D7): one note at a time,
+   * the edit's while it is up, else the replacement's.
+   */
   readonly note: string | null;
   /** Try again reloads the page after an error the boundary caught (D9). */
   readonly retryReloads: boolean;
@@ -170,21 +182,33 @@ export function renewalDueOrExpired({ session, clock }: Pick<PlayerState, "sessi
 
 /**
  * A session the route gave. The first starts from the beginning and waits for play. The same
- * version carries on from where the element stood, in whatever phase, so full screen stays. A new
- * version starts from 0 and waits for play, shows the note and leaves full screen (D6, D7). It
- * forgets the refused place, which was on the old video's timeline, but a spent budget stays spent
- * until the new video buffers a fragment (D4).
+ * version carries on from where the element stood, in whatever phase, so full screen stays. With
+ * another edit, it is the tutor's edit of the same video (task E1, decision 24): it carries on in
+ * just that way, with D4's budget and place as they were, and shows the edit's note, since the
+ * same time may now be another part of the talk. A new version starts from 0 and waits for play,
+ * shows its own note in place of the edit's and leaves full screen (D6, D7). It forgets the
+ * refused place, which was on the old video's timeline, but a spent budget stays spent until the
+ * new video buffers a fragment (D4). The version is weighed before the edit: a new video is a new
+ * render too, so its edit differs as well, and it must still start over.
  */
 function onSession(state: PlayerState, session: PlaybackSession, clock: RenewalClock): PlayerState {
   const answered: Changes = { session, clock, request: null, halted: false };
   if (state.session === null) return update(state, { ...answered, playback: { src: session.src, resume: "start" } });
-  if (state.session.version === session.version) return update(state, { ...answered, playback: { src: session.src, resume: "carry" } });
+  if (state.session.version === session.version) {
+    return update(state, {
+      ...answered,
+      playback: { src: session.src, resume: "carry" },
+      // On once the edit differs. A later renewal brings that same edit, and must leave the note up.
+      editedNote: state.editedNote || state.session.edit !== session.edit,
+    });
+  }
   return moveTo(state, "opening", {
     ...answered,
     playback: { src: session.src, resume: "start" },
     playing: false,
     lastRefusedAt: null,
     updatedNote: true,
+    editedNote: false,
     fullscreenExits: state.fullscreenExits + 1,
   });
 }
@@ -332,6 +356,7 @@ export function initialPlayerState(): PlayerState {
     caught: false,
     slow: false,
     updatedNote: false,
+    editedNote: false,
     fullscreenExits: 0,
     mountKey: 0,
   };
@@ -356,7 +381,8 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
     case "caught":
       return toError(state, "a", { caught: true });
     case "dismiss":
-      return update(state, { updatedNote: false });
+      // Both notes: only one shows at a time, and the other must not come up in its place.
+      return update(state, { updatedNote: false, editedNote: false });
   }
 }
 
@@ -365,6 +391,13 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
 function overlayOf(state: PlayerState): OverlayView {
   if (state.error !== null) return { kind: "error", error: state.error };
   return LOADING.has(state.phase) ? { kind: "loading", slow: state.slow } : NO_OVERLAY;
+}
+
+// One note at a time. The edit's shows over the replacement's when both are up, being the newer
+// news: the replacement's can only be the older, since a new version takes the edit's down.
+function noteOf(state: PlayerState): string | null {
+  if (state.editedNote) return PLAYER_WORDS.videoEdited;
+  return state.updatedNote ? PLAYER_WORDS.videoUpdated : null;
 }
 
 /**
@@ -380,7 +413,7 @@ export function viewOf(state: PlayerState): PlayerView {
     showPlayer: state.session !== null,
     poster,
     captions: state.session === null ? NO_CAPTIONS : state.session.captions,
-    note: state.updatedNote ? PLAYER_WORDS.videoUpdated : null,
+    note: noteOf(state),
     retryReloads: state.caught,
   };
 }

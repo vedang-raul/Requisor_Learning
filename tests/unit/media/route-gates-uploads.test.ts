@@ -113,10 +113,21 @@ describe("refusal: the fields a refusal may carry", () => {
     expect(await bodyOf(refusal(409, "No.", { code: "stale" }))).toEqual({ error: "No.", code: "stale" });
   });
 
+  // Task 5.1f adds the caption screens' eleven: each names one refusal of the caption route that a
+  // screen has a card for, so the screen shows its own words by the code and never reads the server's.
+  it.each([
+    "caption_bad_name", "caption_not_utf8", "caption_no_cues", "caption_none_inside", "caption_too_many_cues", "caption_long_text",
+    "caption_too_large", "caption_too_many_languages", "caption_edited_video", "caption_not_uploader", "captions_off",
+  ] as const)("carries the caption code %s alone", async (code) => {
+    expect(await bodyOf(refusal(409, "No.", { code }))).toEqual({ error: "No.", code });
+  });
+
   it("lists every code it knows when it refuses one", () => {
     expect(() => refusal(409, "No.", loose<RefusalExtra>({ code: "conflict" }))).toThrow(new TypeError(
       "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
-        + "edit_not_available, not_pending, not_retryable, render_in_progress or stale",
+        + "edit_not_available, not_pending, not_retryable, render_in_progress, stale, caption_bad_name, caption_not_utf8, caption_no_cues, "
+        + "caption_none_inside, caption_too_many_cues, caption_long_text, caption_too_large, caption_too_many_languages, "
+        + "caption_edited_video, caption_not_uploader or captions_off",
     ));
   });
 

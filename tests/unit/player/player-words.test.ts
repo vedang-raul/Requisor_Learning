@@ -19,6 +19,7 @@ const MOCK_WORDS = {
   dismiss: "Dismiss", // 568
   // The approved frame's full sentence, not the P5 heading's "This video was updated." (open question 1).
   videoUpdated: "This video was updated, so it starts from the beginning.", // 568
+  videoEdited: "The tutor edited this video, so some parts may have moved.", // 603
   lessonUpdated: "This lesson was updated.", // 634
 };
 
@@ -39,7 +40,7 @@ describe("PLAYER_WORDS", () => {
   // line must match the YouTube player's own (video-embed.tsx:242), which ends in one U+2026.
   it("uses straight apostrophes and one U+2026", () => {
     const words = wordsIn(PLAYER_WORDS);
-    expect(words).toHaveLength(15);
+    expect(words).toHaveLength(16);
     const outsidePrintableAscii = words.flatMap(codePoints).filter((code) => code < 0x20 || code > 0x7e);
     expect(outsidePrintableAscii).toEqual([ELLIPSIS]);
     expect(codePoints(PLAYER_WORDS.loading).at(-1)).toBe(ELLIPSIS);

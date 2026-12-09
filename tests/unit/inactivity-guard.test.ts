@@ -5,13 +5,18 @@
 // at each call position across one test's renders, as React does for a mounted component. The
 // window and the document are stand-ins that write down their listeners, with a localStorage over
 // a variable. The uploads state comes from 3.2a's own store, and the session holds are the real
-// module. What the controller does with each input is inactivity.test.ts's.
+// module, with one wrapper: each stop the guard gets for its subscription to reported input is a
+// mock function, so a subscription that was never stopped shows. The guard it belonged to is
+// disposed by then and ignores every call, so nothing else would show it. What the controller does
+// with each input, and how long a hold or an upload keeps the session, are inactivity.test.ts's
+// and inactivity-limits.test.ts's. Limits are written out: 3,600,000 ms is a paused take's hour,
+// 16,200,000 ms a recording's 4 hours 30 minutes.
 import { createElement, type DependencyList, type EffectCallback } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { getSession, signOut } from "next-auth/react";
 import { InactivityGuard } from "@/components/layout/inactivity-guard";
 import type { Uploads } from "@/components/layout/uploads-provider";
-import { holdSession } from "@/lib/session/session-holds";
+import { holdSession, reportSessionInput } from "@/lib/session/session-holds";
 import type { UploadsEvent, UploadsState } from "@/lib/uploads/types";
 import { applyUploadsEvent, emptyUploads } from "@/lib/uploads/uploads-store";
 
@@ -43,6 +48,21 @@ jest.mock("next-auth/react", () => ({
 // Only the state is read, so the stand-in has nothing else.
 let mockUploads: Pick<Uploads, "state"> | null = null;
 jest.mock("@/components/layout/uploads-provider", () => ({ useUploads: () => mockUploads }));
+
+// The real holds module. Each stop that subscribeSessionInput hands out is wrapped in a mock
+// function and kept here, in the order the subscriptions were made.
+const mockInputStops: jest.Mock[] = [];
+jest.mock("@/lib/session/session-holds", () => {
+  const actual = jest.requireActual<typeof import("@/lib/session/session-holds")>("@/lib/session/session-holds");
+  return {
+    ...actual,
+    subscribeSessionInput: (listener: () => void): (() => void) => {
+      const stop = jest.fn(actual.subscribeSessionInput(listener));
+      mockInputStops.push(stop);
+      return stop;
+    },
+  };
+});
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -167,13 +187,18 @@ function mount(): Mounted {
   };
 }
 
-// Every hold a test takes, released after it even when it fails, since the module's count
-// outlives the test.
+// Every hold a test takes, released after it even when it fails, since the module's holds
+// outlive the test.
 const releases: (() => void)[] = [];
-function hold(): () => void {
-  const release = holdSession();
+function hold(limitMs: number): () => void {
+  const release = holdSession(limitMs);
   releases.push(release);
   return release;
+}
+
+/** How often each stop of a subscription to reported input was called, in the order they were made. */
+function inputStops(): readonly number[] {
+  return mockInputStops.map((stop) => stop.mock.calls.length);
 }
 
 /** Moves the clock to the given time after START, running every timer due by then on the way. */
@@ -187,6 +212,7 @@ beforeEach(() => {
   jest.useFakeTimers({ now: START });
   jest.clearAllMocks();
   mockRefs.splice(0);
+  mockInputStops.splice(0);
   mockUploads = null;
   page = stubPage();
 });
@@ -204,19 +230,27 @@ describe("InactivityGuard", () => {
     expect(render().markup).toBe("");
   });
 
-  it("listens for the five window events and visibilitychange, passively, through one handler, and removes them in its cleanup", () => {
+  // The tab being shown or hidden has a handler of its own: it starts the hour again, but it is
+  // no input, since a display that turns off fires it with nobody there.
+  it("listens for the five window events through one handler and for visibilitychange through another, all passively, and removes them in its cleanup", () => {
     const guard = mount();
-    const added = [...page.window.addEventListener.mock.calls, ...page.document.addEventListener.mock.calls];
-    expect(page.window.addEventListener.mock.calls.map(([type]) => type)).toEqual(EVENTS);
-    expect(page.document.addEventListener.mock.calls.map(([type]) => type)).toEqual(["visibilitychange"]);
-    expect(added.map(([, , listenerOptions]) => listenerOptions)).toEqual(Array.from({ length: 6 }, () => ({ passive: true })));
-    const handlers = new Set(added.map(([, handler]) => handler));
-    expect(handlers.size).toBe(1);
+    const onWindow = page.window.addEventListener.mock.calls;
+    const onDocument = page.document.addEventListener.mock.calls;
+    expect(onWindow.map(([type]) => type)).toEqual(EVENTS);
+    expect(onDocument.map(([type]) => type)).toEqual(["visibilitychange"]);
+    expect([...onWindow, ...onDocument].map(([, , listenerOptions]) => listenerOptions)).toEqual(Array.from({ length: 6 }, () => ({ passive: true })));
+    const inputHandlers = new Set(onWindow.map(([, handler]) => handler));
+    expect(inputHandlers.size).toBe(1);
+    const visibilityHandler: unknown = onDocument[0][1];
+    expect(typeof visibilityHandler).toBe("function");
+    expect(inputHandlers.has(visibilityHandler)).toBe(false);
     expect(page.window.removeEventListener).not.toHaveBeenCalled();
+    expect(page.document.removeEventListener).not.toHaveBeenCalled();
     guard.unmount();
-    const removed = [...page.window.removeEventListener.mock.calls, ...page.document.removeEventListener.mock.calls];
-    expect(removed.map(([type]) => type)).toEqual([...EVENTS, "visibilitychange"]);
-    expect(removed.every(([, handler]) => handlers.has(handler))).toBe(true);
+    const offWindow = page.window.removeEventListener.mock.calls;
+    expect(offWindow.map(([type]) => type)).toEqual(EVENTS);
+    expect(offWindow.every(([, handler]) => inputHandlers.has(handler))).toBe(true);
+    expect(page.document.removeEventListener.mock.calls.map(([type, handler]) => [type, handler === visibilityHandler])).toEqual([["visibilitychange", true]]);
   });
 
   it("signs out to / an hour after mounting with no activity, and not before", () => {
@@ -265,6 +299,8 @@ describe("InactivityGuard", () => {
     expect(jest.getTimerCount()).toBe(1);
     expect(page.window.addEventListener.mock.calls.length + page.document.addEventListener.mock.calls.length).toBe(12);
     expect(page.window.removeEventListener.mock.calls.length + page.document.removeEventListener.mock.calls.length).toBe(6);
+    // Two subscriptions to reported input, the first one stopped: one is left.
+    expect(inputStops()).toEqual([1, 0]);
     advanceTo(HOUR - 1);
     expect(sessionEnd).not.toHaveBeenCalled();
     advanceTo(HOUR);
@@ -291,7 +327,7 @@ describe("InactivityGuard", () => {
     expect(rerunsFor(at20, uploaded)).toBe(true);
   });
 
-  it("while this tab sends an upload, renews the session at once and every 10 minutes without a broadcast, stamps the time, and never signs out", () => {
+  it("while this tab sends an upload, renews the session at once and every 10 minutes without a broadcast, stamps the time, and does not sign out while input is recent", () => {
     mockUploads = { state: SENDING_10 };
     mount();
     expect(sessionRead.mock.calls).toStrictEqual([[{ broadcast: false }]]);
@@ -318,11 +354,12 @@ describe("InactivityGuard", () => {
   });
 
   // The renewals come at 5, 15 ... 75 minutes, so the release at 78 is off their beat: only the
-  // release itself can start the hour that ends at 138.
+  // release itself can start the hour that ends at 138. The hold has a recording's limit, which
+  // 78 minutes with no input stays inside.
   it("a session hold taken after mounting, as the recorder takes, keeps the session alive, and its release counts as activity", () => {
     mount();
     advanceTo(5 * MINUTE);
-    const release = hold();
+    const release = hold(16_200_000);
     expect(sessionRead.mock.calls).toStrictEqual([[{ broadcast: false }]]);
     advanceTo(78 * MINUTE);
     release();
@@ -330,6 +367,96 @@ describe("InactivityGuard", () => {
     expect(sessionEnd).not.toHaveBeenCalled();
     advanceTo(138 * MINUTE);
     expect(sessionEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("a paused take's hold lets go an hour after the last input: the renewals stop, and the tab signs out to / an hour after the last one", () => {
+    mount();
+    hold(3_600_000);
+    advanceTo(50 * MINUTE);
+    expect(sessionRead.mock.calls).toStrictEqual(Array.from({ length: 6 }, () => [{ broadcast: false }]));
+    advanceTo(110 * MINUTE - 1);
+    expect(sessionRead).toHaveBeenCalledTimes(6);
+    // The stamp is still the last renewal's: nothing is written past the limit.
+    expect(page.storage()).toEqual({ [BUSY]: String(START + 50 * MINUTE) });
+    expect(sessionEnd).not.toHaveBeenCalled();
+    advanceTo(110 * MINUTE);
+    expect(sessionEnd.mock.calls).toStrictEqual([[{ callbackUrl: "/" }]]);
+    expect(sessionRead).toHaveBeenCalledTimes(6);
+  });
+
+  // The recorder's floating window is another window, so a press on its Pause or Stop never
+  // reaches this tab's listeners: the recorder reports it through the holds module instead.
+  it("input reported from the recorder's floating window counts: it starts the hour again and moves a hold's limit", () => {
+    mount();
+    const release = hold(3_600_000);
+    advanceTo(45 * MINUTE);
+    reportSessionInput();
+    // The hold's hour now runs from 45 minutes: the renewals go on to 100, not just to 50.
+    advanceTo(100 * MINUTE);
+    expect(sessionRead).toHaveBeenCalledTimes(11);
+    release();
+    // With no hold, a reported input starts the hour again: the sign-out moves from 160 minutes
+    // to 190.
+    advanceTo(130 * MINUTE);
+    reportSessionInput();
+    advanceTo(190 * MINUTE - 1);
+    expect(sessionEnd).not.toHaveBeenCalled();
+    advanceTo(190 * MINUTE);
+    expect(sessionEnd).toHaveBeenCalledTimes(1);
+    expect(sessionRead).toHaveBeenCalledTimes(11);
+  });
+
+  // The five window events share one handler (the listener case above), so a key press shows what
+  // each of them does. Unlike the tab being shown or hidden, it is input for a hold's limit.
+  it("input in the tab moves a hold's limit, and past the limit it revives the hold at once", () => {
+    mount();
+    hold(3_600_000);
+    const onKey = page.window.addEventListener.mock.calls.find(([added]) => added === "keydown")?.[1] as (() => void) | undefined;
+    if (onKey === undefined) throw new Error("the guard doesn't listen for keydown");
+    advanceTo(45 * MINUTE);
+    onKey();
+    // The hold's hour now runs from 45 minutes: the renewals go on to 100, not just to 50.
+    advanceTo(100 * MINUTE);
+    expect(sessionRead).toHaveBeenCalledTimes(11);
+    // At 110 minutes the hold lets go. A key press before the sign-out renews at once.
+    advanceTo(120 * MINUTE);
+    expect(sessionRead).toHaveBeenCalledTimes(11);
+    onKey();
+    expect(sessionRead).toHaveBeenCalledTimes(12);
+  });
+
+  it("stops hearing reported input in its cleanup", () => {
+    const guard = mount();
+    expect(inputStops()).toEqual([0]);
+    guard.unmount();
+    expect(inputStops()).toEqual([1]);
+    // Nothing is left to hear one: a reported input arms no timer.
+    reportSessionInput();
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  // A display that turns off, or a session that locks, shows or hides the tab with nobody there.
+  it("the tab shown or hidden starts the hour again but does not move a hold's limit or revive it", () => {
+    mount();
+    hold(3_600_000);
+    const onVisibility = page.document.addEventListener.mock.calls.find(([added]) => added === "visibilitychange")?.[1] as (() => void) | undefined;
+    if (onVisibility === undefined) throw new Error("the guard doesn't listen for visibilitychange");
+    advanceTo(45 * MINUTE);
+    onVisibility();
+    advanceTo(75 * MINUTE);
+    // Inside the limit it moved nothing: the last renewal was still at 50 minutes.
+    expect(sessionRead).toHaveBeenCalledTimes(6);
+    onVisibility();
+    // Past the limit it revives nothing: no session read and no stamp.
+    expect(sessionRead).toHaveBeenCalledTimes(6);
+    expect(page.storage()).toEqual({ [BUSY]: String(START + 50 * MINUTE) });
+    // The hour runs from it: the sign-out comes at 135 minutes, not at 110, an hour after the
+    // last renewal.
+    advanceTo(135 * MINUTE - 1);
+    expect(sessionEnd).not.toHaveBeenCalled();
+    advanceTo(135 * MINUTE);
+    expect(sessionEnd).toHaveBeenCalledTimes(1);
+    expect(sessionRead).toHaveBeenCalledTimes(6);
   });
 
   it("waits for another tab's busy stamp before signing out", () => {

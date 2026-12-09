@@ -3,7 +3,10 @@
 // captions are on, the read lists its caption files once any reconcile is done, each with a revision
 // built from the current render, and gives the length an upload is cut at, or none on an edit's
 // render; otherwise both are null and no caption query runs. A list that fails is logged by the
-// error's name alone and answered as null, so the uploads provider's polling goes on.
+// error's name alone and answered as null, so the uploads provider's polling goes on. With a list
+// that was read comes canChangeCaptions (task 5.1f): whether this caller may change the captions,
+// by canManageAsset's read of the live asset's row, which the pool here answers too. It is null
+// with the list, and then no permission read runs.
 // lesson-status-route.test.ts and lesson-status-reconcile.test.ts run with captions off. The real
 // clients.ts runs with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
@@ -14,20 +17,21 @@ import { createHash } from "node:crypto";
 import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { GET } from "@/app/api/media/lessons/[lessonId]/route";
+import type { Who } from "@/lib/server/media/authorization";
 import { readLessonStatus } from "@/lib/uploads/lesson-status";
-import { owner } from "./fixtures/authorization";
+import { colleague, owner, superAdmin, uniAdmin } from "./fixtures/authorization";
 import { CAPTION_FILE, CAPTION_UPDATED, captionRow, fileIdOf } from "./fixtures/captions";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  CAPTIONS, LESSON, LIVE_EDIT, LIVE_RENDER_ID, NO_PENDING, STATE, newVersionRow, paramsFor, reads, readsAround, routeSteps, stateRow,
-  statusRequest, wentLiveRow,
+  CAPTIONS, LESSON, LIVE_EDIT, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, STATE, allSteps, newVersionRow, paramsFor, reads, readsAround,
+  routeSteps, stateRow, statusRequest, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
   ASSET_ID, RENDER_ID, SQL, completeJob, getJobReply, outputReplies, paramsOf, setUp, type ClientOptionsHolder,
 } from "./fixtures/reconcile";
-import { COURSE, LIVE_ASSET, OTHER_RENDER, resetPool, type Answer, type Answers, type Row } from "./fixtures/repository";
+import { COURSE, LIVE_ASSET, OTHER_RENDER, UNI, resetPool, type Answer, type Answers, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
@@ -78,9 +82,15 @@ const get = (): Promise<Response> => GET(statusRequest(), paramsFor());
 const liveOf = async (response: Response): Promise<Live | null> => ((await response.json()) as { readonly live: Live | null }).live;
 const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line) as unknown);
 
-/** The pool answering the status read with the row and the caption list as given, and AWS ready to answer GetJob, so any check would show. */
-const withState = (row: Row | null, captions: Answer = [captionRow()]) =>
-  setUp(mockClientOptions, [getJobReply("COMPLETE")], { answers: [[CAPTIONS, captions], [STATE, reads(row)]] });
+/**
+ * The pool answering the status read with the row, the caption list and the live asset's row for
+ * the permission read as given, any more answers coming first, and AWS ready to answer GetJob, so
+ * any check would show.
+ */
+const withState = (row: Row | null, captions: Answer = [captionRow()], owned: Answer = [OWNED], more: Answers = []) =>
+  setUp(mockClientOptions, [getJobReply("COMPLETE")], { answers: [...more, [CAPTIONS, captions], [MANAGE_ASSET, owned], [STATE, reads(row)]] });
+/** The lesson's course as the colleague owns it: a manager of the lesson who didn't upload its live video. */
+const COLLEAGUES_COURSE: Answers = [[SQL.lessonCourse, [{ owner_user_id: colleague.userId, university_id: UNI }]]];
 
 describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)", () => {
   it("lists a ready live video's caption files in the list's order, each with exactly five keys, and the length an upload is cut at", async () => {
@@ -93,6 +103,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
       captions: [entryFor(OTHER_RENDER), { ...entryFor(OTHER_RENDER, fileIdOf(2)), language: "fr", label: "Fran\u00e7ais", cueCount: 7 }],
       captionLengthMs: 754_000,
+      canChangeCaptions: true,
     });
     expect(live?.captions?.map((entry) => Object.keys(entry))).toEqual([ENTRY_KEYS, ENTRY_KEYS]);
     expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
@@ -128,34 +139,77 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect([LIVE_EDIT.live_render_id, answered]).toEqual([LIVE_RENDER_ID, [[true, expected], [false, expected]]]);
   });
 
+  // The caption PUT's and DELETE's own rule, canManageAsset on the live asset (task 5.1f; the
+  // captions mock's Q7): a manager of the lesson who didn't upload the video gets false, so a screen
+  // draws the list without its buttons and they never meet the 403.
+  it.each<readonly [boolean, string, Who, Answer, Answers]>([
+    [true, "the tutor who uploaded the video", owner, [OWNED], []],
+    [true, "the university's admin", uniAdmin, [OWNED], []],
+    [true, "a super admin", superAdmin, [OWNED], []],
+    [false, "the course's owner when someone else uploaded the video", colleague, [OWNED], COLLEAGUES_COURSE],
+    [false, "anyone once the video's row is deleted", owner, [{ ...OWNED, deleted_at: new Date("2026-11-01T00:00:00Z") }], []],
+    [false, "anyone when the video's row is gone", owner, [], []],
+  ])("answers canChangeCaptions %p to %s, by the caption PUT's own rule", async (allowed, _label, who, owned, more) => {
+    signIn(who);
+    withState(settled(), [captionRow()], owned, more);
+    const response = await get();
+    expect(response.status).toBe(200);
+    const live = await liveOf(response);
+    expect([live?.canChangeCaptions, live?.captions?.length]).toEqual([allowed, 1]);
+  });
+
+  it("answers it for a ready video with no captions yet, so a screen knows whether to offer Add captions", async () => {
+    withState(settled(), []);
+    expect(await liveOf(await get())).toMatchObject({ captions: [], canChangeCaptions: true });
+    resetPool();
+    signIn(colleague);
+    withState(settled(), [], [OWNED], COLLEAGUES_COURSE);
+    expect(await liveOf(await get())).toMatchObject({ captions: [], canChangeCaptions: false });
+  });
+
+  it("asks once, about the live video, after the caption list", async () => {
+    const run = withState(settled());
+    expect((await get()).status).toBe(200);
+    expect(allSteps(run)).toEqual([...READ_ONLY, "CAPTIONS", "MANAGE_ASSET"]);
+    expect(paramsOf(run, MANAGE_ASSET)).toEqual([LIVE_ASSET]);
+  });
+
   it.each<readonly [string, Row, () => void]>([
     ["while captions are off", settled(), () => useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" })],
     ["for a live video that is quarantined", settled({ live_status: "quarantined" }), () => undefined],
     ["for a live video that is being deleted", settled({ live_status: "deleting" }), () => undefined],
     ["for a ready live video with no current render", settled({ live_current_render_id: null, live_current_kind: null }), () => undefined],
-  ])("answers captions and captionLengthMs null, with no caption query, %s", async (_label, row, before) => {
+  ])("answers captions, captionLengthMs and canChangeCaptions null, with no caption query and no permission read, %s", async (_label, row, before) => {
     before();
     const run = withState(row);
     const live = await liveOf(await get());
-    expect([live?.assetId, live?.captions, live?.captionLengthMs]).toEqual([LIVE_ASSET, null, null]);
+    expect([live?.assetId, live?.captions, live?.captionLengthMs, live?.canChangeCaptions]).toEqual([LIVE_ASSET, null, null, null]);
     expect(routeSteps(run)).toEqual(READ_ONLY);
+    expect(allSteps(run)).toEqual(READ_ONLY);
   });
 
   it("answers live null, with no caption query, for a lesson with no live video", async () => {
     const run = withState(stateRow({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, ...NO_PENDING }));
     expect(await liveOf(await get())).toBeNull();
     expect(routeSteps(run)).toEqual(READ_ONLY);
+    expect(allSteps(run)).toEqual(READ_ONLY);
   });
 
   it("lists the captions once, after the last read, for the video a COMPLETE made live, built for its render", async () => {
     const run = setUp(mockClientOptions, [completeJob(), ...outputReplies()], {
-      answers: [[CAPTIONS, [captionRow()]], ...readsAround(SQL.attach, stateRow(), wentLiveRow())],
+      answers: [[CAPTIONS, [captionRow()]], [MANAGE_ASSET, [OWNED]], ...readsAround(SQL.attach, stateRow(), wentLiveRow())],
     });
     const live = await liveOf(await get());
-    expect(live).toMatchObject({ assetId: ASSET_ID, durationMs: 180_041, captions: [entryFor(RENDER_ID)], captionLengthMs: 180_041 });
+    expect(live).toMatchObject({
+      assetId: ASSET_ID, durationMs: 180_041, captions: [entryFor(RENDER_ID)], captionLengthMs: 180_041, canChangeCaptions: true,
+    });
     const steps = routeSteps(run);
     expect([steps.filter((step) => step === "CAPTIONS").length, steps.slice(-3)]).toEqual([1, ["COMMIT", "STATE", "CAPTIONS"]]);
     expect(paramsOf(run, CAPTIONS)).toEqual([ASSET_ID]);
+    // The permission read comes once too, last, about the video this read made live, not the one it replaced.
+    const all = allSteps(run);
+    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-4)]).toEqual([1, ["COMMIT", "STATE", "CAPTIONS", "MANAGE_ASSET"]]);
+    expect(paramsOf(run, MANAGE_ASSET)).toEqual([ASSET_ID]);
   });
 
   // captionBoundMs keeps only a positive length, so a stored 0 gives the fallback too, as the PUT's does.
@@ -181,15 +235,27 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
   it.each<readonly [string, Answer, string]>([
     ["a caption row the list refuses", [captionRow({ label: " English" })], "TypeError"],
     ["the database failing", new Error("connection to db.internal:5432 refused"), "Error"],
-  ])("answers 200 with captions and captionLengthMs null after %s, logging one line that names only the error", async (_label, captions, name) => {
+  ])("answers 200 with captions, captionLengthMs and canChangeCaptions null after %s, logging one line that names only the error, and asks no permission", async (_label, captions, name) => {
     const run = withState(settled(), captions);
     const response = await get();
     expect(response.status).toBe(200);
     const live = await liveOf(response);
-    expect([live?.assetId, live?.captions, live?.captionLengthMs]).toEqual([LIVE_ASSET, null, null]);
+    expect([live?.assetId, live?.captions, live?.captionLengthMs, live?.canChangeCaptions]).toEqual([LIVE_ASSET, null, null, null]);
     expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+    // A list that failed is followed by no permission read.
+    expect(allSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
     expect(logged()).toEqual([{ event: "media_captions_list_failed", route: "lesson_status", error: name }]);
     expect(output.lines().join("\n")).not.toMatch(new RegExp(`db\\.internal|${LIVE_ASSET}|${CAPTION_FILE}|English`));
+  });
+
+  // Outside the list's try: canManageAsset answers false for a missing, deleted or damaged row, so
+  // only a database fault fails it, and swallowing that would log it as a failed caption list.
+  it("answers the generic 500 when the permission read fails, as any database fault in this read does, logging the error's name alone", async () => {
+    withState(settled(), [captionRow()], new Error("connection to db.internal:5432 refused"));
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([500, { error: "Lecture video is not available right now." }]);
+    expect(logged()).toEqual([{ event: "media_route_failed", route: "lesson_status", error: "Error" }]);
+    expect(output.lines().join("\n")).not.toContain("db.internal");
   });
 });
 
@@ -206,10 +272,13 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
       live_render_claimable: false,
     });
     const run = setUp(mockClientOptions, [completeJob(NEW_LENGTH), ...outputReplies()], {
-      lessonRow: LIVE_ROW, answers: [...READY, [CAPTIONS, [captionRow()]], [STATE, reads(newVersionRow(), flipped)]],
+      lessonRow: LIVE_ROW, answers: [...READY, [CAPTIONS, [captionRow()]], [MANAGE_ASSET, [OWNED]], [STATE, reads(newVersionRow(), flipped)]],
     });
     const live = await liveOf(await get());
-    expect(live).toMatchObject({ durationMs: NEW_LENGTH, newVersion: null, captions: [entryFor(RENDER_ID)], captionLengthMs: null });
+    // canChangeCaptions is a permission, not a state: still true for the uploader, whose DELETE works and whose PUT is refused.
+    expect(live).toMatchObject({
+      durationMs: NEW_LENGTH, newVersion: null, captions: [entryFor(RENDER_ID)], captionLengthMs: null, canChangeCaptions: true,
+    });
     expect(routeSteps(run).slice(-3)).toEqual(["COMMIT", "STATE", "CAPTIONS"]);
   });
 

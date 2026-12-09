@@ -1,5 +1,6 @@
 // The note under the uploaded video, and above a lesson that changed (plan task 4.2.10, decisions
-// D7 and D16): the mock's P5 "This video was updated, so it starts from the beginning." and P7
+// D7 and D16): the mock's P5 "This video was updated, so it starts from the beginning.", its P6 b
+// "The tutor edited this video, so some parts may have moved." (task E1, decision 24) and its P7
 // "This lesson was updated.", each with Dismiss. The outer element and the role="status" element
 // stay on the page from mount, empty and taking no space until there is a message, so screen
 // readers announce it when it arrives. Dismiss sits outside the status element, so it is not read
@@ -11,7 +12,7 @@ import { PLAYER_WORDS } from "@/lib/player/player-words";
 import { cn } from "@/lib/utils";
 
 type VideoNoteProps = {
-  /** What the note says, such as PLAYER_WORDS.videoUpdated; null, or empty, while it has nothing to say. */
+  /** What the note says, such as PLAYER_WORDS.videoUpdated or videoEdited; null, or empty, while it has nothing to say. */
   readonly message: string | null;
   /** Dismiss's handler: the parent hides the note and moves focus (D16). */
   readonly onDismiss: () => void;

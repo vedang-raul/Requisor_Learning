@@ -3,14 +3,15 @@
 // parameters. The pending upload is the reconcile fixtures' asset, render and job, so a test hands
 // this read and the reconcile's statements to fixtures/reconcile.ts' setUp as one database,
 // through its answers field. The live video is another asset, unless newVersionRow makes the
-// reconcile fixtures' asset live with a new version.
+// reconcile fixtures' asset live with a new version. Task 5.1f adds the permission read that
+// follows a caption list that was read: canManageAsset's statement, and the live asset's row for it.
 import { createHash } from "node:crypto";
 import type { KeptSpan } from "@/lib/media/clips";
 import { CAPTION_SQL } from "./captions";
 import { OTHER_RENDER_ID } from "./hls-playlists";
 import { getRequest } from "./playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, steps, type Run } from "./reconcile";
-import { CREATED, LESSON, LIVE_ASSET, OTHER_RENDER, OWNER, type Answer, type Answers, type Row } from "./repository";
+import { CREATED, LESSON, LIVE_ASSET, OTHER_RENDER, OWNER, UNI, type Answer, type Answers, type Row } from "./repository";
 
 export { LESSON };
 
@@ -20,6 +21,13 @@ export const STATE = "SELECT l.title, c.title AS course_title";
 export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
 /** listCaptions' statement, which the status read runs for a ready live video's captions (task 5.2s). */
 export const CAPTIONS = CAPTION_SQL.list;
+/**
+ * canManageAsset's read of an asset's owner (authorization.ts's ASSET_SQL), as the fake folds it.
+ * The status read asks it about the live video whose captions it listed (task 5.1f).
+ */
+export const MANAGE_ASSET = "SELECT owner_user_id, university_id, deleted_at FROM media_assets WHERE id = $1";
+/** The live asset's row for that read: uploaded by the fixtures' owner, at their university. */
+export const OWNED: Row = Object.freeze({ owner_user_id: OWNER, university_id: UNI, deleted_at: null });
 
 /** The default live video's original, apart from the pending upload's. */
 export const LIVE_SOURCE_KEY = `dev-test/assets/${LIVE_ASSET}/source.webm`;
@@ -118,12 +126,23 @@ export const statusRequest = (lessonId: string = LESSON, host?: string): Request
 export const paramsFor = (lessonId: string = LESSON): { readonly params: Promise<{ lessonId: string }> } =>
   ({ params: Promise.resolve({ lessonId }) });
 
-/** The run's steps, with the status read, the caption list and go-live's refusal named as well as the reconcile's statements. */
-export const routeSteps = (run: Run): readonly string[] => steps(run).map((step) => {
+/**
+ * The run's steps, with the status read, the caption list, the permission read and go-live's
+ * refusal named as well as the reconcile's statements.
+ */
+export const allSteps = (run: Run): readonly string[] => steps(run).map((step) => {
   if (step.startsWith(STATE)) return "STATE";
   if (step.startsWith(CAPTIONS)) return "CAPTIONS";
+  if (step === MANAGE_ASSET) return "MANAGE_ASSET";
   return step.startsWith(REFUSE) ? "REFUSE" : step;
 });
+
+/**
+ * allSteps without the permission read. That read follows a caption list that was read, and
+ * lesson-status-captions.test.ts pins when it runs and when it must not, so the step lists stay
+ * about the read's and the reconcile's own statements.
+ */
+export const routeSteps = (run: Run): readonly string[] => allSteps(run).filter((step) => step !== "MANAGE_ASSET");
 
 /** The shared limiter's key for a person: the sha256 of their id. */
 export const accountKey = (userId: number): string => createHash("sha256").update(String(userId)).digest("hex");

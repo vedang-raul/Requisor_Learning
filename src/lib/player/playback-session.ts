@@ -4,9 +4,10 @@
 // throws: every way a request can end comes back as a result the player maps to a state (D3).
 // fetch comes in as an argument, so the tests need no network. Since task 4.2.13b, the caller can
 // give a request a time limit. Since task 5.1d, the session keeps the route's caption tracks, or
-// none when their list isn't exactly the route's. It runs in the browser, Safari 15 included
-// (package.json's browserslist): no lookbehind, no regex v flag, and none of .at, findLast,
-// toSorted, Object.hasOwn or isWellFormed.
+// none when their list isn't exactly the route's. Since task E1, it keeps the route's edit too, by
+// which the player tells the tutor's edit from a renewal, and an answer without one is no session.
+// It runs in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no regex
+// v flag, and none of .at, findLast, toSorted, Object.hasOwn or isWellFormed.
 
 /** One caption track, as the route lists it and the video's <track> children take it (task 5.1d). */
 export type SessionCaption = {
@@ -38,6 +39,11 @@ export type PlaybackSession = {
   readonly expiresAt: string;
   /** 16 hex characters that change only when another video goes live. */
   readonly version: string;
+  /**
+   * 16 hex characters that change whenever another render goes live, an edit's included, and stay
+   * across a renewal. So another edit under the same version means the tutor's edit went live.
+   */
+  readonly edit: string;
 };
 
 /** How a session request ended. serverNow is the server's clock in epoch milliseconds, or null. */
@@ -52,14 +58,16 @@ export type FetchFn = (url: string, init: RequestInit) => Promise<Response>;
 // The patterns and limits below copy src/lib/server/media/playback-links.ts and fields.ts, which
 // are server code and can't be imported here: fields.ts also throws built messages, which
 // player-imports.test.ts keeps out of every module the player loads. The tests build the route's
-// answer with those modules and pin the caption rules to fields.ts's own, so the copies stay alike.
+// answer with those modules, its version and its edit included, and pin the caption rules to
+// fields.ts's own, so the copies stay alike.
 // playlistPath(token, MASTER_PLAYLIST): base64url, a dot, base64url, at most 1,024 characters.
 const SRC = /^\/api\/media\/play\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/master\.m3u8$/;
 const MAX_TOKEN_LENGTH = 1024;
 // posterPath(lessonId), with a lesson id as fields.ts reads one: 3 to 120 letters, digits or
 // hyphens. So no other host, query or dot segment reaches the poster attribute.
 const POSTER = /^\/api\/media\/lessons\/[A-Za-z0-9-]{3,120}\/poster\/$/;
-// mediaVersion(assetId): the start of a SHA-256 hex digest, which Node writes in lowercase.
+// mediaVersion(assetId), and mediaEdit(renderId) in the same form: the start of a SHA-256 hex
+// digest, which Node writes in lowercase.
 const VERSION = /^[0-9a-f]{16}$/;
 // fields.ts's CAPTION_LANGUAGE without its anchors: a BCP 47 tag in its usual case. This one copy
 // builds CAPTION_SRC, whose captured language must be the entry's own, so a language passes
@@ -103,6 +111,8 @@ const isIsoTime = (value: unknown): value is string => {
 };
 
 const isVersion = (value: unknown): value is string => typeof value === "string" && VERSION.test(value);
+// An edit has the version's form, so the version's check reads it too.
+const isEdit = isVersion;
 
 const isCaptionLabel = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
@@ -165,18 +175,20 @@ export function sessionPath(lessonId: string): string {
 /**
  * The session in the route's answer, or null when the body isn't one: src the master playlist
  * under /api/media/play/, poster null or the poster route, captions an array, expiresAt as
- * toISOString writes it and version 16 lowercase hex characters. src, poster, expiresAt and
- * version come out as they are, and the captions as captionsOf keeps them (task 5.1d): the
- * route's tracks, or none when the list isn't exactly the route's, so the video plays even then.
- * Nothing else in the answer comes out.
+ * toISOString writes it, and version and edit each 16 lowercase hex characters. src, poster,
+ * expiresAt, version and edit come out as they are, and the captions as captionsOf keeps them
+ * (task 5.1d): the route's tracks, or none when the list isn't exactly the route's, so the video
+ * plays even then. The edit is required, as the version is (task E1): the route always sends one,
+ * and without it the player could never tell the tutor's edit from a renewal. Nothing else in the
+ * answer comes out.
  */
 export function readPlaybackSession(body: unknown): PlaybackSession | null {
   if (!isFields(body)) return null;
-  const { src, poster, captions, expiresAt, version } = body;
-  if (!isSrc(src) || !isPoster(poster) || !Array.isArray(captions) || !isIsoTime(expiresAt) || !isVersion(version)) {
+  const { src, poster, captions, expiresAt, version, edit } = body;
+  if (!isSrc(src) || !isPoster(poster) || !Array.isArray(captions) || !isIsoTime(expiresAt) || !isVersion(version) || !isEdit(edit)) {
     return null;
   }
-  return { src, poster, captions: captionsOf(captions), expiresAt, version };
+  return { src, poster, captions: captionsOf(captions), expiresAt, version, edit };
 }
 
 /** A request's own signal under a time limit, and what undoes the limit once the request settles. */

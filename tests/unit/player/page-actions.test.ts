@@ -270,6 +270,7 @@ describe("posterUrl", () => {
     captions: [],
     expiresAt: "2026-11-20T12:10:00.000Z",
     version: "0123456789abcdef",
+    edit: "a1b2c3d4e5f60718",
   };
 
   it("adds the version to the poster path", () => {

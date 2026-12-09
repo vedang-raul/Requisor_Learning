@@ -5,7 +5,8 @@
 // its field names and its toISOString call are copied below, so a change there still passes here.
 // Only a check in the route's own test could catch that. Task 4.2.13b added a time limit, which is
 // a setTimeout, so its tests run on Jest's fake timers. Task 5.1d keeps the route's caption tracks,
-// and pins the caption rules the player copies to fields.ts's own, which a test may load.
+// and pins the caption rules the player copies to fields.ts's own, which a test may load. Task E1
+// keeps the route's edit, as the server's own mediaEdit writes it, and refuses a session without one.
 import { createSecretKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,7 +33,7 @@ const { token, claims } = issuePlaybackToken(
   NOW,
 );
 
-/** The route's answer, as route.ts:61-68 builds it. The player reads no edit yet (E1's client half). */
+/** The route's answer, as route.ts:61-68 builds it. */
 const ROUTE_ANSWER = Object.freeze({
   src: playlistPath(token, MASTER_PLAYLIST),
   poster: posterPath(LESSON),
@@ -45,6 +46,7 @@ const ROUTE_ANSWER = Object.freeze({
 /** What the player takes from that answer. */
 const SESSION: PlaybackSession = {
   src: ROUTE_ANSWER.src, poster: ROUTE_ANSWER.poster, captions: [], expiresAt: ROUTE_ANSWER.expiresAt, version: ROUTE_ANSWER.version,
+  edit: ROUTE_ANSWER.edit,
 };
 
 // A caption track's ?v=, as the route makes it for the fixture's file and the live render.
@@ -132,6 +134,7 @@ describe("readPlaybackSession", () => {
       captions: [],
       expiresAt: "2026-11-20T12:10:00.000Z",
       version: ROUTE_ANSWER.version,
+      edit: ROUTE_ANSWER.edit,
     });
   });
 
@@ -216,6 +219,21 @@ describe("readPlaybackSession", () => {
     expect(readPlaybackSession(answerWith("version", "0123456789ABCDEF"))).toBeNull();
   });
 
+  // Task E1. As strict as the version, on purpose: a session without the route's edit could never
+  // tell the player that the tutor's edit went live, so it is refused, where a captions list that
+  // isn't the route's only costs the captions. mediaEdit writes the version's form, so a letter
+  // outside hex, a space in place of the last character or after it, and an empty string are
+  // refused too. The number would read as 16 digits if the check turned it into text.
+  it("refuses an answer whose edit is missing, in capitals, 15 or 17 characters long, or not a string", () => {
+    expect(readPlaybackSession(answerWith("edit", "0123456789abcdef"))).toEqual({ ...SESSION, edit: "0123456789abcdef" });
+    const bad = [
+      "0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcde ", "0123456789abcdef ", "",
+      1234567890123456, null,
+    ];
+    expect(readEach("edit", bad)).toEqual(allRefused(bad));
+    expect(readPlaybackSession(answerWithout("edit"))).toBeNull();
+  });
+
   it("refuses an expiresAt that doesn't parse", () => {
     const bad = ["not a time", "", "2026-13-01T00:00:00.000Z", NOW + 600_000, null];
     expect(readEach("expiresAt", bad)).toEqual(allRefused(bad));
@@ -241,8 +259,7 @@ describe("readPlaybackSession", () => {
     expect(bad.map((body) => [body, readPlaybackSession(body)])).toEqual(allRefused(bad));
   });
 
-  // The edit included: the route sends it, and the player reads none yet (E1's client half).
-  it("keeps only the session's five fields: nothing else in the answer rides along", () => {
+  it("keeps only the session's six fields: nothing else in the answer rides along", () => {
     expect(readPlaybackSession({ ...ROUTE_ANSWER, assetId: ASSET_ID, renderId: RENDER_ID })).toEqual(SESSION);
   });
 });

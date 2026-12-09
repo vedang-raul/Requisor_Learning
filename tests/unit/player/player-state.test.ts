@@ -55,6 +55,7 @@ describe("the player's state machine", () => {
       caught: false,
       slow: false,
       updatedNote: false,
+      editedNote: false,
       fullscreenExits: 0,
       mountKey: 0,
     });

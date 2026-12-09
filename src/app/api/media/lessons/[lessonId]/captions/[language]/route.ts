@@ -10,7 +10,9 @@
 // re-times them yet, so an edit's live render serves none and takes none; removing one still works.
 // The caption editor's PUT also sends the revision it read (task 5.2s), and a save made since gets
 // 409 stale instead of being overwritten; every saved PUT answers the new file's revision. GET
-// answers no revision, so the editor takes one from the status read made before it reads the text.
+// answers the served file's revision in X-Caption-Revision, read from the row the file is read by,
+// so the editor takes the text and its revision from one answer (task 5.1f). A refusal that a
+// caption screen has a card for carries a code beside its words, so no screen reads the words.
 // PUT takes JSON only, which no cross-site form can send, and DELETE reads no body and is no form
 // method; the session cookie's SameSite=Lax keeps a cross-site fetch from carrying it.
 import { randomUUID } from "node:crypto";
@@ -21,7 +23,7 @@ import type { MediaConfig } from "@/lib/media/types";
 import { requireAccess, type RequestAccess } from "@/lib/server/access";
 import { canManageAsset, canManageLessonMedia, canWatchLessonMedia } from "@/lib/server/media/authorization";
 import { captionFor, removeCaption, saveCaption, type CaptionSave, type NewCaption } from "@/lib/server/media/caption-records";
-import { captionBoundMs, cleanCaptionText } from "@/lib/server/media/caption-text";
+import { captionBoundMs, cleanCaptionText, type CleanedCaption } from "@/lib/server/media/caption-text";
 import { s3Sender } from "@/lib/server/media/clients";
 import { CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, cleanCaptionLabel, isCaptionLanguage, isLessonId } from "@/lib/server/media/fields";
 import { getLiveMedia, type LiveMedia } from "@/lib/server/media/lesson-media";
@@ -46,8 +48,16 @@ const writeLimiter = createRateLimiter(10, 60_000, "media:caption-write");
 // A file the browser read as text, sent in JSON with its escapes: 2 MiB holds the 1 MiB a cleaned file may come to.
 const BODY_MAX_BYTES = 2 * MIB;
 const VTT_TYPE = "text/vtt; charset=utf-8";
+const REVISION_HEADER = "X-Caption-Revision";
 const WRONG_STATE = { code: "wrong_state" } as const;
 const STALE_CODE = { code: "stale" } as const;
+// The codes the caption screens act on (task 5.1f): a screen shows its own approved words by the
+// code, never these sentences.
+const CAPTIONS_OFF = { code: "captions_off" } as const;
+const BAD_NAME_CODE = { code: "caption_bad_name" } as const;
+const NOT_UPLOADER = { code: "caption_not_uploader" } as const;
+const EDITED_VIDEO = { code: "caption_edited_video" } as const;
+const TOO_MANY_LANGUAGES = { code: "caption_too_many_languages" } as const;
 // A revision as captionVersion writes it (playback-links.ts): 16 lowercase hex characters.
 const REVISION = /^[0-9a-f]{16}$/;
 
@@ -125,7 +135,12 @@ async function serveCaption(request: Request, params: Params): Promise<Response>
   if (caption === null) return refusal(404, NO_CAPTIONS);
   const text = await captionTextOrRefusal(settings.media, live.assetId, caption.fileId);
   if (text instanceof Response) return text;
-  return new Response(text, { headers: { "Content-Type": VTT_TYPE, "Cache-Control": NO_STORE } });
+  // The revision of the file just read, from the row it was read by, so the caption editor takes
+  // the text and its revision from one answer (task 5.1f). It is the value a learner's track
+  // already carries as ?v=, so it tells no one anything new.
+  return new Response(text, {
+    headers: { "Content-Type": VTT_TYPE, "Cache-Control": NO_STORE, [REVISION_HEADER]: captionVersion(caption.fileId, live.renderId) },
+  });
 }
 
 /**
@@ -161,7 +176,7 @@ async function writeGate(request: Request, params: Params, route: MediaRoute): P
   if (!isCaptionLanguage(language)) return refusal(400, "Invalid language.");
   const settings = settingsOrRefusal(route);
   if (settings instanceof Response) return settings;
-  if (settings.media.captions === "off") return refusal(503, "Captions are switched off.");
+  if (settings.media.captions === "off") return refusal(503, "Captions are switched off.", CAPTIONS_OFF);
   if (!(await canManageLessonMedia(whoOf(access), lessonId))) return refusal(404, NO_SUCH_LESSON);
   const limited = await rateLimitRefusal(writeLimiter, access.userId);
   if (limited !== null) return limited;
@@ -174,7 +189,7 @@ async function writeGate(request: Request, params: Params, route: MediaRoute): P
 async function managedLiveOrRefusal(access: RequestAccess, lessonId: string, notReady: string): Promise<LiveMedia | Response> {
   const live = await getLiveMedia(lessonId);
   if (live === null) return refusal(409, notReady, WRONG_STATE);
-  if (!(await canManageAsset(whoOf(access), live.assetId))) return refusal(403, NOT_THE_UPLOADER);
+  if (!(await canManageAsset(whoOf(access), live.assetId))) return refusal(403, NOT_THE_UPLOADER, NOT_UPLOADER);
   return live;
 }
 
@@ -187,7 +202,7 @@ async function captionBodyOrRefusal(request: Request): Promise<CaptionBody | Res
   const { body } = sent;
   if (!isCaptionBody(body)) return refusal(400, NOT_A_CAPTION_BODY);
   const label = cleanCaptionLabel(body.label);
-  return label === null ? refusal(400, BAD_NAME) : { label, text: body.text, revision: body.revision };
+  return label === null ? refusal(400, BAD_NAME, BAD_NAME_CODE) : { label, text: body.text, revision: body.revision };
 }
 
 function isCaptionBody(body: unknown): body is CaptionBody {
@@ -207,7 +222,7 @@ async function saveCaptionFile(request: Request, params: Params): Promise<Respon
   if (body instanceof Response) return body;
   const live = await managedLiveOrRefusal(gate.access, gate.lessonId, NOT_READY_TO_ADD);
   if (live instanceof Response) return live;
-  if (live.edited) return refusal(409, EDITED);
+  if (live.edited) return refusal(409, EDITED, EDITED_VIDEO);
   const expected = await expectedFileOrRefusal(live, gate.language, body.revision);
   if (expected instanceof Response) return expected;
   // The asset's length is the original's only while it is on its first, uncut transcode: every
@@ -217,14 +232,14 @@ async function saveCaptionFile(request: Request, params: Params): Promise<Respon
   const asset = await getAsset(live.assetId);
   if (asset === null || asset.currentRenderId !== live.renderId) return refusal(409, NOT_READY_TO_ADD, WRONG_STATE);
   const cleaned = cleanCaptionText(body.text, captionBoundMs(asset.durationMs));
-  if (cleaned.kind === "refused") return refusal(400, cleaned.error);
+  if (cleaned.kind === "refused") return refusal(400, cleaned.error, { code: cleaned.code });
   // A new id for every request, made here and never taken from the request: the file id is the
   // caption's revision, so an object, once written, never changes and a retry never reuses one.
   const caption: NewCaption = {
     assetId: live.assetId, language: gate.language, label: body.label, fileId: randomUUID(), cueCount: cleaned.cueCount, userId: gate.access.userId,
     ...expected,
   };
-  return storeCaption(gate.settings.media, caption, cleaned.vtt, cleaned.leftOut, live.renderId);
+  return storeCaption(gate.settings.media, caption, cleaned, live.renderId);
 }
 
 /**
@@ -246,19 +261,20 @@ async function expectedFileOrRefusal(
 // The object first, then its row in saveCaption's transaction, then, once that has committed, the
 // delete of the object the save replaced. A failed put writes nothing. The answer carries the new
 // file's revision, so the editor's next save names its own file, never a later save it hasn't read.
-async function storeCaption(cfg: MediaConfig, caption: NewCaption, vtt: string, leftOut: number, renderId: string): Promise<Response> {
+async function storeCaption(cfg: MediaConfig, caption: NewCaption, cleaned: CleanedCaption, renderId: string): Promise<Response> {
   try {
-    await putCaptionFile(cfg, s3Sender(), caption.assetId, caption.fileId, vtt);
+    await putCaptionFile(cfg, s3Sender(), caption.assetId, caption.fileId, cleaned.vtt);
   } catch (error) {
     return awsFailure(SAVE, error);
   }
   const saved = await savedOrDeleted(cfg, caption);
   if (saved.kind === "not_ready") return refusal(409, NOT_READY_TO_ADD, WRONG_STATE);
   if (saved.kind === "stale") return refusal(409, STALE, STALE_CODE);
-  if (saved.kind === "too_many") return refusal(409, TOO_MANY);
+  if (saved.kind === "too_many") return refusal(409, TOO_MANY, TOO_MANY_LANGUAGES);
   if (saved.replacedFileId !== null) await deleteCaptionAfter(cfg, caption.assetId, saved.replacedFileId, SAVE);
   return answer({
-    language: caption.language, label: caption.label, cueCount: caption.cueCount, leftOut, revision: captionVersion(caption.fileId, renderId),
+    language: caption.language, label: caption.label, cueCount: caption.cueCount,
+    leftOutAfterEnd: cleaned.leftOutAfterEnd, leftOutNoLength: cleaned.leftOutNoLength, revision: captionVersion(caption.fileId, renderId),
   });
 }
 

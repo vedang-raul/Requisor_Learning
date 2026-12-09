@@ -9,9 +9,12 @@
 // the revision the caption editor's PUT sends back, with the length an upload is cut at. Both are
 // null while captions are off, for a video that isn't ready or has no current render, and when the
 // list fails, which is logged the same way, so a damaged caption row never stops the polling
-// either. The length alone is null while an edit is live, since the PUT takes no upload then.
+// either. The length alone is null while an edit is live, since the PUT takes no upload then. With
+// the list comes whether this caller may change the captions (task 5.1f): canManageAsset, the
+// caption PUT's own rule, in one more read that runs only when the list was read. It is null with
+// the list.
 import { requireAccess } from "@/lib/server/access";
-import { canManageLessonMedia } from "@/lib/server/media/authorization";
+import { canManageAsset, canManageLessonMedia, type Who } from "@/lib/server/media/authorization";
 import { listCaptions } from "@/lib/server/media/caption-records";
 import { captionBoundMs } from "@/lib/server/media/caption-text";
 import { isLessonId } from "@/lib/server/media/fields";
@@ -50,24 +53,36 @@ type CaptionEntry = {
   readonly updatedAt: string;
   /**
    * captionVersion of the file and the current render, as the learner's track carries it: what the
-   * editor's PUT sends back. The caption GET serves the text with no revision, so the editor takes
-   * this from a status read made before it reads the text, keeps it until its own save's 200 answers
-   * the next, and never takes it from a later poll: one read after the text would let a save made
-   * in between be overwritten with no 409.
+   * editor's PUT sends back. The caption GET answers the same value, for the file it serves, in
+   * X-Caption-Revision: the editor takes it from there, with the text, and keeps it until its own
+   * save's 200 answers the next. It never takes one from this list at another moment, since a save
+   * made between the two reads would then be overwritten with no 409.
    */
   readonly revision: string;
 };
 
 /**
- * The live video's caption files, in language order, and the length in ms an upload is cut at
- * (captionBoundMs, as the PUT has it), null on an edit's render, where the PUT takes none. Both are
- * null while captions are off, for a video that isn't ready or has no current render, and when the
- * list fails. An empty list is a captions area with none in it. Captions don't switch off while
- * the server runs (getMediaSettings keeps the settings it first reads), so a null after a list for
- * the same live assetId, still ready, means only that this read couldn't list them: the browser
- * keeps the last list and any open editor.
+ * The live video's caption files, in language order, the length in ms an upload is cut at
+ * (captionBoundMs, as the PUT has it), null on an edit's render, where the PUT takes none, and
+ * whether this caller may change the captions. All three are null while captions are off, for a
+ * video that isn't ready or has no current render, and when the list fails. An empty list is a
+ * captions area with none in it. Captions don't switch off while the server runs (getMediaSettings
+ * keeps the settings it first reads), so a null after a list for the same live assetId, still
+ * ready, means only that this read couldn't list them: the browser keeps the last list and any
+ * open editor.
  */
-type CaptionPart = { readonly captions: readonly CaptionEntry[] | null; readonly captionLengthMs: number | null };
+type CaptionPart = {
+  readonly captions: readonly CaptionEntry[] | null;
+  readonly captionLengthMs: number | null;
+  /**
+   * Whether this caller may change the live video's captions: the caption PUT's and DELETE's own
+   * rule, canManageAsset, so a lesson's manager who didn't upload the video gets false and a screen
+   * can draw the list without its buttons (the captions mock's Q7). A permission, not a state: it
+   * is true for the uploader of an edited video too, whose PUT is still refused. Null exactly when
+   * captions is.
+   */
+  readonly canChangeCaptions: boolean | null;
+};
 
 /** The live video as the browser sees it: never the new version's render, its job, the due flags or the original (C42). */
 type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion"> & CaptionPart;
@@ -100,7 +115,7 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   if (limited !== null) return limited;
   const state = await currentState(lessonId);
   if (state === null) return refusal(404, NO_SUCH_LESSON);
-  const captions = await captionPart(settings, state.live);
+  const captions = await captionPart(settings, state.live, whoOf(access));
   return Response.json(statusBody(state, access.userId, captions), { headers: { "Cache-Control": NO_STORE } });
 }
 
@@ -144,28 +159,38 @@ async function reconciled(target: ReconcileTarget): Promise<boolean> {
   }
 }
 
-const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null });
+const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null });
 
-// The live video's caption files (5.2s), once any reconcile is done: only for a ready video with a
-// current render while captions are on, and otherwise no query runs. Each revision is built from
-// the current render, the one the PUT builds it from through getLiveMedia, never the newest
+// The live video's caption part (5.2s; 5.1f), once any reconcile is done: only for a ready video
+// with a current render while captions are on, and otherwise no query runs. Each revision is built
+// from the current render, the one the PUT builds it from through getLiveMedia, never the newest
 // render, which is an edit's while one renders. The length comes from the same column and the
-// same function as the PUT's bound. A list that fails, as a damaged row makes it, is logged by
-// the error's name alone, with no id.
-async function captionPart(settings: MediaSettings, live: LiveVideoState | null): Promise<CaptionPart> {
+// same function as the PUT's bound.
+async function captionPart(settings: MediaSettings, live: LiveVideoState | null, who: Who): Promise<CaptionPart> {
   if (settings.media.captions === "off" || live === null || live.status !== "ready" || live.currentRenderId === null) return NO_CAPTION_PART;
-  const renderId = live.currentRenderId;
+  const captions = await captionEntries(live.assetId, live.currentRenderId);
+  if (captions === null) return NO_CAPTION_PART;
+  return {
+    captions,
+    captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
+    // One more read, and only once the list was read. Outside the list's try: canManageAsset
+    // answers false for a missing, deleted or damaged asset row, so only a database fault can
+    // fail it, and that gets the route's generic 500 as the lesson check's does.
+    canChangeCaptions: await canManageAsset(who, live.assetId),
+  };
+}
+
+// The live video's caption files, or null when the list fails, as a damaged row makes it: logged
+// by the error's name alone, with no id.
+async function captionEntries(assetId: string, renderId: string): Promise<readonly CaptionEntry[] | null> {
   try {
-    const records = await listCaptions(live.assetId);
-    return {
-      captions: records.map(({ language, label, cueCount, updatedAt, fileId }) => ({
-        language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId),
-      })),
-      captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
-    };
+    const records = await listCaptions(assetId);
+    return records.map(({ language, label, cueCount, updatedAt, fileId }) => ({
+      language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId),
+    }));
   } catch (error) {
     console.error(JSON.stringify({ event: "media_captions_list_failed", route: ROUTE, error: errorNameOf(error) }));
-    return NO_CAPTION_PART;
+    return null;
   }
 }
 
@@ -183,12 +208,12 @@ function statusBody(state: LessonMediaState, userId: number, captions: CaptionPa
 }
 
 // No error text for an edit: the browser words a failed new version itself.
-function liveBody(live: LiveVideoState, { captions, captionLengthMs }: CaptionPart): LiveBody {
+function liveBody(live: LiveVideoState, { captions, captionLengthMs, canChangeCaptions }: CaptionPart): LiveBody {
   const { status, source, fileName, durationMs, assetId, newVersion } = live;
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
-    captions, captionLengthMs,
+    captions, captionLengthMs, canChangeCaptions,
   };
 }
 
