@@ -6,12 +6,14 @@
 // black box before; the overlay's P2 and P4 over it; and the note's P5 under the frame. Seven
 // one-line effects hand the session requests, the timers and the page's events to their helpers
 // (player-effects.ts), and the buttons do what D9, D13 and D16 say. Nothing here decides anything
-// about playback, and nothing logs (D14).
+// about playback, and nothing logs (D14). For the caption editor (plan task 5.2c) it hands the
+// player the editor's handle and preview track, and a refused session then reloads nothing on the page.
 import { useEffect, useReducer, useRef } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
 import type { LessonMedia } from "@/lib/courses/lesson-video-mask";
 import type { Playback, PlayerLink, PlayerReport } from "@/lib/player/hls-controller";
 import { focusQuietly, reloadPage, signInAgain } from "@/lib/player/page-actions";
+import type { SessionCaption } from "@/lib/player/playback-session";
 import {
   exitFullscreenFor,
   noteMediaChange,
@@ -28,6 +30,14 @@ import { PlayerErrorBoundary } from "./player-error-boundary";
 import { VideoNote } from "./video-note";
 import { VideoOverlay } from "./video-overlay";
 
+/** What the caption editor adds to the player (plan task 5.2c). A learner's page passes none of it. */
+export type EditorPlayer = {
+  /** Filled with the video element while it is mounted: React writes it, and clears it when the video goes. */
+  readonly handle: { current: HTMLVideoElement | null };
+  /** The preview track, listed alone in place of the session's tracks; null lists none. */
+  readonly preview: SessionCaption | null;
+};
+
 type UploadedVideoProps = {
   /** The lesson whose playback sessions the player asks for. */
   readonly lessonId: string;
@@ -39,6 +49,8 @@ type UploadedVideoProps = {
   readonly onEnded?: () => void;
   /** Called once per refused session, as the lesson is read again (D12). */
   readonly onRefused?: () => void;
+  /** The caption editor's handle and preview track. With it, a refused session reloads nothing on the page. */
+  readonly editor?: EditorPlayer;
 };
 
 // The YouTube frame's look (video-embed.tsx). It is always rendered, so Try again can focus it (D16).
@@ -53,7 +65,13 @@ const now: ReadClock = () => ({ wall: Date.now(), mono: performance.now() });
  */
 const windowTimers = (): TimerFns<number> => ({ setTimer: window.setTimeout, clearTimer: window.clearTimeout });
 
-export function UploadedVideo({ lessonId, title, media, onEnded, onRefused }: UploadedVideoProps) {
+// What the editor's player hands the re-read in the window's place (D12). The tutor page answers the
+// catalog's event by loading its courses again, and remounts the open course editor when the course
+// changed, which would drop the caption editor's unsaved changes without a word. The refusal still
+// spends the page's one 30 s re-read guard (lesson-reread.ts), which this stand-in can't reach.
+const NO_PAGE: Pick<EventTarget, "dispatchEvent"> = Object.freeze({ dispatchEvent: () => true });
+
+export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, editor }: UploadedVideoProps) {
   const [state, dispatch] = useReducer(playerReducer, undefined, initialPlayerState);
   const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback } = state;
   const view = viewOf(state);
@@ -88,7 +106,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused }: Up
   useEffect(() => scheduleRenewal({ clock, now, ...windowTimers(), dispatch }), [clock]);
   useEffect(() => watchVisibility({ doc: document, now, dispatch }), []);
   useEffect(() => scheduleSlowLine({ phase, ...windowTimers(), dispatch }), [phase]);
-  useEffect(() => startReread({ rereadOf, handled, win: window, now, onRefused: () => onRefusedRef.current?.(), ...windowTimers(), dispatch }), [rereadOf]);
+  useEffect(() => startReread({ rereadOf, handled, win: editor === undefined ? window : NO_PAGE, now, onRefused: () => onRefusedRef.current?.(), ...windowTimers(), dispatch }), [rereadOf]);
   useEffect(() => noteMediaChange({ dispatch }), [media]);
   useEffect(() => exitFullscreenFor({ count: fullscreenExits, doc: document, link: link.current, frame: frame.current }), [fullscreenExits]);
 
@@ -117,7 +135,11 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused }: Up
           <div className={view.videoHidden ? "invisible" : undefined}>
             {view.showPlayer ? (
               <PlayerErrorBoundary key={mountKey} onCatch={() => dispatch({ type: "caught" })}>
-                <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} />
+                {editor === undefined ? (
+                  <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} />
+                ) : (
+                  <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} preview={editor.preview} videoHandle={editor.handle} />
+                )}
               </PlayerErrorBoundary>
             ) : (
               <div aria-hidden="true" className="aspect-video w-full bg-black" />

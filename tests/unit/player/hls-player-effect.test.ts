@@ -49,6 +49,8 @@ const CAPTIONS: Props["captions"] = [
   { language: "pt-BR", label: "Portugues", src: "/api/media/lessons/lesson-1/captions/pt-BR/?v=fedcba9876543210" },
   { language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef" },
 ];
+// The caption editor's preview track (task 5.2c): a Blob URL of the edits as typed.
+const PREVIEW: Props["captions"][number] = { language: "en", label: "English", src: "blob:http://localhost:3000/0b0e5d4c-7a1f-4a57-9c1e-2f6d3b8a9c10" };
 
 /** Renders the player as a server would, with its markup and the effects it asked for on the way. */
 function render(props: Props = PROPS): { readonly markup: string; readonly effects: readonly AskedEffect[] } {
@@ -138,6 +140,41 @@ describe("HlsPlayer, with its effect run by hand", () => {
     ref.current = FAKE_VIDEO;
     effect();
     expect(started.mock.calls).toStrictEqual([[Hls, FAKE_VIDEO, PLAYBACK, LINK]]);
+  });
+
+  // Task 5.2c: the caption editor's handle is the video's ref, so React writes the element into the
+  // editor's own object, and the one effect reads it from there too.
+  it("uses the editor's handle as the video's ref, and starts the player on the element in it", () => {
+    const handle: { current: HTMLVideoElement | null } = { current: null };
+    const { video, effect } = probe({ ...PROPS, videoHandle: handle });
+    expect(video.ref).toBe(handle);
+    expect(video.key).toBeNull();
+    handle.current = FAKE_VIDEO;
+    effect();
+    expect(started.mock.calls).toStrictEqual([[Hls, FAKE_VIDEO, PLAYBACK, LINK]]);
+  });
+
+  // A new preview file comes with each keystroke: it must never rebuild hls.js.
+  it("a handle, a preview or a new preview file restarts nothing", () => {
+    const learner = onlyEffect().deps;
+    const handle: { current: HTMLVideoElement | null } = { current: null };
+    const editors: readonly Props[] = [
+      { ...PROPS, videoHandle: handle, preview: null },
+      { ...PROPS, videoHandle: handle, preview: PREVIEW },
+      { ...PROPS, videoHandle: handle, preview: { ...PREVIEW, src: "blob:http://localhost:3000/5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b" } },
+    ];
+    editors.forEach((props) => {
+      const { deps } = onlyEffect(props);
+      expect(deps).toStrictEqual([PLAYBACK]);
+      expect(rerunsFor(learner, deps)).toBe(false);
+    });
+  });
+
+  it("keys the preview track by its language, so a new file keeps the element", () => {
+    const keysOf = ({ props }: VideoElement): readonly unknown[] => (props.children as React.ReactElement[]).map((child) => child.key);
+    expect(keysOf(probe({ ...PROPS, captions: CAPTIONS, preview: PREVIEW }).video)).toEqual(["en"]);
+    const newFile = { ...PREVIEW, src: "blob:http://localhost:3000/5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b" };
+    expect(keysOf(probe({ ...PROPS, captions: CAPTIONS, preview: newFile }).video)).toEqual(["en"]);
   });
 
   // Task 5.1d. Keyed by its language, a track keeps its element when a new file comes under that

@@ -12,6 +12,9 @@
 // in its own captions menu. None carries default, so captions start off. Each is keyed by its
 // language, so a new file in that language keeps the element and the learner's choice, and hls.js,
 // which touches only the tracks it makes itself, leaves them alone when it rebuilds.
+// The caption editor (plan task 5.2c) hands two things a learner's page never does: a handle, which
+// is then the video's ref, so the editor can read the time, seek and play; and a preview track,
+// which is listed alone and on, in place of the session's tracks, so captions never show twice.
 import { useEffect, useRef } from "react";
 import Hls from "hls.js";
 import type { Playback, PlayerLink } from "@/lib/player/hls-controller";
@@ -29,16 +32,33 @@ type HlsPlayerProps = {
   readonly title: string;
   /** The session's caption tracks, in its order, for the browser's own captions menu (task 5.1d). */
   readonly captions: readonly SessionCaption[];
+  /**
+   * The caption editor's preview track (task 5.2c). A learner's page never passes it. Once it is
+   * passed, the session's tracks are not listed: null lists none, and a track is listed alone and
+   * carries default, so the editor's video shows the edits without a visit to the captions menu.
+   */
+  readonly preview?: SessionCaption | null;
+  /**
+   * The caption editor's handle on the video (task 5.2c): React writes the element into it, as into
+   * any ref, and clears it when the video goes. The effect reads the element from it too.
+   */
+  readonly videoHandle?: { current: HTMLVideoElement | null };
 };
 
-export function HlsPlayer({ playback, link, poster, title, captions }: HlsPlayerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+// One frozen list, for a preview that isn't ready.
+const NO_TRACKS: readonly SessionCaption[] = Object.freeze([]);
+
+export function HlsPlayer({ playback, link, poster, title, captions, preview, videoHandle }: HlsPlayerProps) {
+  const ownRef = useRef<HTMLVideoElement>(null);
+  // The editor's handle is the video's ref when there is one, so the element reaches it and the effect alike.
+  const videoRef = videoHandle ?? ownRef;
 
   // React runs the returned cleanup, which destroys the player, on unmount and before a new
   // playback request; a new request object rebuilds hls.js on the same element, so full screen
   // and volume stay (D5). The link stays out of the list: it is one object for the player's whole
   // life, and the controller reads its report and renewalDue only at the moment it uses them.
   useEffect(() => startHlsPlayer(Hls, videoRef.current, playback, link), [playback]);
+  const tracks = preview === undefined ? captions : preview === null ? NO_TRACKS : [preview];
 
   // [&:fullscreen]:visible: during an error the box around the video is invisible (D5), and in full
   // screen the video would inherit that and go blank with its controls; this keeps it on show.
@@ -57,8 +77,8 @@ export function HlsPlayer({ playback, link, poster, title, captions }: HlsPlayer
       aria-label={title}
       className="aspect-video w-full bg-black [&:fullscreen]:visible [&:-webkit-full-screen]:visible"
     >
-      {captions.map(({ language, label, src }) => (
-        <track key={language} kind="captions" srcLang={language} label={label} src={src} />
+      {tracks.map(({ language, label, src }) => (
+        <track key={language} kind="captions" srcLang={language} label={label} src={src} default={preview !== undefined} />
       ))}
     </video>
   );
