@@ -3,8 +3,8 @@
 // parameters. The pending upload is the reconcile fixtures' asset, render and job, so a test hands
 // this read and the reconcile's statements to fixtures/reconcile.ts' setUp as one database,
 // through its answers field. The live video is another asset, unless newVersionRow makes the
-// reconcile fixtures' asset live with a new version. Task 5.1f adds the permission read that
-// follows a caption list that was read: canManageAsset's statement, and the live asset's row for it.
+// reconcile fixtures' asset live with a new version. Task 5.1f and E2a add the permission read that
+// every read with a live video makes, once: canManageAsset's statement, and the live asset's row for it.
 import { createHash } from "node:crypto";
 import type { KeptSpan } from "@/lib/media/clips";
 import { CAPTION_SQL } from "./captions";
@@ -23,7 +23,8 @@ export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
 export const CAPTIONS = CAPTION_SQL.list;
 /**
  * canManageAsset's read of an asset's owner (authorization.ts's ASSET_SQL), as the fake folds it.
- * The status read asks it about the live video whose captions it listed (task 5.1f).
+ * The status read asks it about the live video it answers, once any reconcile is done and before
+ * any caption list (E2a): canEdit, and canChangeCaptions with the list (task 5.1f).
  */
 export const MANAGE_ASSET = "SELECT owner_user_id, university_id, deleted_at FROM media_assets WHERE id = $1";
 /** The live asset's row for that read: uploaded by the fixtures' owner, at their university. */
@@ -138,9 +139,11 @@ export const allSteps = (run: Run): readonly string[] => steps(run).map((step) =
 });
 
 /**
- * allSteps without the permission read. That read follows a caption list that was read, and
- * lesson-status-captions.test.ts pins when it runs and when it must not, so the step lists stay
- * about the read's and the reconcile's own statements.
+ * allSteps without the permission read. Every read of a lesson with a live video makes that read
+ * once, after its last status read, so the step lists stay about the read's and the reconcile's own
+ * statements. The tests that pin it: "asks who may edit once..." in lesson-status-route.test.ts,
+ * "asks who may edit about the video a read made live..." in lesson-status-reconcile.test.ts, and
+ * the permission read's cases in lesson-status-captions.test.ts.
  */
 export const routeSteps = (run: Run): readonly string[] => allSteps(run).filter((step) => step !== "MANAGE_ASSET");
 

@@ -19,8 +19,8 @@ import { owner, uniAdmin } from "./fixtures/authorization";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, NO_PENDING, REFUSE, STATE, newVersionRow, paramsFor, reads, readsAround,
-  routeSteps, stateRow, statusRequest, wentLiveRow,
+  EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, REFUSE, STATE, allSteps, newVersionRow,
+  paramsFor, reads, readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
@@ -66,9 +66,10 @@ const CHECK = [SQL.markChecked, SQL.limit, GET_JOB];
 const FAIL_STEPS = ["BEGIN", SQL.lock, SQL.moveRender, SQL.moveAsset, "COMMIT"];
 const GO_LIVE_START = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, SQL.checks, SQL.ownerRow];
 const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
+// The fixture's database answers no asset row for the read of who may edit, so canEdit is false here.
 const OLD_LIVE = {
   status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-  captions: null, captionLengthMs: null, canChangeCaptions: null,
+  edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
 };
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
@@ -132,7 +133,7 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null,
-        captions: null, captionLengthMs: null, canChangeCaptions: null,
+        edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
       },
       pending: null,
     });
@@ -140,6 +141,17 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
       ...READ, ...CHECK, ...INGEST_READS, ...GO_LIVE_START, SQL.lessonCourse, SQL.attach, SQL.audit, SQL.transcript, "COMMIT", "STATE",
     ]);
     expect(requestsInTransactions(run)).toEqual([]);
+  });
+
+  it("asks who may edit about the video a read made live, after its last status read", async () => {
+    const run = setUp(mockClientOptions, [completeJob(), ...outputReplies()], {
+      answers: [[MANAGE_ASSET, [OWNED]], ...readsAround(SQL.attach, stateRow(), wentLiveRow())],
+    });
+    expect((await bodyOf(await get())).live).toMatchObject({ assetId: ASSET_ID, edited: false, canEdit: true });
+    // About the video this read made live, not the one it replaced.
+    expect(paramsOf(run, MANAGE_ASSET)).toEqual([ASSET_ID]);
+    const all = allSteps(run);
+    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-2)]).toEqual([1, ["STATE", "MANAGE_ASSET"]]);
   });
 
   it("C43: after attach_refused it answers pending null and the live video unchanged, with no hint why (3.2 surfaces it)", async () => {
@@ -183,7 +195,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null,
-        captions: null, captionLengthMs: null, canChangeCaptions: null,
+        edited: true, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
       },
       pending: null,
     });

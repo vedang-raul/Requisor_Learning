@@ -1,7 +1,8 @@
 // GET /api/media/lessons/<lessonId>/ (build 2.6b; plan task 2.6; pre-flight C41 and C42): the
 // lesson status route. This file covers its checks, in order (the dev guard, the session and role,
 // the path's id, the settings, who may manage the lesson, the rate limit), and what it answers:
-// exactly the plan's keys, the render's error as its fixed message, and mine for the uploader alone.
+// exactly the plan's keys, the render's error as its fixed message, mine for the uploader alone,
+// and whether the live video's version is an edit and this person may edit it (E2a).
 // A read reconciles only a render the reader marks due, the pending upload's or the live video's
 // new version (E3); lesson-status-reconcile.test.ts covers those reads, and
 // lesson-status-captions.test.ts the live video's captions (5.2s), which are off here. The real
@@ -22,8 +23,8 @@ import { CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  CAPTIONS, KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, NO_PENDING, NO_RENDER, STATE, accountKey, newVersionRow,
-  paramsFor, reads, routeSteps, stateRow, statusRequest,
+  CAPTIONS, KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, MANAGE_ASSET, NO_PENDING, NO_RENDER, OWNED, STATE, accountKey,
+  allSteps, newVersionRow, paramsFor, reads, routeSteps, stateRow, statusRequest,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, getJobReply, paramsOf, setUp, type ClientOptionsHolder } from "./fixtures/reconcile";
@@ -79,6 +80,8 @@ const bodyOf = async (response: Response): Promise<Body> => (await response.json
 /** The pool answering the status read with the row, and AWS ready to answer GetJob, so any check would show. */
 const withState = (row: Row | null, answers: Answers = []) =>
   setUp(mockClientOptions, [getJobReply("COMPLETE")], { answers: [...answers, [STATE, reads(row)]] });
+/** The live asset's row for the read of who may edit it, uploaded by the person given; with no such answer it has no row. */
+const ownedBy = (userId: number, changes: Row = {}): Answers => [[MANAGE_ASSET, [{ ...OWNED, owner_user_id: userId, ...changes }]]];
 
 it("runs on Node", () => {
   expect(runtime).toBe("nodejs");
@@ -165,20 +168,29 @@ describe("GET /api/media/lessons/<lessonId>/: the checks before the read", () =>
     expect([response.status, await response.json()]).toEqual([500, { error: "Lecture video is not available right now." }]);
     expect(logged()).toEqual([{ event: "media_route_failed", route: "lesson_status", error: "Error" }]);
   });
+
+  // Not caught: canManageAsset answers false for a missing, deleted or damaged row, so only the
+  // database failing fails it, and that gets the generic 500 as the lesson check's fault does.
+  it("answers a generic 500 when the read of who may edit fails, logging the error's name alone", async () => {
+    withState(settled(), [[MANAGE_ASSET, new Error("connection to db.internal:5432 refused")]]);
+    const response = await get();
+    expect([response.status, await response.json()]).toEqual([500, { error: "Lecture video is not available right now." }]);
+    expect(logged()).toEqual([{ event: "media_route_failed", route: "lesson_status", error: "Error" }]);
+  });
 });
 
 describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
   it("answers the lesson, its live video and its pending upload, never stored, for any manager of the lesson", async () => {
     for (const who of [owner, uniAdmin, superAdmin]) {
       signIn(who);
-      const run = withState(settled());
+      const run = withState(settled(), ownedBy(OWNER));
       const response = await get();
       expect([response.status, response.headers.get("Cache-Control")]).toEqual([200, NO_STORE]);
       expect(await response.json()).toEqual({
         lesson: { title: "Week 1", courseTitle: "Intro" },
         live: {
           status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-          captions: null, captionLengthMs: null, canChangeCaptions: null,
+          edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null,
         },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -204,7 +216,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
     expect(Object.keys(body.live ?? {})).toEqual([
-      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "captions", "captionLengthMs", "canChangeCaptions",
+      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "captions", "captionLengthMs", "canChangeCaptions",
     ]);
     expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
     expect((body.live?.captions as readonly object[]).map((entry) => Object.keys(entry))).toEqual([
@@ -223,6 +235,51 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     ];
     for (const value of hiddenValues) expect(text).not.toContain(value);
   });
+
+  it.each<readonly [string, Who, Answers, Row, Readonly<Record<string, unknown>>]>([
+    ["the tutor who uploaded it, on its first version", owner, ownedBy(OWNER), {}, { edited: false, canEdit: true }],
+    ["the same, once an edit is live", owner, ownedBy(OWNER), { live_current_kind: "edit" }, { edited: true, canEdit: true }],
+    ["the same, while a first edit renders on the first version", owner, ownedBy(OWNER), { ...LIVE_EDIT, live_render_claimable: false }, { edited: false }],
+    ["the course's owner, on a video the university's admin uploaded", owner, ownedBy(uniAdmin.userId), {}, { canEdit: false }],
+    ["the university's admin, on the tutor's video", uniAdmin, ownedBy(OWNER), {}, { canEdit: true }],
+    ["a super admin, on the tutor's video", superAdmin, ownedBy(OWNER), {}, { canEdit: true }],
+    ["anyone, once the video is deleted", owner, ownedBy(OWNER, { deleted_at: new Date("2026-11-01T00:00:00Z") }), {}, { canEdit: false }],
+    ["anyone, when the video's row is gone", owner, [[MANAGE_ASSET, []]], {}, { canEdit: false }],
+    [
+      "a live video with no current render", owner, ownedBy(OWNER), { live_current_render_id: null, live_current_kind: null },
+      { edited: false, canEdit: true },
+    ],
+  ])("the live part says whether its version is an edit and whether this person may edit it: %s", async (_label, who, answers, changes, expected) => {
+    signIn(who);
+    withState(settled(changes), answers);
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect((await bodyOf(response)).live).toMatchObject(expected);
+  });
+
+  it.each<readonly [string, () => void, Row | null, Answers, readonly string[], readonly unknown[] | undefined]>([
+    ["a settled read, captions off", () => undefined, settled(), [], [...READ_ONLY, "MANAGE_ASSET"], [LIVE_ASSET]],
+    // Captions on, with one file, as the C42 test sets them up.
+    ["captions on, with one file", () => useSettingsInProcessEnv(), settled(), [[CAPTIONS, [captionRow()]]], [...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"], [LIVE_ASSET]],
+    [
+      "a lesson with no live video", () => undefined, stateRow({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, ...NO_PENDING }),
+      [], READ_ONLY, undefined,
+    ],
+    // A pending upload is no live video: the read never asks about it.
+    [
+      "a lesson with only a pending upload", () => undefined, settled({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null }),
+      [], READ_ONLY, undefined,
+    ],
+    ["a lesson gone by the read", () => undefined, null, [], READ_ONLY, undefined],
+  ])(
+    "asks who may edit once, about the live video, after the status read and before the caption list, and never without a live video: %s",
+    async (_label, before, row, answers, expected, asked) => {
+      before();
+      const run = withState(row, [...ownedBy(OWNER), ...answers]);
+      await get();
+      expect([allSteps(run), paramsOf(run, MANAGE_ASSET)]).toEqual([expected, asked]);
+    },
+  );
 
   it.each(Object.entries(RENDER_ERROR_MESSAGES))("C42: shows a render that failed with %s by its fixed message", async (code, message) => {
     withState(settled({ pending_status: "failed", render_status: "error", render_error_code: code }));
@@ -250,7 +307,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(await bodyOf(await get())).toEqual({ lesson: { title: "Week 1", courseTitle: "Intro" }, live: null, pending: null });
   });
 
-  it("C42: reports an expired upload and changes nothing: no statement after the read, no AWS call", async () => {
+  it("C42: reports an expired upload and changes nothing: no write after the read, no AWS call", async () => {
     const run = withState(stateRow({ pending_status: "uploading", pending_expired: true, uploaded_bytes: "16777216", ...NO_RENDER }));
     const response = await get();
     expect(response.status).toBe(200);

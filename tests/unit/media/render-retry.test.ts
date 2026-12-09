@@ -25,9 +25,13 @@ const LESSON_READ = "SELECT lm.lesson_id, (lm.asset_id = $1) IS TRUE AS live FRO
 const LESSON_LOCK = `${LESSON_READ} FOR UPDATE OF lm`;
 const ASSET_LOCK = "SELECT status, source_key FROM media_assets WHERE id = $1 FOR UPDATE";
 const LAST_DAY = "created_at > NOW() - INTERVAL '24 hours'";
+// Every render of the last 24 hours, for the retry, and apart from them the edit renders, the
+// versions a tutor asked for, each with its own wait.
 const COUNTS = "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active, "
   + `COUNT(*) FILTER (WHERE ${LAST_DAY}) AS today, `
-  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms `
+  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms, `
+  + `COUNT(*) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) AS versions_today, `
+  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS version_retry_ms `
   + "FROM media_renders WHERE asset_id = $1";
 const MOVE_ASSET = "UPDATE media_assets SET status = $2, updated_at = NOW() WHERE id = $1 AND status = ANY($3::text[]) RETURNING id";
 const INSERT_RENDER = "INSERT INTO media_renders";
@@ -86,6 +90,19 @@ describe("retryRender: a retry that goes ahead", () => {
   it("reads the count as Postgres sends a BIGINT, and as a plain number", async () => {
     lockWorld({ counts: { active: 0, today: 0, retry_ms: 1 } });
     expect((await retryRender(ASSET, retry())).ok).toBe(true);
+  });
+
+  it("counts the asset's renders and, apart from them, its edit renders of the last 24 hours, each with its own wait, in one statement", async () => {
+    const client = lockWorld();
+    expect((await retryRender(ASSET, retry())).ok).toBe(true);
+    expect(client.calls.filter((call) => call.sql.includes("COUNT(*)"))).toEqual([{ sql: COUNTS, params: [ASSET] }]);
+  });
+
+  it("a retry never reads the versions' count: ten versions don't refuse it, and a damaged count doesn't fail it", async () => {
+    lockWorld({ counts: { active: "0", today: "9", retry_ms: HOUR_MS, versions_today: "10", version_retry_ms: HOUR_MS } });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
+    lockWorld({ counts: { ...ONE_TODAY, versions_today: "x", version_retry_ms: null } });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
   });
 });
 

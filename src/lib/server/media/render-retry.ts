@@ -5,8 +5,9 @@
 // retry, as the partial unique index media_renders_one_active_idx would, and so do 10 made in the
 // last 24 hours. Only then does the asset go back to processing (state.ts:55) with a new queued
 // render and its render row. It is its own module because repository.ts opens no transaction. The
-// edit render (render-edit.ts) takes the same lesson lock and the same count. None of it calls AWS:
-// the route sends CreateJob after the COMMIT (P15), so this module loads nothing from the AWS SDK
+// edit render (render-edit.ts) takes the same lesson lock and reads the same counts statement, but
+// its daily limit counts its edit renders alone (VERSIONS_PER_DAY). None of it calls AWS: the route
+// sends CreateJob after the COMMIT (P15), so this module loads nothing from the AWS SDK
 // (repository-boundary.test.ts).
 import type { PoolClient } from "pg";
 import { isAssetStatus } from "@/lib/media/state";
@@ -43,15 +44,27 @@ export type RetryResult =
 
 /**
  * At most this many renders per asset in any 24 hours (ARCHITECTURE.md D14 and 8.5), counted under
- * the asset's row lock (9.6). The retry and the edit share this count: every render the asset made
- * in the last 24 hours, the first transcode and failed renders included. E2's own limit will count
- * only the versions a tutor asks for (the app plan, Editing on pipeline videos), so it never allows
- * more than this one does.
+ * the asset's row lock (9.6). This is the retry's count: every render the asset made in the last 24
+ * hours, the first transcode and failed renders included. An edit refuses on a count of its own,
+ * VERSIONS_PER_DAY in render-edit.ts, over the asset's edit renders alone. That count holds fewer
+ * rows, so it allows more renders: an asset may make up to 10 first-version renders and 10 versions
+ * in the same 24 hours.
  */
 export const RENDERS_PER_DAY = 10;
 
-/** The asset's renders: those queued or submitted, those of the last 24 hours, and the wait until one of those is a day old, unchecked. */
-export type RenderCounts = { readonly active: number; readonly today: number; readonly retryMs: unknown };
+/**
+ * The asset's renders: those queued or submitted, those of the last 24 hours and the wait until one
+ * of those is a day old, and its edit renders of the last 24 hours with the wait until one of those
+ * is a day old. The two waits and the versions' count are unchecked: only the caller that refuses on
+ * one reads it, so a retry never fails on a number it does not use.
+ */
+export type RenderCounts = {
+  readonly active: number;
+  readonly today: number;
+  readonly retryMs: unknown;
+  readonly versionsToday: unknown;
+  readonly versionRetryMs: unknown;
+};
 
 type Row = Readonly<Record<string, unknown>>;
 type LockedAsset = { readonly status: AssetStatus; readonly sourceKey: string };
@@ -67,11 +80,17 @@ const LESSON_SQL = `SELECT lm.lesson_id, (lm.asset_id = $1) IS TRUE AS live FROM
 const LOCK_LESSON_SQL = `${LESSON_SQL} FOR UPDATE OF lm`;
 const LOCK_ASSET_SQL = "SELECT status, source_key FROM media_assets WHERE id = $1 FOR UPDATE";
 const LAST_DAY = "created_at > NOW() - INTERVAL '24 hours'";
-// The wait is worked out by the database's clock: until the oldest render of the last 24 hours
-// is 24 hours old, in whole milliseconds and never under 1.
+// The versions a tutor asked for: every edit render of the last 24 hours, however it ended (editor.html:497).
+const ASKED_LAST_DAY = `kind = 'edit' AND ${LAST_DAY}`;
+// Each wait is worked out by the database's clock: until the oldest render its filter counts is
+// 24 hours old, in whole milliseconds and never under 1.
+const waitSql = (filter: string): string =>
+  `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${filter}) + INTERVAL '24 hours' - NOW())) * 1000))::int`;
 const RENDER_COUNTS_SQL = `SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active,
     COUNT(*) FILTER (WHERE ${LAST_DAY}) AS today,
-    GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms
+    ${waitSql(LAST_DAY)} AS retry_ms,
+    COUNT(*) FILTER (WHERE ${ASKED_LAST_DAY}) AS versions_today,
+    ${waitSql(ASKED_LAST_DAY)} AS version_retry_ms
   FROM media_renders WHERE asset_id = $1`;
 const WRAPPED_KEY_BYTES = 45; // content-keys.ts: version, nonce, ciphertext and tag
 
@@ -129,7 +148,13 @@ async function lockAsset(client: QueryClient, assetId: string): Promise<LockedAs
 export async function renderCounts(client: QueryClient, assetId: string): Promise<RenderCounts> {
   // An aggregate without GROUP BY always answers one row.
   const { rows } = await client.query(RENDER_COUNTS_SQL, [assetId]);
-  return { active: countOf("active", rows[0].active), today: countOf("today", rows[0].today), retryMs: rows[0].retry_ms };
+  return {
+    active: countOf("active", rows[0].active),
+    today: countOf("today", rows[0].today),
+    retryMs: rows[0].retry_ms,
+    versionsToday: rows[0].versions_today,
+    versionRetryMs: rows[0].version_retry_ms,
+  };
 }
 
 // The order of the refusals: a live video and an asset no lesson waits for before the asset's

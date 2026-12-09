@@ -4,7 +4,9 @@
 // 'edit' render that stores them normalized, with its own content key and a render row. The asset
 // stays ready on its current render, so learners keep it, and the job starts from the original after
 // the COMMIT (P15). Kept parts for a pending upload, a second Apply, an asset that isn't ready, an
-// 11th render in 24 hours and an end past the first version are each refused, writing nothing.
+// 11th version in 24 hours and an end past the first version are each refused, writing nothing.
+// An empty body on a live video whose newest render is a failed edit is Try again (E2a): that
+// version made again from the kept parts it stored, behind the same checks and the same limit.
 // renders-route.test.ts covers the gate and the body's own rules.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
@@ -19,11 +21,11 @@ import { POST } from "@/app/api/media/assets/[assetId]/renders/route";
 import { owner } from "./fixtures/authorization";
 import { JOB_ID } from "./fixtures/mediaconvert";
 import { CONTENT_KEY, captureConsole, currentSettings, signIn, useRouteEnvironment } from "./fixtures/playback";
-import { ASSET, LESSON, OTHER_RENDER, OWNER, RENDER, ran, resetPool } from "./fixtures/repository";
+import { ASSET, LESSON, OTHER_RENDER, OWNER, RENDER, ran, resetPool, type Answers } from "./fixtures/repository";
 import { TEST_CREDENTIALS, isolateAwsEnvironment, type CannedResponse, type CapturingHandler } from "./fixtures/s3";
 import { TEST_WRAP_SECRET, restoreSettingsVariables } from "./fixtures/settings";
 import { JOB_CREATED, JOB_REFUSED } from "./fixtures/upload-replies";
-import { renderState, type RenderState } from "./fixtures/upload-renders";
+import { RENDER_SQL, renderState, type RenderState } from "./fixtures/upload-renders";
 import {
   SQL, assetState, bodyOf, keyOf, liveFor, noAwsInsideTransactions, paramsOf, pendingFor, rendersRequest, startState, useWorld,
   type AssetState, type S3Log, type World, type WorldOptions, type WorldState,
@@ -66,6 +68,11 @@ const NOT_LIVE = { error: "Only a lesson's live video can be edited.", code: "ed
 const NOT_READY = { error: "This video can't be edited right now.", code: "edit_not_available" };
 const IN_PROGRESS = { error: "This video is already being processed.", code: "render_in_progress" };
 const PAST_END = { error: "The kept parts run past the end of the video." };
+const NOT_RETRYABLE = { error: "Only a video that failed to process can be tried again.", code: "not_retryable" };
+const VERSION_LIMIT = { error: "This video has had 10 new versions in the last 24 hours.", code: "version_limit" };
+const TOO_LONG = { error: "The edited video would be longer than the allowed length." };
+// The test settings' cap: 1,800 seconds.
+const CAP_MS = 1_800_000;
 /** The first render's content key, wrapped for its own id. */
 const WRAPPED = wrapContentKey(CONTENT_KEY, parseWrapSecrets(TEST_WRAP_SECRET), RENDER);
 const FIRST_LENGTH_MS = 600_000;
@@ -77,6 +84,15 @@ type Span = { readonly startMs: number; readonly endMs: number };
 /** The asset's first transcode: complete, FIRST_LENGTH_MS long, made two days ago. */
 const firstRender = (changes: Partial<RenderState> = {}): RenderState =>
   renderState(RENDER, ASSET, WRAPPED, { status: "complete", jobId: "1671476818694-first1", durationMs: FIRST_LENGTH_MS, ageMs: 2 * DAY_MS, ...changes });
+
+/** A new version that failed: an edit render storing NORMALIZED, an hour old, with the job's error. */
+const failedEdit = (id: string = OTHER_RENDER, changes: Partial<RenderState> = {}): RenderState => renderState(id, ASSET, WRAPPED, {
+  kind: "edit", status: "error", errorCode: "job_error", edit: { kept: NORMALIZED }, ageMs: HOUR_MS, ...changes,
+});
+
+/** One failed new version per age in hours, oldest first, each with its own id. */
+const editsAged = (hours: readonly number[]): readonly RenderState[] =>
+  hours.map((age, index) => failedEdit(`${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`, { ageMs: age * HOUR_MS }));
 
 /** The lesson's live video: ready on its current render (the first transcode unless given), with the renders given. */
 const liveIn = (renders: readonly RenderState[] = [firstRender()], asset: Partial<AssetState> = {}): WorldState => startState({
@@ -91,6 +107,8 @@ function setUp(state: WorldState, replies: readonly CannedResponse[] = [], optio
 }
 
 const call = (kept: readonly Span[] = SENT): Promise<Response> => POST(rendersRequest(ASSET, { kept }), paramsOf(ASSET));
+/** Try again: the empty body. */
+const again = (): Promise<Response> => POST(rendersRequest(ASSET), paramsOf(ASSET));
 const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line) as unknown);
 const madeOf = (world: World): RenderState => world.state().renders[world.state().renders.length - 1];
 
@@ -98,9 +116,11 @@ async function answerOf(response: Response): Promise<readonly unknown[]> {
   return [response.status, response.headers.get("Cache-Control"), (await bodyOf(response)).body];
 }
 
-/** A refusal: the answer, no AWS call, and the state as it was. */
-async function expectRefused(world: World, s3: S3Log, start: WorldState, status: number, body: unknown, events: readonly string[], kept?: readonly Span[]): Promise<void> {
-  expect(await answerOf(await call(kept))).toEqual([status, NO_STORE, body]);
+/** A refusal of the request sent (an edit of SENT unless given): the answer, no AWS call, and the state as it was. */
+async function expectRefused(
+  world: World, s3: S3Log, start: WorldState, status: number, body: unknown, events: readonly string[], send: () => Promise<Response> = () => call(),
+): Promise<void> {
+  expect(await answerOf(await send())).toEqual([status, NO_STORE, body]);
   expect([world.events, s3.requests, world.state()]).toEqual([events, [], start]);
   expect(noAwsInsideTransactions(world.events)).toBe(true);
 }
@@ -179,16 +199,123 @@ describe("POST /api/media/assets/<assetId>/renders/: an edit refused", () => {
       await expectRefused(world, s3, start, 409, NOT_READY, ["BEGIN", "ROLLBACK"]);
     }
   });
+});
 
-  it("the app's 429 at 10 renders in 24 hours, the first transcode and earlier edits counted", async () => {
-    const edits = [22, 20, 18, 16, 14, 12, 10, 8, 6].map((hours, index) =>
-      renderState(`${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`, ASSET, WRAPPED, { kind: "edit", status: "error", ageMs: hours * HOUR_MS }));
+describe("POST /api/media/assets/<assetId>/renders/: the daily limit of new versions", () => {
+  it("an edit counts only the versions asked for in the last 24 hours, so a video uploaded today still has ten", async () => {
+    const { world } = setUp(liveIn([firstRender({ ageMs: 23 * HOUR_MS }), ...editsAged([22, 20, 18, 16, 14, 12, 10, 8, 6])]), [JOB_CREATED]);
+    expect(await answerOf(await call())).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect([world.state().renders.length, madeOf(world).kind]).toEqual([11, "edit"]);
+    expect(world.events).toEqual(["BEGIN", "COMMIT", CREATE_JOB]);
+  });
+
+  it("the eleventh version answers 429 with the code version_limit and the wait until the oldest is a day old", async () => {
+    // The oldest version is 22 hours less 500 ms old, so its day ends in 2 hours and 500 ms: 7,201 whole seconds.
+    const edits = editsAged([22, 20, 18, 16, 14, 12, 10, 8, 6, 4]).map((render, index) => (index === 0 ? { ...render, ageMs: render.ageMs - 500 } : render));
     const start = liveIn([firstRender({ ageMs: 23 * HOUR_MS }), ...edits]);
     const { world, s3 } = setUp(start);
     const response = await call();
-    const answer = [response.status, response.headers.get("Retry-After"), (await bodyOf(response)).body];
-    expect(answer).toEqual([429, String((DAY_MS - 23 * HOUR_MS) / 1000), { error: "Too many requests. Please wait a moment before trying again." }]);
+    const answer = [response.status, response.headers.get("Retry-After"), response.headers.get("Cache-Control"), (await bodyOf(response)).body];
+    expect(answer).toEqual([429, "7201", NO_STORE, VERSION_LIMIT]);
     expect([world.events, s3.requests, world.state()]).toEqual([["BEGIN", "ROLLBACK"], [], start]);
+  });
+});
+
+describe("POST /api/media/assets/<assetId>/renders/: Try again on a failed new version", () => {
+  /** A render made after the failed one. */
+  const NEWER_RENDER = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d";
+  /** A new version that went live: a complete edit render. */
+  const wentLive = (id: string, ageMs: number): RenderState => renderState(id, ASSET, WRAPPED, {
+    kind: "edit", status: "complete", jobId: "1671476818694-live01", edit: { kept: NORMALIZED }, durationMs: 120_250, ageMs,
+  });
+
+  it.each(["error", "canceled"] as const)(
+    "an empty body on a live video whose newest render is a failed edit makes that version again from its stored kept parts: %s",
+    async (status) => {
+      const failed = failedEdit(OTHER_RENDER, { status });
+      const start = liveIn([firstRender(), failed]);
+      const { world, s3 } = setUp(start, [JOB_CREATED]);
+      expect(await answerOf(await again())).toEqual([200, NO_STORE, { status: "processing" }]);
+      const { renders } = world.state();
+      const made = madeOf(world);
+      expect([renders.length, made.kind, made.status, made.jobId, made.edit]).toEqual([3, "edit", "submitted", JOB_ID, { kept: NORMALIZED }]);
+      expect([isUuid(made.id), made.id === RENDER, made.id === OTHER_RENDER, renders[1]]).toEqual([true, false, false, failed]);
+      expect(world.state().audit).toEqual([{ userId: OWNER, action: "render", assetId: ASSET, lessonId: LESSON, detail: null }]);
+      const input = jobOf(s3).settings?.inputs?.[0];
+      expect(input?.inputClippings).toEqual([
+        { startTimecode: "00:00:00:00", endTimecode: "00:01:01:14" }, { startTimecode: "00:02:00:00", endTimecode: "00:03:00:07" },
+      ]);
+      expect(input?.fileInput).toBe(`s3://test-originals/${keyOf(ASSET)}`);
+      expect([world.state().assets, world.state().links]).toEqual([start.assets, start.links]);
+      expect(world.events).toEqual(["BEGIN", "COMMIT", CREATE_JOB]);
+      expect(noAwsInsideTransactions(world.events)).toBe(true);
+    },
+  );
+
+  it.each<readonly [string, WorldState]>([
+    ["never edited", liveIn()],
+    ["an edit went live: it is the current render", liveIn([firstRender(), wentLive(OTHER_RENDER, HOUR_MS)], { currentRenderId: OTHER_RENDER })],
+    [
+      "a failed edit, then a later edit that went live",
+      liveIn([firstRender(), failedEdit(), wentLive(NEWER_RENDER, HOUR_MS / 2)], { currentRenderId: NEWER_RENDER }),
+    ],
+    [
+      "a failed first transcode, then the retry that went live",
+      liveIn([
+        firstRender({ status: "error", jobId: null, durationMs: null, errorCode: "job_error" }),
+        renderState(OTHER_RENDER, ASSET, WRAPPED, { status: "complete", jobId: "1671476818694-retry1", durationMs: FIRST_LENGTH_MS, ageMs: DAY_MS }),
+      ], { currentRenderId: OTHER_RENDER }),
+    ],
+    // No code makes one, but it pins the kind: only a failed edit is tried again here.
+    [
+      "a transcode that failed after the first version went live",
+      liveIn([firstRender(), renderState(OTHER_RENDER, ASSET, WRAPPED, { status: "error", errorCode: "job_error", ageMs: HOUR_MS })]),
+    ],
+    ["an asset with no render", liveIn([])],
+  ])("an empty body on a live video with no failed version still answers 409 not_retryable: %s", async (_label, start) => {
+    const { world, s3 } = setUp(start);
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, [], again);
+  });
+
+  it("a second Try again, once the first made its render, answers 409 not_retryable and writes nothing", async () => {
+    const { world, s3 } = setUp(liveIn([firstRender(), failedEdit()]), [JOB_CREATED]);
+    expect((await again()).status).toBe(200);
+    const after = world.state();
+    expect(await answerOf(await again())).toEqual([409, NO_STORE, NOT_RETRYABLE]);
+    expect([world.state(), world.events, s3.requests.length]).toEqual([after, ["BEGIN", "COMMIT", CREATE_JOB], 1]);
+  });
+
+  it("Try again answers 409 not_retryable, rolled back, when the failed version was made again between the route's read and the locks", async () => {
+    const start = liveIn([firstRender(), failedEdit()]);
+    // Each row as the fixture's reader gives it: the failed version first, then a render made since.
+    const read = { id: OTHER_RENDER, kind: "edit", status: "error", edit: { kept: NORMALIZED }, is_current: false };
+    const overrides: Answers = [[RENDER_SQL.newest, (_params, asked) => [asked === 0 ? read : { ...read, id: NEWER_RENDER }]]];
+    const { world, s3 } = setUp(start, [], { overrides });
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, ["BEGIN", "ROLLBACK"], again);
+  });
+
+  it.each<readonly [string, readonly Span[], unknown]>([
+    ["parts one frame over the cap", [{ startMs: 0, endMs: CAP_MS + 1 }], TOO_LONG],
+    ["a part ending past the cap and its margin", [{ startMs: 1_000_000, endMs: CAP_MS + 1_001 }], PAST_END],
+  ])("Try again holds the stored parts to today's cap before any transaction: %s", async (_label, kept, body) => {
+    const start = liveIn([firstRender(), failedEdit(OTHER_RENDER, { edit: { kept } })]);
+    const { world, s3 } = setUp(start);
+    await expectRefused(world, s3, start, 400, body, [], again);
+  });
+
+  it("Try again at the daily limit answers the version limit's 429, as an edit does", async () => {
+    const start = liveIn([firstRender(), ...editsAged([22, 20, 18, 16, 14, 12, 10, 8, 6, 4])]);
+    const { world, s3 } = setUp(start);
+    const response = await again();
+    expect([response.status, response.headers.get("Retry-After"), (await bodyOf(response)).body]).toEqual([429, "7200", VERSION_LIMIT]);
+    expect([world.events, s3.requests, world.state()]).toEqual([["BEGIN", "ROLLBACK"], [], start]);
+  });
+
+  it("a failed version whose stored cut list is damaged is a 500, logged by the error's name, with no transaction", async () => {
+    const { world } = setUp(liveIn([firstRender(), failedEdit(OTHER_RENDER, { edit: { kept: "0-1000" } })]));
+    expect(await answerOf(await again())).toEqual([500, NO_STORE, { error: "Lecture video is not available right now." }]);
+    expect(logged()).toEqual([{ event: "media_route_failed", route: "renders", error: "TypeError" }]);
+    expect(world.events).toEqual([]);
   });
 });
 
@@ -209,7 +336,7 @@ describe("an end past the first version's length plus 1 s", () => {
   it("is a 400 at 1,001 ms past it, writing nothing", async () => {
     const start = editedOnce();
     const { world, s3 } = setUp(start);
-    await expectRefused(world, s3, start, 400, PAST_END, ["BEGIN", "ROLLBACK"], [{ startMs: 0, endMs: FIRST_LENGTH_MS + 1_001 }]);
+    await expectRefused(world, s3, start, 400, PAST_END, ["BEGIN", "ROLLBACK"], () => call([{ startMs: 0, endMs: FIRST_LENGTH_MS + 1_001 }]));
   });
 
   it("leaves the cap's bound alone when the first version has no stored length", async () => {

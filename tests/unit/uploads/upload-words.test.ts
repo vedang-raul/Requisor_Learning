@@ -356,10 +356,11 @@ describe("the Upload video tab's words", () => {
       expect([reason, tryAgainLine(refused(reason, 500), now)]).toEqual([reason, TRY_AGAIN_REFUSED.failed]);
     }
     // Nothing to say: a render that started or failed to start shows in the tab, the four codes have the status read
-    // again, and an aborted call means the provider went away.
+    // again, an aborted call means the provider went away, and the daily limit of new versions has its own card.
     const silent: readonly RenderOutcome[] = [
       { kind: "started" }, { kind: "failed" }, { kind: "aborted" }, refused("not_pending", 409), refused("render_in_progress", 409),
-      refused("not_retryable", 409), refused("edit_not_available", 409),
+      refused("not_retryable", 409), refused("edit_not_available", 409), { kind: "version_limit", retryAfterMs: 7_200_000 },
+      { kind: "version_limit", retryAfterMs: null },
     ];
     expect(silent.map((outcome) => tryAgainLine(outcome, now))).toEqual(silent.map(() => null));
     // Frozen, and straight apostrophes throughout.

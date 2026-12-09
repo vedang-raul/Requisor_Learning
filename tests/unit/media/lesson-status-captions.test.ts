@@ -3,10 +3,10 @@
 // captions are on, the read lists its caption files once any reconcile is done, each with a revision
 // built from the current render, and gives the length an upload is cut at, or none on an edit's
 // render; otherwise both are null and no caption query runs. A list that fails is logged by the
-// error's name alone and answered as null, so the uploads provider's polling goes on. With a list
-// that was read comes canChangeCaptions (task 5.1f): whether this caller may change the captions,
-// by canManageAsset's read of the live asset's row, which the pool here answers too. It is null
-// with the list, and then no permission read runs.
+// error's name alone and answered as null, so the uploads provider's polling goes on. Before the
+// list, any live video gets one permission read (E2a): canManageAsset's read of the live asset's
+// row, which the pool here answers too. canEdit is its answer, and canChangeCaptions (task 5.1f) is
+// the same answer, null with the list.
 // lesson-status-route.test.ts and lesson-status-reconcile.test.ts run with captions off. The real
 // clients.ts runs with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
@@ -102,6 +102,8 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect(live).toEqual({
       status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
       captions: [entryFor(OTHER_RENDER), { ...entryFor(OTHER_RENDER, fileIdOf(2)), language: "fr", label: "Fran\u00e7ais", cueCount: 7 }],
+      edited: false,
+      canEdit: true,
       captionLengthMs: 754_000,
       canChangeCaptions: true,
     });
@@ -167,10 +169,10 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     expect(await liveOf(await get())).toMatchObject({ captions: [], canChangeCaptions: false });
   });
 
-  it("asks once, about the live video, after the caption list", async () => {
+  it("asks once, about the live video, before the caption list", async () => {
     const run = withState(settled());
     expect((await get()).status).toBe(200);
-    expect(allSteps(run)).toEqual([...READ_ONLY, "CAPTIONS", "MANAGE_ASSET"]);
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
     expect(paramsOf(run, MANAGE_ASSET)).toEqual([LIVE_ASSET]);
   });
 
@@ -179,13 +181,14 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     ["for a live video that is quarantined", settled({ live_status: "quarantined" }), () => undefined],
     ["for a live video that is being deleted", settled({ live_status: "deleting" }), () => undefined],
     ["for a ready live video with no current render", settled({ live_current_render_id: null, live_current_kind: null }), () => undefined],
-  ])("answers captions, captionLengthMs and canChangeCaptions null, with no caption query and no permission read, %s", async (_label, row, before) => {
+  ])("answers captions, captionLengthMs and canChangeCaptions null, with no caption query, %s", async (_label, row, before) => {
     before();
     const run = withState(row);
     const live = await liveOf(await get());
     expect([live?.assetId, live?.captions, live?.captionLengthMs, live?.canChangeCaptions]).toEqual([LIVE_ASSET, null, null, null]);
     expect(routeSteps(run)).toEqual(READ_ONLY);
-    expect(allSteps(run)).toEqual(READ_ONLY);
+    // The permission read still runs for the live video: canEdit needs it.
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET"]);
   });
 
   it("answers live null, with no caption query, for a lesson with no live video", async () => {
@@ -206,9 +209,9 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     const steps = routeSteps(run);
     expect([steps.filter((step) => step === "CAPTIONS").length, steps.slice(-3)]).toEqual([1, ["COMMIT", "STATE", "CAPTIONS"]]);
     expect(paramsOf(run, CAPTIONS)).toEqual([ASSET_ID]);
-    // The permission read comes once too, last, about the video this read made live, not the one it replaced.
+    // The permission read comes once too, before the list, about the video this read made live, not the one it replaced.
     const all = allSteps(run);
-    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-4)]).toEqual([1, ["COMMIT", "STATE", "CAPTIONS", "MANAGE_ASSET"]]);
+    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-4)]).toEqual([1, ["COMMIT", "STATE", "MANAGE_ASSET", "CAPTIONS"]]);
     expect(paramsOf(run, MANAGE_ASSET)).toEqual([ASSET_ID]);
   });
 
@@ -260,21 +263,21 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
   it.each<readonly [string, Answer, string]>([
     ["a caption row the list refuses", [captionRow({ label: " English" })], "TypeError"],
     ["the database failing", new Error("connection to db.internal:5432 refused"), "Error"],
-  ])("answers 200 with captions, captionLengthMs and canChangeCaptions null after %s, logging one line that names only the error, and asks no permission", async (_label, captions, name) => {
+  ])("answers 200 with captions, captionLengthMs and canChangeCaptions null after %s, logging one line that names only the error", async (_label, captions, name) => {
     const run = withState(settled(), captions);
     const response = await get();
     expect(response.status).toBe(200);
     const live = await liveOf(response);
     expect([live?.assetId, live?.captions, live?.captionLengthMs, live?.canChangeCaptions]).toEqual([LIVE_ASSET, null, null, null]);
     expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
-    // A list that failed is followed by no permission read.
-    expect(allSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+    // The permission read came before the list, so a list that failed still makes canChangeCaptions null.
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
     expect(logged()).toEqual([{ event: "media_captions_list_failed", route: "lesson_status", error: name }]);
     expect(output.lines().join("\n")).not.toMatch(new RegExp(`db\\.internal|${LIVE_ASSET}|${CAPTION_FILE}|English`));
   });
 
-  // Outside the list's try: canManageAsset answers false for a missing, deleted or damaged row, so
-  // only a database fault fails it, and swallowing that would log it as a failed caption list.
+  // Before the list and outside its try: canManageAsset answers false for a missing, deleted or
+  // damaged row, so only a database fault fails it, and that gets the generic 500.
   it("answers the generic 500 when the permission read fails, as any database fault in this read does, logging the error's name alone", async () => {
     withState(settled(), [captionRow()], new Error("connection to db.internal:5432 refused"));
     const response = await get();

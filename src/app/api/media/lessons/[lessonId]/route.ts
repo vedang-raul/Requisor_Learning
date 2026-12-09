@@ -9,12 +9,13 @@
 // the revision the caption editor's PUT sends back, with the length an upload is cut at. Both are
 // null while captions are off, for a video that isn't ready or has no current render, and when the
 // list fails, which is logged the same way, so a damaged caption row never stops the polling
-// either. The length alone is null while an edit is live, since the PUT takes no upload then. With
-// the list comes whether this caller may change the captions (task 5.1f): canManageAsset, the
-// caption PUT's own rule, in one more read that runs only when the list was read. It is null with
-// the list.
+// either. The length alone is null while an edit is live, since the PUT takes no upload then. The
+// live part also says whether learners see an edited version and whether this caller may edit the
+// video (E2a): canManageAsset, the renders route's and the caption PUT's own rule, in one read for
+// any live video, once any reconcile is done and before the list. Whether this caller may change
+// the captions (task 5.1f) is that same answer, null with the list.
 import { requireAccess } from "@/lib/server/access";
-import { canManageAsset, canManageLessonMedia, type Who } from "@/lib/server/media/authorization";
+import { canManageAsset, canManageLessonMedia } from "@/lib/server/media/authorization";
 import { listCaptions } from "@/lib/server/media/caption-records";
 import { captionBoundMs } from "@/lib/server/media/caption-text";
 import { isLessonId } from "@/lib/server/media/fields";
@@ -84,8 +85,14 @@ type CaptionPart = {
   readonly canChangeCaptions: boolean | null;
 };
 
-/** The live video as the browser sees it: never the new version's render, its job, the due flags or the original (C42). */
-type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion"> & CaptionPart;
+/**
+ * The live video as the browser sees it: never the new version's render, its job, the due flags or
+ * the original (C42). edited: whether learners see an edit. canEdit: whether this caller may edit
+ * the video, the renders route's own check, so a page offers Edit video only to someone that route
+ * will not answer 404.
+ */
+type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion" | "edited">
+  & { readonly canEdit: boolean } & CaptionPart;
 
 type StatusBody = {
   readonly lesson: LessonMediaState["lesson"];
@@ -110,13 +117,18 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   if (!isLessonId(lessonId)) return refusal(400, "Invalid lesson id.");
   const settings = settingsOrRefusal(ROUTE);
   if (settings instanceof Response) return settings;
-  if (!(await canManageLessonMedia(whoOf(access), lessonId))) return refusal(404, NO_SUCH_LESSON);
+  const who = whoOf(access);
+  if (!(await canManageLessonMedia(who, lessonId))) return refusal(404, NO_SUCH_LESSON);
   const limited = await rateLimitRefusal(limiter, access.userId);
   if (limited !== null) return limited;
   const state = await currentState(lessonId);
   if (state === null) return refusal(404, NO_SUCH_LESSON);
-  const captions = await captionPart(settings, state.live, whoOf(access));
-  return Response.json(statusBody(state, access.userId, captions), { headers: { "Cache-Control": NO_STORE } });
+  // One read, about the live video this read answers. Not caught: canManageAsset answers false for
+  // a missing, deleted or damaged asset row, so only a database fault can fail it, and that gets the
+  // route's generic 500 as the lesson check's does.
+  const canEdit = state.live !== null && (await canManageAsset(who, state.live.assetId));
+  const captions = await captionPart(settings, state.live, canEdit);
+  return Response.json(statusBody(state, access.userId, canEdit, captions), { headers: { "Cache-Control": NO_STORE } });
 }
 
 /** The stored state, read again after the reconcile moved a render on. */
@@ -165,18 +177,15 @@ const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLeng
 // with a current render while captions are on, and otherwise no query runs. Each revision is built
 // from the current render, the one the PUT builds it from through getLiveMedia, never the newest
 // render, which is an edit's while one renders. The length comes from the same column and the
-// same function as the PUT's bound.
-async function captionPart(settings: MediaSettings, live: LiveVideoState | null, who: Who): Promise<CaptionPart> {
+// same function as the PUT's bound. canEdit is the caller's canManageAsset, read once already.
+async function captionPart(settings: MediaSettings, live: LiveVideoState | null, canEdit: boolean): Promise<CaptionPart> {
   if (settings.media.captions === "off" || live === null || live.status !== "ready" || live.currentRenderId === null) return NO_CAPTION_PART;
   const captions = await captionEntries(live.assetId, live.currentRenderId);
   if (captions === null) return NO_CAPTION_PART;
   return {
     captions,
     captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
-    // One more read, and only once the list was read. Outside the list's try: canManageAsset
-    // answers false for a missing, deleted or damaged asset row, so only a database fault can
-    // fail it, and that gets the route's generic 500 as the lesson check's does.
-    canChangeCaptions: await canManageAsset(who, live.assetId),
+    canChangeCaptions: canEdit,
   };
 }
 
@@ -198,22 +207,22 @@ async function captionEntries(assetId: string, renderId: string): Promise<readon
 const isErrorCode = (code: string | null): code is RenderErrorCode => code !== null && Object.hasOwn(RENDER_ERROR_MESSAGES, code);
 
 // Each field named, so nothing the reader adds later reaches the browser by accident.
-function statusBody(state: LessonMediaState, userId: number, captions: CaptionPart): StatusBody {
+function statusBody(state: LessonMediaState, userId: number, canEdit: boolean, captions: CaptionPart): StatusBody {
   const { lesson, live, pending } = state;
   return {
     lesson: { title: lesson.title, courseTitle: lesson.courseTitle },
-    live: live === null ? null : liveBody(live, captions),
+    live: live === null ? null : liveBody(live, canEdit, captions),
     pending: pending === null ? null : pendingBody(pending, userId),
   };
 }
 
 // No error text for an edit: the browser words a failed new version itself.
-function liveBody(live: LiveVideoState, { captions, captionLengthMs, canChangeCaptions }: CaptionPart): LiveBody {
-  const { status, source, fileName, durationMs, assetId, newVersion } = live;
+function liveBody(live: LiveVideoState, canEdit: boolean, { captions, captionLengthMs, canChangeCaptions }: CaptionPart): LiveBody {
+  const { status, source, fileName, durationMs, assetId, newVersion, edited } = live;
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
-    captions, captionLengthMs, canChangeCaptions,
+    edited, canEdit, captions, captionLengthMs, canChangeCaptions,
   };
 }
 

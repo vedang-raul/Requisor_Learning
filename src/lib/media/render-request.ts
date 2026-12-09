@@ -1,14 +1,20 @@
+import type { KeptSpan } from "./clips";
 import { retryAfterMsOf, type FetchFn } from "./upload-answers";
 
 // The client for the renders route, POST /api/media/assets/<assetId>/renders/ (build 2.6c; plan task 3.2d2,
-// which folds in E1's client piece E1c-1 without its 202 row or its edit body): a failed video's Try again
-// sends {}. renderAnswerOf reads every answer into an outcome, by its status and the body's own fields, and
+// which folds in E1's client piece E1c-1 without its 202 row; E2a): Try again sends {}, and an edit sends
+// { kept }. renderAnswerOf reads every answer into an outcome, by its status and the body's own fields, and
 // requestRender makes the one call and never throws. It runs in the browser, through the uploads controller
-// in every member's shell chunk, so it loads no package and no builtin (part-uploader-boundary.test.ts), and
-// as a core module it holds no app path: the caller passes the URL (lesson-status.ts's rendersPath).
+// in every member's shell chunk, so it loads no package and no builtin (part-uploader-boundary.test.ts): clips
+// is imported for its type alone. As a core module it holds no app path: the caller passes the URL
+// (lesson-status.ts's rendersPath).
 
-/** Try again's body: the empty JSON object the route takes (renders/route.ts:62-69). E2 adds the edit's. */
+/** Try again's body: the empty JSON object the route takes (the route's renderBodyOrRefusal). */
 export type EmptyRequestBody = Readonly<Record<string, never>>;
+/** An edit's body: exactly its kept parts, as the route's keptOrRefusal reads them. */
+export type EditRequestBody = { readonly kept: readonly KeptSpan[] };
+/** Either body the renders route takes. */
+export type RenderRequestBody = EmptyRequestBody | EditRequestBody;
 
 /** Why the route didn't start a render, as a code the caller words: the four 409 codes pass through. */
 export type RenderRefusal =
@@ -36,6 +42,9 @@ export type RenderOutcome =
   | { readonly kind: "failed" }
   | { readonly kind: "refused"; readonly reason: RenderRefusal; readonly httpStatus: number }
   | { readonly kind: "rate_limited"; readonly retryAfterMs: number | null }
+  // The video has had its 10 new versions in the last 24 hours; the wait runs until the oldest is a day old.
+  // rate_limited is the app's limiter and the retry's own count, which send no code.
+  | { readonly kind: "version_limit"; readonly retryAfterMs: number | null }
   | { readonly kind: "offline" }
   | { readonly kind: "aborted" };
 
@@ -46,6 +55,8 @@ const STARTED: RenderOutcome = Object.freeze({ kind: "started" });
 const FAILED: RenderOutcome = Object.freeze({ kind: "failed" });
 const OFFLINE: RenderOutcome = Object.freeze({ kind: "offline" });
 const ABORTED: RenderOutcome = Object.freeze({ kind: "aborted" });
+// The code of the renders route's daily limit of new versions, read from a 429's own body only.
+const VERSION_LIMIT_CODE = "version_limit";
 // The statuses that decide a refusal whatever the body says (route-gates.ts's refusal(), access.ts:36 and 42).
 const STATUS_REASONS: ReadonlyMap<number, RenderRefusal> = new Map<number, RenderRefusal>([
   [400, "invalid"],
@@ -71,13 +82,16 @@ function successOf(body: unknown): RenderOutcome {
 }
 
 /**
- * What an answer means to the client. The status decides, and only a 200 and a 409 are read for their body's
- * own fields. A 429's wait is Retry-After in whole seconds (3.1's retryAfterMsOf). Any other status, a 202
- * included, which the route never sends, is unexpected.
+ * What an answer means to the client. The status decides, and only a 200, a 409 and a 429 are read for their
+ * body's own fields: a 429 for the daily limit's code alone. A 429's wait is Retry-After in whole seconds (3.1's
+ * retryAfterMsOf). Any other status, a 202 included, which the route never sends, is unexpected.
  */
 export function renderAnswerOf(status: number, body: unknown, retryAfter: string | null): RenderOutcome {
   if (status === 200) return successOf(body);
-  if (status === 429) return { kind: "rate_limited", retryAfterMs: retryAfterMsOf(retryAfter) };
+  if (status === 429) {
+    const retryAfterMs = retryAfterMsOf(retryAfter);
+    return ownField(body, "code") === VERSION_LIMIT_CODE ? { kind: "version_limit", retryAfterMs } : { kind: "rate_limited", retryAfterMs };
+  }
   const byStatus = STATUS_REASONS.get(status);
   if (byStatus !== undefined) return refused(byStatus, status);
   const code = status === 409 ? ownField(body, "code") : undefined;
@@ -90,7 +104,7 @@ export function renderAnswerOf(status: number, body: unknown, retryAfter: string
  * is called as a plain function. Never throws: a rejected call is offline, or aborted once the signal has; a body
  * that isn't JSON is no body; and once the signal has aborted, no body is read, so the call is aborted.
  */
-export async function requestRender(url: string, body: EmptyRequestBody, signal: AbortSignal, fetchFn: FetchFn): Promise<RenderOutcome> {
+export async function requestRender(url: string, body: RenderRequestBody, signal: AbortSignal, fetchFn: FetchFn): Promise<RenderOutcome> {
   let response: Response;
   try {
     response = await fetchFn(url, {

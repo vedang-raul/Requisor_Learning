@@ -5,7 +5,8 @@
 // flag on the row, as the asset's stale flag is. Each render has an age instead of a created_at:
 // the resend window is read from latestRender's own SQL and held to that age, so the tests follow
 // the interval the code states, and the retry's daily quota (build 2.6c) reads the age too. An edit
-// render (E1) keeps its kind and its stored cut list, and a complete render its length.
+// render (E1) keeps its kind and its stored cut list, and a complete render its length; the edit's
+// own count of versions (E2a) reads the kind and the age.
 import type { RenderStatus } from "@/lib/media/types";
 import type { Answers, Row } from "./repository";
 import type { WorldState } from "./upload-routes";
@@ -40,6 +41,8 @@ export const RENDER_SQL = Object.freeze({
   counts: "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active",
   // The edit's read of the first version's length.
   sourceLength: "AND kind = 'transcode' AND status = 'complete'",
+  // Try again's read of the asset's newest render, and whether the asset plays it (E2a).
+  newest: "SELECT r.id, r.kind, r.status, r.edit",
 });
 
 const ACTIVE: readonly RenderStatus[] = ["queued", "submitted"];
@@ -64,16 +67,22 @@ const latestRow = (render: RenderState, windowMs: number): Row => ({
   resendable: render.status === "queued" && render.jobId === null && render.ageMs < windowMs,
 });
 
-// The retry's counts as Postgres sends them: a COUNT is a bigint, so a string. The wait runs until
-// the oldest render of the last 24 hours is 24 hours old, and is 1 when there is none, since
-// GREATEST skips the null that MIN gives then.
+// A wait runs until the oldest of the renders counted is 24 hours old, and is 1 when there is none,
+// since GREATEST skips the null that MIN gives then.
+const waitMs = (counted: readonly RenderState[]): number =>
+  (counted.length === 0 ? 1 : Math.max(1, Math.ceil(DAY_MS - Math.max(...counted.map((render) => render.ageMs)))));
+
+// The render counts as Postgres sends them: a COUNT is a bigint, so a string. The retry's are every
+// render of the last 24 hours; the versions' are the edit renders among them (E2a).
 function countsRow(renders: readonly RenderState[]): Row {
   const today = renders.filter((render) => render.ageMs < DAY_MS);
-  const oldest = Math.max(...today.map((render) => render.ageMs));
+  const asked = today.filter((render) => render.kind === "edit");
   return {
     active: String(renders.filter((render) => ACTIVE.includes(render.status)).length),
     today: String(today.length),
-    retry_ms: today.length === 0 ? 1 : Math.max(1, Math.ceil(DAY_MS - oldest)),
+    retry_ms: waitMs(today),
+    versions_today: String(asked.length),
+    version_retry_ms: waitMs(asked),
   };
 }
 
@@ -92,6 +101,14 @@ export function renderReaders(now: () => WorldState): Answers {
     [RENDER_SQL.sourceLength, ([assetId]) => {
       const first = now().renders.find((render) => render.assetId === assetId && render.kind === "transcode" && render.status === "complete");
       return first ? [{ duration_ms: first.durationMs }] : [];
+    }],
+    // The asset's newest render and whether it is the asset's current one, as IS TRUE makes a null
+    // current render false; no row for an asset with no render.
+    [RENDER_SQL.newest, ([assetId]) => {
+      const found = newest(assetId);
+      if (found === undefined) return [];
+      const current = now().assets.find((asset) => asset.id === assetId)?.currentRenderId ?? null;
+      return [{ id: found.id, kind: found.kind, status: found.status, edit: found.edit, is_current: found.id === current }];
     }],
   ];
 }

@@ -1,12 +1,14 @@
-// POST /api/media/assets/<assetId>/renders/ (build 2.6c; plan task 2.6; pre-flight C44 and C45; E1):
-// a new render of a video, for whoever may manage it and still upload for its lesson. An empty JSON
-// object is the retry of a failed first transcode (render-retry.ts), which takes the asset back to
-// processing. Exactly { kept: [...] } is an edit of the lesson's live video (render-edit.ts), which
+// POST /api/media/assets/<assetId>/renders/ (build 2.6c; plan task 2.6; pre-flight C44 and C45; E1;
+// E2a): a new render of a video, for whoever may manage it and still upload for its lesson. An empty
+// JSON object is the retry of a failed first transcode (render-retry.ts), which takes the asset back
+// to processing. Exactly { kept: [...] } is an edit of the lesson's live video (render-edit.ts), which
 // leaves the asset ready on its current render. Either way one transaction checks the lesson's
-// media row and the asset under their locks, counts the asset's renders against the daily quota,
+// media row and the asset under their locks, counts the asset's renders against the daily limit,
 // and makes a queued render with its own content key and a render row; the render's job starts
 // once that has committed (P15), an edit's from the original, clipped to its kept spans. {} on a
-// live video answers 409 not_retryable, and kept parts for a pending upload 409 edit_not_available.
+// live video whose newest render is a failed edit is Try again: that version made again from the
+// kept spans it stored. {} on any other live video answers 409 not_retryable, and kept parts for a
+// pending upload 409 edit_not_available.
 import { randomUUID } from "node:crypto";
 import { CLIP_FRAMES_PER_SECOND, keptFrameCount, normalizeKeptSpans, readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import { newContentKey, wrapContentKey } from "@/lib/media/content-keys";
@@ -15,7 +17,7 @@ import { LECTURE_V1_CLIP_MARGIN_SECONDS } from "@/lib/media/profiles/lecture-v1"
 import type { MediaConfig } from "@/lib/media/types";
 import { requireAccess, type RequestAccess } from "@/lib/server/access";
 import { canManageAsset, canUploadForLesson } from "@/lib/server/media/authorization";
-import { editRender, type EditRefusal } from "@/lib/server/media/render-edit";
+import { VERSIONS_PER_DAY, editRender, failedVersionOf, type EditRefusal } from "@/lib/server/media/render-edit";
 import { startRenderJob, type RenderJobOutcome } from "@/lib/server/media/render-jobs";
 import { renderLessonOf, retryRender, type RetryRefusal } from "@/lib/server/media/render-retry";
 import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
@@ -42,6 +44,10 @@ const TOO_LONG = "The edited video would be longer than the allowed length.";
 // job may read past the cap then either, so the edit is still refused, if in words that miss why.
 const PAST_END = "The kept parts run past the end of the video.";
 const NOT_RETRYABLE = "Only a video that failed to process can be tried again.";
+// The daily limit's answer: a 429 with a code, so the browser can tell it from the limiter's "too many requests".
+// refusal() answers no 429 and this code is no RefusalCode, so the route builds it. No screen shows the sentence.
+const VERSION_LIMIT = `This video has had ${VERSIONS_PER_DAY} new versions in the last 24 hours.`;
+const VERSION_LIMIT_CODE = "version_limit";
 
 type Params = Promise<{ assetId: string }>;
 
@@ -52,7 +58,8 @@ type RenderBody = { readonly kind: "retry" } | { readonly kind: "edit"; readonly
 type Conflict = RetryRefusal | Exclude<EditRefusal, "past_end">;
 
 // A record, so the compiler insists that every refusal has its answer; each 409 carries a fixed code.
-// {} asks for a retry, so a live video, which hasn't failed, answers as any such video does.
+// {} asks for a retry, so a live video with no failed version, which hasn't failed, answers as any
+// such video does, and so does a Try again whose version is no longer the newest failed one.
 const REFUSALS: Readonly<Record<Conflict, readonly [error: string, code: RefusalCode]>> = {
   live: [NOT_RETRYABLE, "not_retryable"],
   not_pending: ["This video was replaced or removed from its lesson.", "not_pending"],
@@ -60,9 +67,17 @@ const REFUSALS: Readonly<Record<Conflict, readonly [error: string, code: Refusal
   not_retryable: [NOT_RETRYABLE, "not_retryable"],
   not_live: ["Only a lesson's live video can be edited.", "edit_not_available"],
   not_ready: ["This video can't be edited right now.", "edit_not_available"],
+  not_failed: [NOT_RETRYABLE, "not_retryable"],
 };
 
 const RETRY: RenderBody = Object.freeze({ kind: "retry" });
+
+function versionLimit(retryAfterMs: number): Response {
+  return Response.json(
+    { error: VERSION_LIMIT, code: VERSION_LIMIT_CODE },
+    { status: 429, headers: { "Retry-After": String(Math.ceil(retryAfterMs / 1000)), "Cache-Control": NO_STORE } },
+  );
+}
 
 export async function POST(request: Request, { params }: { params: Params }): Promise<Response> {
   try {
@@ -84,15 +99,20 @@ function refused(reason: Conflict): Response {
 const jobAnswer = (outcome: RenderJobOutcome): Response =>
   answer(outcome === "failed" ? { status: "failed", error: RENDER_ERROR_MESSAGES.create_job_failed } : { status: "processing" });
 
-// Decision 2's rules: the spans the core's readKeptSpans takes, then, normalized, at most the cap's
-// frames and a last end no further past the cap than the job's clip margin, as lecture-v1 holds a job.
+// The cap's two bounds on normalized spans: at most the cap's frames, and a last end no further past
+// the cap than the job's clip margin, as lecture-v1 holds a job. Null when both hold.
+function capRefusal(kept: readonly KeptSpan[], cfg: MediaConfig): Response | null {
+  if (keptFrameCount(kept) > cfg.maxDurationSeconds * CLIP_FRAMES_PER_SECOND) return refusal(400, TOO_LONG);
+  if (kept[kept.length - 1].endMs > (cfg.maxDurationSeconds + LECTURE_V1_CLIP_MARGIN_SECONDS) * 1000) return refusal(400, PAST_END);
+  return null;
+}
+
+// Decision 2's rules: the spans the core's readKeptSpans takes, then, normalized, the cap's bounds.
 function keptOrRefusal(value: unknown, cfg: MediaConfig): RenderBody | Response {
   const spans = readKeptSpans(value);
   if (spans === null) return refusal(400, BAD_SPANS);
   const kept = normalizeKeptSpans(spans);
-  if (keptFrameCount(kept) > cfg.maxDurationSeconds * CLIP_FRAMES_PER_SECOND) return refusal(400, TOO_LONG);
-  if (kept[kept.length - 1].endMs > (cfg.maxDurationSeconds + LECTURE_V1_CLIP_MARGIN_SECONDS) * 1000) return refusal(400, PAST_END);
-  return { kind: "edit", kept };
+  return capRefusal(kept, cfg) ?? { kind: "edit", kept };
 }
 
 /** The retry for {}, the edit for exactly { kept }, or the refusal to answer; any other key, even __proto__, is refused. */
@@ -115,8 +135,9 @@ function newRenderKey(settings: MediaSettings): { readonly renderId: string; rea
 }
 
 /**
- * The new render, the transaction, then the render's job once it has committed (P15). The daily
- * quota answers as the app's limiter does, with the wait until a render is free.
+ * The new render, the transaction, then the render's job once it has committed (P15). The retry's
+ * daily count, every render of the asset, answers as the app's limiter does, with the wait until a
+ * render is free.
  */
 async function startRetry(settings: MediaSettings, access: RequestAccess, assetId: string): Promise<Response> {
   const { renderId, contentKey, contentKeyWrapped } = newRenderKey(settings);
@@ -125,15 +146,32 @@ async function startRetry(settings: MediaSettings, access: RequestAccess, assetI
   return jobAnswer(await startRenderJob(settings.media, { assetId, renderId, sourceKey: result.sourceKey, contentKey }, ROUTE));
 }
 
-/** startRetry's steps for an edit: its job reads the original and renders the kept spans the render stores. */
-async function startEdit(settings: MediaSettings, access: RequestAccess, assetId: string, kept: readonly KeptSpan[]): Promise<Response> {
+/**
+ * startRetry's steps for an edit: its job reads the original and renders the kept spans the render
+ * stores. againOf is Try again's failed render, which the transaction checks is still the newest.
+ */
+async function startEdit(
+  settings: MediaSettings, access: RequestAccess, assetId: string, kept: readonly KeptSpan[], againOf?: string,
+): Promise<Response> {
   const { renderId, contentKey, contentKeyWrapped } = newRenderKey(settings);
-  const result = await editRender(assetId, { renderId, contentKeyWrapped, userId: access.userId, kept });
+  const result = await editRender(assetId, { renderId, contentKeyWrapped, userId: access.userId, kept, againOf });
   if (!result.ok) {
-    if (result.refused === "quota") return rateLimitResponse(result.retryAfterMs, { json: true });
+    if (result.refused === "quota") return versionLimit(result.retryAfterMs);
     return result.refused === "past_end" ? refusal(400, PAST_END) : refused(result.refused);
   }
   return jobAnswer(await startRenderJob(settings.media, { assetId, renderId, sourceKey: result.sourceKey, contentKey, kept }, ROUTE));
+}
+
+/**
+ * Try again on a live video's failed new version (frame E4, editor.html:583): the kept spans that version stored,
+ * held to today's cap as a body's are, since the job is built from them after the COMMIT; then startEdit's steps,
+ * which make the version only while that render is still the asset's newest and still failed. Any other live
+ * video hasn't failed, and answers as before.
+ */
+async function startAgain(settings: MediaSettings, access: RequestAccess, assetId: string): Promise<Response> {
+  const failed = await failedVersionOf(assetId);
+  if (failed === null) return refused("live");
+  return capRefusal(failed.kept, settings.media) ?? startEdit(settings, access, assetId, failed.kept, failed.renderId);
 }
 
 // In order: the dev guard, a tutor's or admin's session, the path's id, the settings, the body and
@@ -160,6 +198,6 @@ async function renderStep(request: Request, params: Params): Promise<Response> {
   const lesson = await renderLessonOf(assetId);
   if (lesson === null) return refused("not_pending");
   if (!(await canUploadForLesson(who, lesson.lessonId))) return refusal(403, "You can no longer upload for this lesson.");
-  if (body.kind === "retry") return lesson.live ? refused("live") : startRetry(settings, access, assetId);
+  if (body.kind === "retry") return lesson.live ? startAgain(settings, access, assetId) : startRetry(settings, access, assetId);
   return lesson.live ? startEdit(settings, access, assetId, body.kept) : refused("not_live");
 }

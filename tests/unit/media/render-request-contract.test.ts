@@ -4,7 +4,8 @@
 // the server's RefusalCode and the client's RenderRefusal, so tsc fails if either side renames one. The route
 // itself answers {} on a live video and on a video no lesson waits for, on renders-route.test.ts's fake
 // database: E1's server piece 3 makes the live video's answer not_retryable rather than edit_not_available;
-// both read here as a code that has the status read again, and that piece re-runs this file.
+// both read here as a code that has the status read again, and that piece re-runs this file. The
+// route's daily limit of new versions (E2a) is read as version_limit, for an edit and for Try again.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
@@ -18,9 +19,10 @@ import { NO_STORE, refusal, type RefusalCode, type RefusalStatus } from "@/lib/s
 import { rateLimitResponse } from "@/lib/server/rate-limit";
 import { owner } from "./fixtures/authorization";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
-import { ASSET, resetPool } from "./fixtures/repository";
+import { ASSET, RENDER, resetPool } from "./fixtures/repository";
 import { isolateAwsEnvironment } from "./fixtures/s3";
 import { restoreSettingsVariables } from "./fixtures/settings";
+import { renderState } from "./fixtures/upload-renders";
 import { assetState, liveFor, paramsOf, rendersRequest, startState, useWorld, type WorldState } from "./fixtures/upload-routes";
 
 isolateAwsEnvironment();
@@ -87,5 +89,23 @@ describe("the client against the renders route itself", () => {
       expect([label, codes.map((reason) => ({ kind: "refused", reason, httpStatus: 409 }))]).toEqual([label, expect.arrayContaining([outcome])]);
       expect([label, codes.filter((code) => !RENDER_CONFLICTS.includes(code))]).toEqual([label, []]);
     }
+  });
+
+  it("reads the route's own daily limit as version_limit with its wait, for an edit and for Try again", async () => {
+    const HOUR_MS = 3_600_000;
+    const wrapped = Buffer.alloc(45, 7);
+    const kept = [{ startMs: 0, endMs: 61_500 }];
+    // A complete first transcode made two days ago, then ten new versions that failed, aged 22 down to 4 hours.
+    const first = renderState(RENDER, ASSET, wrapped, { status: "complete", durationMs: 600_000, ageMs: 48 * HOUR_MS });
+    const versions = [22, 20, 18, 16, 14, 12, 10, 8, 6, 4].map((hours, index) =>
+      renderState(`${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`, ASSET, wrapped, {
+        kind: "edit", status: "error", edit: { kept }, ageMs: hours * HOUR_MS,
+      }));
+    useWorld(startState({
+      assets: [assetState(ASSET, "ready", { uploadId: null, currentRenderId: RENDER })], links: [liveFor(ASSET)], renders: [first, ...versions],
+    }));
+    const edit = await read(await POST(rendersRequest(ASSET, { kept }), paramsOf(ASSET)));
+    const again = await read(await POST(rendersRequest(ASSET), paramsOf(ASSET)));
+    expect([edit, again]).toEqual([{ kind: "version_limit", retryAfterMs: 7_200_000 }, { kind: "version_limit", retryAfterMs: 7_200_000 }]);
   });
 });

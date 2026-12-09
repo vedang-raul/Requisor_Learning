@@ -2,11 +2,12 @@
 // C45; E1). The dev guard, the session and role, the path's id, the settings and the body, which must
 // be an empty JSON object or exactly the kept parts of the video, held to their span rules and the
 // cap, come before any statement. Then canManageAsset, the route's rate limit, the lesson that has
-// the asset, and whether the caller may upload for that lesson, for a retry and an edit alike. A
-// missing video and a caller who may not manage it answer the same 404, so neither tells whether the
-// video exists; a caller who may manage it but can no longer upload for its lesson is told so with
-// 403, as the parts and complete routes tell an uploader. renders-flow.test.ts covers the retry
-// itself, and renders-edit-flow.test.ts the edit.
+// the asset, and whether the caller may upload for that lesson, for a retry, an edit and Try again
+// on a live video's failed new version (E2a) alike. A missing video and a caller who may not manage
+// it answer the same 404, so neither tells whether the video exists; a caller who may manage it but
+// can no longer upload for its lesson is told so with 403, as the parts and complete routes tell an
+// uploader. renders-flow.test.ts covers the retry itself, and renders-edit-flow.test.ts the edit and
+// Try again.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -19,11 +20,11 @@ import { POST, runtime } from "@/app/api/media/assets/[assetId]/renders/route";
 import { canUploadForLesson, type Who } from "@/lib/server/media/authorization";
 import { colleague, learner, otherAdmin, otherTutor, owner, removedOwner, superAdmin, uniAdmin } from "./fixtures/authorization";
 import { CONTENT_KEY, captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
-import { ASSET, LESSON, OWNER, RENDER, callWith, firstIndex, poolQuery, ran, resetPool } from "./fixtures/repository";
+import { ASSET, LESSON, OTHER_RENDER, OWNER, RENDER, callWith, firstIndex, poolQuery, ran, resetPool } from "./fixtures/repository";
 import { TEST_CREDENTIALS, isolateAwsEnvironment, type CannedResponse, type CapturingHandler } from "./fixtures/s3";
 import { TEST_WRAP_SECRET, restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { JOB_CREATED } from "./fixtures/upload-replies";
-import { renderState } from "./fixtures/upload-renders";
+import { RENDER_SQL, renderState } from "./fixtures/upload-renders";
 import {
   SQL, accountKey, assetState, bodyOf, liveFor, paramsOf, pendingFor, rendersRequest, startState, useWorld, type AssetState, type S3Log,
   type World, type WorldOptions, type WorldState,
@@ -90,13 +91,22 @@ const live = (changes: Partial<AssetState> = {}): WorldState => startState({
   renders: [renderState(RENDER, ASSET, WRAPPED, { status: "complete", durationMs: 600_000 })],
 });
 
+/** The lesson's live video whose new version failed: an edit render after its first transcode, keeping one part. */
+const liveFailed = (changes: Partial<AssetState> = {}): WorldState => {
+  const start = live(changes);
+  const version = renderState(OTHER_RENDER, ASSET, WRAPPED, { kind: "edit", status: "error", errorCode: "job_error", edit: { kept: [span(0, 61_500)] } });
+  return { ...start, renders: [...start.renders, version] };
+};
+
 /**
- * Decision 7: a retry and an edit pass the same gates in the same order before the route branches.
- * Each with its body, the video it asks about, and that video's status once it goes ahead.
+ * Decision 7: a retry, an edit and Try again on a failed version pass the same gates in the same
+ * order before the route branches. Each with its body, the video it asks about, and that video's
+ * status once it goes ahead.
  */
 const ASKS: ReadonlyArray<readonly [ask: string, body: unknown, video: (changes?: Partial<AssetState>) => WorldState, after: AssetStatus]> = [
   ["a retry", {}, failed, "processing"],
   ["an edit", { kept: [span(0, 61_500)] }, live, "ready"],
+  ["Try again on a failed version", {}, liveFailed, "ready"],
 ];
 
 function setUp(state: WorldState = failed(), replies: readonly CannedResponse[] = [], options: WorldOptions = {}): { world: World; s3: S3Log } {
@@ -230,12 +240,15 @@ describe.each(ASKS)("POST /api/media/assets/<assetId>/renders/: who may ask, for
   it.each<readonly [string, WorldState]>([
     ["its failed upload", failed()],
     ["its live video, which only the lesson's managers learn is live", live()],
+    ["its live video whose new version failed", liveFailed()],
   ])("answers 403 to the video's owner once the course went to another tutor, for %s, checked after the lesson is found", async (_label, start) => {
     const state = { ...start, courses: start.courses.map((course) => ({ ...course, ownerUserId: 99 })) };
     const { world, s3 } = setUp(state);
     expect(await answerOf(await call(ASSET, body))).toEqual([403, NO_STORE, { error: "You can no longer upload for this lesson." }]);
     expect(firstIndex(world.client, SQL.renderLesson)).toBeLessThan(firstIndex(world.client, SQL.lessonCourse));
     expect(callWith(world.client, SQL.lessonCourse).params).toEqual([LESSON]);
+    // Try again's read of the failed version never runs for someone who can no longer upload for the lesson.
+    expect(ran(world.client, RENDER_SQL.newest)).toBe(false);
     expect([world.events, s3.requests, world.state()]).toEqual([[], [], state]);
   });
 
@@ -252,8 +265,10 @@ describe.each(ASKS)("POST /api/media/assets/<assetId>/renders/: who may ask, for
     const state = video();
     const { world, s3 } = setUp(state, [], { limited: true });
     const response = await call(ASSET, body);
-    expect([response.status, response.headers.get("Retry-After")]).toEqual([429, "42"]);
-    // One limiter for both, so a retry and an edit share the 10 a minute.
+    expect([response.status, response.headers.get("Retry-After"), (await bodyOf(response)).body]).toEqual(
+      [429, "42", { error: "Too many requests. Please wait a moment before trying again." }],
+    );
+    // One limiter for all three, so a retry, an edit and Try again share the 10 a minute.
     expect(callWith(world.client, SQL.limit).params).toEqual(["media:renders", accountKey(OWNER), 10, 60_000]);
     expect(firstIndex(world.client, SQL.ownsAsset)).toBeLessThan(firstIndex(world.client, SQL.limit));
     expect(ran(world.client, SQL.renderLesson)).toBe(false);

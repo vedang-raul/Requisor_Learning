@@ -1,7 +1,7 @@
 // The client for the renders route (plan task 3.2d2, which folds in E1's client piece E1c-1 without its 202
-// row or its edit body): POST /api/media/assets/<assetId>/renders/ with {}, a failed video's Try again.
-// renderAnswerOf reads every answer into an outcome, by its status and the body's own fields only, and
-// requestRender makes the one call and never throws. fetch is a stand-in here; the route's own answers,
+// row; E2a): POST /api/media/assets/<assetId>/renders/ with {}, a failed video's Try again, or { kept }, an
+// edit's kept parts. renderAnswerOf reads every answer into an outcome, by its status and the body's own
+// fields only, and requestRender makes the one call and never throws. fetch is a stand-in here; the route's own answers,
 // built with the server's helpers, are read in render-request-contract.test.ts.
 import { renderAnswerOf, requestRender, type RenderOutcome, type RenderRefusal } from "@/lib/media/render-request";
 import type { FetchFn } from "@/lib/media/upload-answers";
@@ -42,6 +42,11 @@ const ANSWERS: ReadonlyArray<readonly [label: string, status: number, body: unkn
   ["413", 413, ERROR, null, refused("too_large", 413)],
   ["429 with a wait", 429, ERROR, "42", { kind: "rate_limited", retryAfterMs: 42_000 }],
   ["429 with no wait", 429, ERROR, null, { kind: "rate_limited", retryAfterMs: null }],
+  ["429 with the daily limit's code and its wait", 429, { ...ERROR, code: "version_limit" }, "7201", { kind: "version_limit", retryAfterMs: 7_201_000 }],
+  ["429 with the daily limit's code and no wait", 429, { ...ERROR, code: "version_limit" }, null, { kind: "version_limit", retryAfterMs: null }],
+  ["429 with a 409's code", 429, { ...ERROR, code: "render_in_progress" }, "5", { kind: "rate_limited", retryAfterMs: 5000 }],
+  ["409 with the daily limit's code, read only from a 429", 409, { ...ERROR, code: "version_limit" }, null, refused("unexpected", 409)],
+  ["400 with the daily limit's code", 400, { ...ERROR, code: "version_limit" }, null, refused("invalid", 400)],
   ["503", 503, { error: "Lecture video is switched off." }, null, refused("off", 503)],
   ["302", 302, undefined, null, refused("unexpected", 302)],
   ["405", 405, undefined, null, refused("unexpected", 405)],
@@ -68,6 +73,11 @@ describe("the renders route's answers", () => {
     for (const body of noCode) expect([body, renderAnswerOf(409, body, null)]).toEqual([body, refused("unexpected", 409)]);
     // A frozen answer reads as any other.
     expect(renderAnswerOf(409, Object.freeze({ code: "not_retryable" }), null)).toEqual(refused("not_retryable", 409));
+    // The daily limit's code too: a 429 is version_limit only by its body's own field.
+    const noLimitCode: readonly unknown[] = [
+      Object.create({ code: "version_limit" }), ["version_limit"], "version_limit", null, { code: ["version_limit"] },
+    ];
+    for (const body of noLimitCode) expect([body, renderAnswerOf(429, body, "9")]).toEqual([body, { kind: "rate_limited", retryAfterMs: 9000 }]);
   });
 
   it("reads Retry-After in whole seconds only", () => {
@@ -101,6 +111,29 @@ describe("asking the renders route to try again", () => {
       },
     }]);
     expect(calls[0].init.signal).toBe(signal);
+  });
+
+  it("sends an edit's kept parts as the body it is given", async () => {
+    const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+    const fetchFn: FetchFn = async (url, init) => {
+      calls.push({ url, init });
+      return Response.json({ status: "processing" });
+    };
+    const signal = open();
+    const kept = [{ startMs: 0, endMs: 61_500 }, { startMs: 120_000, endMs: 180_250 }];
+    await expect(requestRender(PATH, { kept }, signal, fetchFn)).resolves.toEqual(STARTED);
+    expect(calls).toEqual([{
+      url: PATH,
+      init: {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: '{"kept":[{"startMs":0,"endMs":61500},{"startMs":120000,"endMs":180250}]}',
+        cache: "no-store", credentials: "same-origin", redirect: "error", signal,
+      },
+    }]);
+  });
+
+  it("reads the daily limit's 429 through the call", async () => {
+    const limit = Response.json({ error: "x", code: "version_limit" }, { status: 429, headers: { "Retry-After": "7200" } });
+    await expect(requestRender(PATH, {}, open(), answering(limit))).resolves.toEqual({ kind: "version_limit", retryAfterMs: 7_200_000 });
   });
 
   it("reads the answer it gets, its header included", async () => {

@@ -344,14 +344,17 @@ function waitLine(end: number, now: number): string {
 
 /**
  * Try again's red line, or null when the tab says it: a render that started (U4) or whose job couldn't start
- * (U6 g again), a 409 the status read the controller makes at once shows, or a call the provider gave up as it
- * went away.
+ * (U6 g again), a 409 the status read the controller makes at once shows, a call the provider gave up as it
+ * went away, or the daily limit of new versions, which has a card of its own.
  */
 export function tryAgainLine(outcome: RenderOutcome, now: number): string | null {
   switch (outcome.kind) {
     case "started":
     case "failed":
     case "aborted":
+    // The daily limit of new versions has a card of its own (editor.html:597-598), which the version's box words in
+    // E2e; a failed first upload's Try again never gets this answer.
+    case "version_limit":
       return null;
     case "offline":
       return TRY_AGAIN_REFUSED.noAnswer;
