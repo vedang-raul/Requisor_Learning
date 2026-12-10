@@ -8,22 +8,28 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
-- **Captions for uploaded lecture video** (tutors): in a lesson's video step you can add one .vtt
-  or .srt file per language, up to 10, with Replace and Remove for each. The app checks and
-  cleans the file and serves it itself, and learners turn captions on from the player's own menu.
-  Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change beyond the new table
+- **Captions for uploaded lecture video** (tutors, only while `MEDIA_PIPELINE` is on and
+  `MEDIA_CAPTIONS` is `upload` or `auto`, and in no production build for now): in a lesson's video
+  step, the ready video's Captions area lets the video's uploader or a university admin add one
+  .vtt or .srt file per language, up to 10, with Replace and Remove for each; a tutor who didn't
+  upload the video sees the captions there but can't change them. The app checks and cleans the
+  file and serves it itself, and learners turn captions on from the player's own menu. No database
+  change beyond the new `media_captions` table listed below.
+- **Automatic English captions** (tutors and learners, only while `MEDIA_PIPELINE` is on and
+  `MEDIA_CAPTIONS` is `auto`, and in no production build for now): when a lesson's uploaded video
+  is ready, the app asks Amazon Transcribe, in the same US region as the video, for English
+  captions and adds them as the video's English captions, unless a tutor already added English
+  captions (captions added as English (United Kingdom) count as another language). A tutor's own
+  file always wins: one uploaded while captions are being made is kept. Replace and Remove work on
+  automatic captions as on any file, a removed automatic caption is not made again, and no
+  automatic job starts after a tutor removes their own English captions. Across the app,
+  automatic captions are asked for at most 50 times in any 24 hours; past that, a newly ready
+  video waits until there is room. No database change beyond the new `media_caption_jobs` table
   listed below.
-- **Automatic English captions** (only with `MEDIA_CAPTIONS` set to `auto`): when a lesson's
-  uploaded video is ready, the app asks Amazon Transcribe, in the same US region as the video, for
-  English captions and adds them as the video's English captions, unless a tutor already added
-  English captions (captions added as English (United Kingdom) count as another language). A
-  tutor's own file always wins: one uploaded while captions are being made is kept. Replace and
-  Remove work on automatic captions as on any file, a removed automatic caption is not made again,
-  and no automatic job starts after a tutor removes their own English captions.
-- **Caption editor** (tutors): Edit on a language's captions opens them beside the lesson's video.
-  Change the words and times, add a caption where the video stands, delete one, and play from any
-  caption; the video shows your changes before you save. Nothing changes for learners until Save
-  captions. No database change.
+- **Caption editor** (tutors, in the Captions area above): Edit on a language's captions opens
+  them beside the lesson's video. Change the words and times, add a caption where the video
+  stands, delete one, and play from any caption; the video shows your changes before you save.
+  Nothing changes for learners until Save captions. No database change.
 - **Video editor** (tutors, only while `MEDIA_PIPELINE` is on, and in no production build for
   now): in step 2 of the lesson wizard, Edit video on a lesson's ready uploaded video opens it full
   screen, for someone who may edit the video. Trim the start and end with two sliders; mark a
@@ -34,7 +40,7 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   seeing the current version until the new one is ready; meanwhile the video's box says a new
   version is being made, then that it is live, or that it couldn't be made, with Try again. A
   video can have 10 new versions in any 24 hours. Only versions someone asked for count, so
-  preparing a new upload no longer uses them up. At the limit, the editor and the video's box say
+  preparing a new upload doesn't use them up. At the limit, the editor and the video's box say
   when the next one can be made. Close and Escape ask first when cuts would be lost. No database
   change.
 - **Removing pauses in the video editor** (tutors, in the video editor above): the editor now
@@ -47,18 +53,19 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   the sound can't be read, the editor says so and whether trying again may help. A new version
   remembers its trim, cuts and pauses, so opening the editor on it again shows its pauses as
   pauses, not as section cuts. No database change.
-- **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
-  browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
-  video is replaced while someone watches, it starts again from the beginning with the note "This
-  video was updated, so it starts from the beginning."; if the tutor edits the video while someone
+- **Lecture video in lessons** (learners, only while `MEDIA_PIPELINE` is on, and in no production
+  build for now): a lesson's uploaded video now plays in the lesson page with the browser's own
+  controls, and finishing it completes the lesson as a YouTube video does. If the video is
+  replaced while someone watches, it goes back to the beginning, paused, with the note "This video
+  was updated, so it starts from the beginning."; if the tutor edits the video while someone
   watches, it carries on at the same moment with the note "The tutor edited this video, so some
   parts may have moved."; if it can't play, a plain message says why, with one button to try again
   or sign in, and when a playing video waits for fresh playback links, or for new ones after a
   refusal, and they don't come within 20 seconds, it shows that message instead of spinning for
   ever; if it can no longer play because the lesson itself changed, it shows what the lesson is
   now, with the note "This lesson was updated." above a YouTube video, reading or code lesson. On
-  iPhones older than iOS 17.1 it plays in Safari's own player. Playback needs the media pipeline
-  on (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right now. No
+  iPhones older than iOS 17.1 it plays in Safari's own player. With `MEDIA_PIPELINE` off, and in
+  any production build for now, such a lesson says videos aren't available right now. No
   database change.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
@@ -67,14 +74,15 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   shows the upload's progress, its processing and the ready video, and the other steps stay
   usable while it runs. Choosing a file for a lesson that already has a video first asks "Replace
   the current video?", and a file or upload that is refused says what happened and what to do
-  next. If an upload stops, the tab says why and offers Retry, which carries on from the parts
-  already sent, and Cancel upload. It also says when the server refused the file once it was
-  sent, or when a newer video replaced the upload. A video that failed to process can be tried
-  again. A video can be replaced, after a question when learners would switch, and one still
-  processing can be removed. Removing a lesson's uploaded video asks first and takes effect when
-  the lesson is saved; until then, Keep the video undoes it. Switching a lesson from its uploaded
-  video to a YouTube link, an AI video, a text lesson or a code tutorial asks first; the video is
-  removed when the lesson is saved, and coming back to Upload video or Record undoes the switch.
+  next. If an upload stops because the connection dropped or the server had a problem, the tab
+  says why and offers Retry, which carries on from the parts already sent, and Cancel upload. It
+  also says when the server refused the file once it was sent, or when a newer video replaced the
+  upload. A video that failed to process can be tried again. A video can be replaced, after a
+  question when learners would switch, and one still processing can be removed at once. Removing
+  a lesson's ready uploaded video asks first and takes effect when the lesson is saved; until
+  then, Keep the video undoes it. Switching a lesson from its uploaded video to a YouTube link, an
+  AI video, a text lesson or a code tutorial asks first; the video is removed when the lesson is
+  saved, and coming back to Upload video or Record undoes the switch.
   An upload still sending from this tab pauses at the switch and carries on when you come back,
   or when you close the lesson without saving. When another upload for the lesson is waiting, the
   tab asks before replacing it. A video found to be too long while processing says so. While a
@@ -96,19 +104,20 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   no longer lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to
   tidy up or trim; a take is trimmed with Edit video on the Upload video tab once it is the
   lesson's ready video. The Record tab then shows the lesson's recording: while it uploads from
-  the recorder's tab, how much the server has, then its processing and the ready video, each with
+  the recorder's tab, how much the server has, then its processing and the ready video, both with
   Record again. A recording's Edit video and Captions are on the Upload video tab.
-  In a course that is still an unsaved AI draft, the recorder is off until the course is saved.
+  In a course that is still an unsaved AI draft, uploading and the recorder are off until the
+  course is saved.
   If a take's upload stops, for example when the connection drops, the recorder says why and
   offers Retry, which carries on from the parts already sent, and Download a copy (Cancel upload
   stops a take while it uploads); Record again and Back to the lesson ask before a take that
   isn't uploaded is lost; and a take longer or bigger than lecture video allows says so before
   anything uploads. With lecture video off, step 2, the recorder and the publish step look and
   save as before. No database change.
-- **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
-  (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
-  services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
-  links to it. No database changes.
+- **Privacy policy page** (everyone, signed in or not, at `/privacy`): documents every category of
+  data the Activity tab collects (sign-in events, page views, location, device, AI usage), who can
+  see it, lawful basis, third-party services (ipapi.co and Google OAuth among them), user rights,
+  and cookie details. The Activity tab footer now links to it. No database change.
 - **Lecture video playback, server side** (only while `MEDIA_PIPELINE` is on): a signed-in person
   who may watch a lesson gets a playback session for its uploaded video, then its poster, HLS
   playlists and decryption key from three more routes. The playlists sit behind a short-lived
@@ -132,11 +141,12 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   the person who started the upload can pick it up again after a dropped connection, finish it or
   cancel it. Finishing checks every part and that the file is a video container, then starts
   processing it for streaming. A video longer than 4 hours is refused, and processing never runs
-  past that limit; the files of a refused or cancelled video are deleted from storage. A lesson's
-  status route says whether its video is uploading, processing, ready or failed, checking on a
-  processing job when asked, and a failed video can be processed again. When a replacement goes
-  live, the video it displaces goes into the media audit log as removed. An upload left
-  unfinished for 3 days counts as gone, since storage discards it. The video's file name is shown
+  past that limit; the files of a refused video, or of an upload cancelled while it sends, are
+  deleted from storage, but a video cancelled after it is sent stays in storage. A lesson's status
+  route says whether its video is uploading, processing, ready or failed, checking on a processing
+  job when asked, and a failed video can be processed again. When a replacement goes live, the
+  video it displaces goes into the media audit log as removed. An upload not finished within 3
+  days of starting counts as gone, since storage discards it. The video's file name is shown
   to the lesson's managers only (learners never see it), and is cleaned before it is stored: any
   folder path, control characters, zero-width spaces and invisible direction marks are removed,
   the Arabic letter mark (U+061C) among them, so these can't be used to make a name look like
@@ -155,10 +165,11 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   out too, so a re-import gets the placeholder, and proposal preview links show no video for such
   a lesson for now. The AI assistant counts a ready uploaded video as the lesson's video when it
   lists lessons or publishes one, and a YouTube link it proposes, once confirmed, replaces the
-  uploaded video. Saving a course removes the uploaded video, live or still uploading, from
+  uploaded video. Saving a course removes the uploaded video, live or not yet live, from
   lessons it deletes, turns into a reading or code tutorial, or marks for removal. Only that
   course's lessons are touched, a save that fails removes nothing, each live video removed goes
-  into the media audit log under the person saving, and the video files stay in storage. The
+  into the media audit log under the person saving, and the files of a live, processing or failed
+  video stay in storage, while an upload still sending is ended. The
   course page and the tutor's and the admin's lesson lists show the poster of a lesson's ready
   uploaded video as its picture, unless the tutor gave the lesson its own; where the poster can't
   load (for example while `MEDIA_PIPELINE` is off, and in any production build for now) they show
@@ -173,37 +184,43 @@ Database: five new tables for lecture video, `media_assets`, `media_upload_parts
 `media_renders`, `media_audit` and `lesson_media`, with four indexes (one on `media_assets`,
 two on `media_renders`, one on `lesson_media`) and a check on `media_audit` that a `detail` is
 given for every refused attach and for nothing else (additive; the app also creates them on
-first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
-
-Database: a new table for lecture video's captions, `media_captions`: one row per video and
-language, with a unique file id and a check on the caption count (additive; the app also
-creates it on first use, and `npm run db:migrate` creates it too). The caption upload route
-(used by the captions area and the caption editor) and automatic captions write to it.
+first use, whether or not `MEDIA_PIPELINE` is on, and `npm run db:migrate` creates them too).
 Nothing existing changes.
 
+Database: a new table for lecture video's captions, `media_captions`: one row per video and
+language, with a unique file id and checks on its source (upload or transcribe) and caption
+count (additive; the app also creates it on first use, and `npm run db:migrate` creates it
+too). The caption upload route (used by the captions area and the caption editor) and
+automatic captions write to it. Nothing existing changes.
+
 Database: a new table for automatic captions' jobs, `media_caption_jobs`: one row per Amazon
-Transcribe job, with the video, the full-length copy it read, its status and a fixed error
-code, and two indexes (one finds a video's newest job, the other lets a video have one running
-job at a time) (additive; the app also creates it on first use, and `npm run db:migrate`
-creates it too). Only automatic captions write to it. Nothing existing changes. New dependency:
+Transcribe job, plus at most one 'skipped' row per video when its first check found the
+tutor's own English already there, with the video, the full-length copy it read, its status and
+a fixed error code, and two indexes (one finds a video's newest job, the other lets a video
+have one running job at a time) (additive; the app also creates it on first use, and
+`npm run db:migrate` creates it too). Only automatic captions write to it. Nothing existing
+changes. New dependency:
 `@aws-sdk/client-transcribe` 3.1163.0, pinned like the other AWS SDK packages; only automatic
 captions call it.
 
 ### Fixed
-- **Captions on an edited lecture video** (learners and tutors): once an edit of a lesson's
+- **Captions on an edited lecture video** (learners and tutors; only with `MEDIA_CAPTIONS` set to
+  `upload` or `auto`, on a video edited in the video editor above): once an edit of a lesson's
   uploaded video goes live, its captions now move to match the cuts instead of disappearing.
   Captions wholly inside a cut part are left out, and one that runs into a cut stops where the cut
   starts. A caption that runs into or across a cut keeps all its words, including any spoken in
-  the cut part. Tutors see the moved captions in the Captions area with Remove only; adding or
-  editing captions on an edited video still waits. No database change.
+  the cut part. Tutors see the moved captions in the Captions area with Remove only; uploading or
+  editing captions on an edited video still waits, though with `auto` automatic English captions
+  can still be made for it, from the original video. No database change.
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording, no open tab signs you out for inactivity and your sign-in is renewed
   every 10 minutes, for up to 4 hours 30 minutes after you last used the recorder's tab or its
   floating window. A paused take does the same for up to 1 hour, and so does a take that has
   been stopped but not yet uploaded (with lecture video on). After that the usual sign-out for
   inactivity applies again. No database change.
-- **Signed-out messages** (tutors): when an upload, the recorder's upload or a caption save is
-  refused because you were signed out, the message no longer says to sign in again in a new tab
+- **Signed-out messages** (tutors, only while `MEDIA_PIPELINE` is on, and in no production build
+  for now): when an upload stops, or the recorder's upload or the caption editor's save is
+  refused, because you were signed out, the message no longer says to sign in again in a new tab
   and come back: leaving the tab, or opening the app in another one, ends the page, and the
   upload, the recording or the unsaved captions with it. The Upload video tab now says to choose
   the file again once you're signed in; the recorder says to download a copy first and add it on
@@ -222,11 +239,13 @@ captions call it.
   signing the agreement. On a course the person can't edit, the assistant now lists and reads
   only what learners get: live lessons, and no brief behind an NDA. The course's owner and the
   admins who manage it still get every lesson and the brief, as before. No database change.
-- **Admin lesson form and uploaded videos**: in the admin Courses & Lessons tab, a lesson that
-  plays an uploaded video now says so under its YouTube field, which before stayed empty with no
-  word of the video, and a YouTube link pasted there replaces the uploaded video when the lesson
-  is saved. Before, the link was stored but hidden, learners kept the uploaded video, and the next
-  save of the course dropped the link. No database change.
+- **Admin lesson form and uploaded videos** (admins; only for lessons with an uploaded video,
+  which can be added only while `MEDIA_PIPELINE` is on, and in no production build for now): in
+  the admin Courses & Lessons tab, a lesson that plays an uploaded video now says so under its
+  YouTube field, which before stayed empty with no word of the video, and a YouTube link pasted
+  there replaces the uploaded video when the lesson is saved. Before, the link was stored but
+  hidden, learners kept the uploaded video, and the next save of the course dropped the link. No
+  database change.
 - **Older Safari**: the app was built only for Safari 16.4 and later, so on older Safari (Macs,
   iPhones and iPads not updated since March 2023) its pages showed but didn't respond. It is now
   built for Safari 15 and later. No database change.
@@ -375,46 +394,49 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
-- **Next.js 16.4.6** (everyone): the framework moves from 16.4.2 to 16.4.6, the security release
-  main moved to on 7 Dec, pinned to that exact version. No database change.
+- **Next.js 16.4.6** (everyone): the framework moves from 16.4.2 to 16.4.6, the version main moved
+  to on 7 Dec, pinned to that exact version. It includes the security fixes Next.js released in
+  16.4.5. No database change.
 - **Captions area: automatic captions and edited videos** (tutors; only while lecture video is
-  on): with `MEDIA_CAPTIONS=auto`, the area says while English captions are being made from the
-  video's sound and when they are done. An automatic row is marked "Automatic", with a reminder to
-  check its names and terms in the editor, and a video with no speech says so. An English file
-  uploaded meanwhile is used instead. If the captions couldn't be made, the area says so with Try
-  again: up to 3 tries in 24 hours for each video, the first automatic one included; once they are
-  used up, it says to try again tomorrow or, except on an edited video, to add your own .vtt or
-  .srt file. Remove's question now says what happens to automatic captions. A video whose edit is
-  live lists its captions with Remove only, under "Captions were moved to match your cuts." and
-  why nothing else can change; a file refused because an edit went live says so. While a new
-  version of the video is being made, nothing in the area can be pressed until it is live. The
-  edited list and the wait apply in upload mode too. No database change.
-- **Recorder teleprompter, voice follow** (only while lecture video is on: `MEDIA_PIPELINE` on,
-  and never in a production build for now): under the residency setting's default, `us-only`
+  on: `MEDIA_PIPELINE` on, and never in a production build for now): with `MEDIA_CAPTIONS=auto`,
+  the area says while English captions are being made from the video's sound and when they are
+  done. An automatic row is marked "Automatic", with a reminder to check its names and terms in
+  the editor, and a video with no speech says so. An English file uploaded meanwhile is used
+  instead. If the captions couldn't be made, the area says so with Try again: up to 3 tries in 24
+  hours for each video, the first automatic one included; once they are used up, it says to try
+  again tomorrow or, except on an edited video, to add your own .vtt or .srt file. Remove's
+  question now says what happens to automatic captions. A video whose edit is live lists its
+  captions with Remove only, under "Captions were moved to match your cuts." and why nothing else
+  can change; a file refused because an edit went live says so. While a new version of the video
+  is being made, nothing in the area can change captions until the version is live or couldn't be
+  made. The edited list and the wait apply with `MEDIA_CAPTIONS=upload` too. No database change.
+- **Recorder teleprompter, voice follow** (tutors, only while lecture video is on: `MEDIA_PIPELINE`
+  on, and never in a production build for now): under the residency setting's default, `us-only`
   (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow off, because the browser's
   speech recognition may send what the tutor says to the browser maker's servers. The tutor can
   still turn it on with Voice. `MEDIA_RESIDENCY=off` starts it on, as before; with lecture video
   off nothing changes. No database change.
-- **Recorder: no tidy-up or YouTube posting under the US-only rule** (only while lecture video is
-  on: `MEDIA_PIPELINE` on, and never in a production build until per-account limits on video
-  processing exist): under the residency setting's default, `us-only` (`MEDIA_RESIDENCY`), the
-  lesson wizard's Record tab no longer offers to tidy a recording up (Auphonic, or its demo), and
-  the app no longer posts videos to YouTube or connects a YouTube channel, for recordings and AI
-  videos alike. The server refuses both, not only the screen. Tutors can still download a copy of
-  a recording, upload it to YouTube themselves and paste the link, and disconnect a channel.
-  `MEDIA_RESIDENCY=off` brings both back. No database change.
-- **Lessons without a video**: they now say "Video coming soon" and "This lesson doesn't have a
-  video yet." to everyone, instead of telling learners how to paste a YouTube link. No database
-  change.
-- **Node.js 20.12 or later**: the app now asks for Node 20.12 or newer (`engines` in
-  `package.json`). The AWS libraries behind lecture video need Node 20, and the media check
-  against AWS (`npm run test:media-smoke`) reads its settings with a feature added in Node 20.12.
-  Check the host's Node version before deploying. No database change.
-- **Course saves answer with the stored course**: saving a course now answers with the course
-  read back from the database instead of the course as sent, or with 404 "Course not found." if
-  it can't be read back. A lesson in a save may also carry `media`, which is ignored, and
-  `removeVideo`, true or false. Nothing else changes for courses without uploaded video. No
-  database change.
+- **Recorder: no tidy-up or YouTube posting under the US-only rule** (tutors, only while lecture
+  video is on: `MEDIA_PIPELINE` on, and never in a production build until per-account limits on
+  video processing exist): under the residency setting's default, `us-only` (`MEDIA_RESIDENCY`),
+  the lesson wizard's Record tab no longer offers to tidy a recording up (Auphonic, or its demo),
+  and the app no longer posts videos to YouTube or connects a YouTube channel, for recordings and
+  AI videos alike. The server refuses both, not only the screen. Tutors can still download a copy
+  of a recording, upload it to YouTube themselves and paste the link. `MEDIA_RESIDENCY=off` brings
+  both back. No database change.
+- **Lessons without a video** (everyone, whether or not `MEDIA_PIPELINE` is on): they now say
+  "Video coming soon" and "This lesson doesn't have a video yet.", instead of telling learners how
+  to paste a YouTube link. No database change.
+- **Node.js 20.12 or later** (whoever deploys the app): the app now asks for Node 20.12 or
+  newer (`engines` in `package.json`). The AWS libraries behind lecture video need Node 20, and
+  the media check against AWS (`npm run test:media-smoke`) reads its settings with a feature
+  added in Node 20.12. Check the host's Node version before deploying. No database change.
+- **Course saves answer with the stored course** (the course API, whether or not `MEDIA_PIPELINE`
+  is on): saving changes to a course now answers with the course read back from the database
+  instead of the course as sent, or with 404 "Course not found." if it can't be read back; creating
+  a course still answers with the course as sent. A lesson in a save may also carry `media`, which
+  is ignored, and `removeVideo`, true or false. Nothing else changes for courses without uploaded
+  video. No database change.
 - **Smoother pages**: the course list is now requested as the app opens, alongside the
   sign-in check instead of after it (the server still decides what each account sees). Pages
   fade in once and everything on them appears together: the app-wide second fade, the
