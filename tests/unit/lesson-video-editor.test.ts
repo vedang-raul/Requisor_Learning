@@ -23,12 +23,14 @@ import { askConfirm } from "@/components/ui/confirm-dialog";
 import { closeOnEscape } from "@/lib/captions/caption-editor-effects";
 import { leaveQuestion } from "@/lib/captions/caption-editor-words";
 import { editBody, wholeBody } from "@/lib/media/edit-request";
+import type { EditorState } from "@/lib/media/editor-state";
 import type { RenderOutcome } from "@/lib/media/render-request";
 import { PAUSED_HOLD_MS } from "@/lib/session/inactivity";
 import { sessionHoldLimit } from "@/lib/session/session-holds";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
-import { bringBack, keptOf, openEdit, undoCut, type Edit, type EditSource } from "@/lib/video/edit-cuts";
+import { bringBack, keptOf, OFF_PAUSES, openEdit, undoCut, type Edit, type EditSource } from "@/lib/video/edit-cuts";
+import { pausesCut, reopenEdit, storedStateOf } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
 import { initialShellState, type MakeBox, type ShellAction, type ShellState } from "@/lib/video/editor-shell";
 import { EDITOR_WORDS, titlePart } from "@/lib/video/editor-words";
@@ -114,7 +116,7 @@ const PROPS: LessonVideoEditorProps = { assetId: ASSET_ID, lessonId: LESSON_ID, 
 type Props = Readonly<Record<string, unknown>>;
 type Rendered = { readonly tree: ReactElement; readonly effects: readonly AskedEffect[] };
 type VideoProps = {
-  readonly assetId: string; readonly title: string; readonly signedOut: boolean; readonly onSession: (source: EditSource) => void;
+  readonly assetId: string; readonly title: string; readonly signedOut: boolean; readonly onSession: (source: EditSource & { readonly editor: EditorState | null }) => void;
   readonly onHandle: (handle: EditorVideoHandle | null) => void; readonly onGone: () => void;
 };
 type StandIn = { currentTime: number; paused: boolean; ended: boolean; seeking: boolean; readyState: number; play: jest.Mock; pause: jest.Mock };
@@ -217,11 +219,11 @@ const lastInput = (mock: unknown): Record<string, unknown> => {
   return calls[calls.length - 1][0] as Record<string, unknown>;
 };
 
-/** The editor mounted and opened on the live version, its preview's handle giving the element: the render after both. */
+/** The editor mounted and opened on the live version, with no stored state, its preview's handle giving the element: the render after both. */
 function openWith(element: StandIn | null, props: LessonVideoEditorProps = PROPS, source: EditSource = SOURCE): Rendered {
   const first = render(props);
   first.effects[OPEN].effect();
-  videoProps(first.tree).onSession(source);
+  videoProps(first.tree).onSession({ ...source, editor: null });
   videoProps(first.tree).onHandle({ media: () => element });
   return render(props);
 }
@@ -262,17 +264,19 @@ describe("opening the editor", () => {
 
   it("L2 the first session opens the edit from the live version's kept parts, and a renewal changes nothing", () => {
     const shown = openWith(null);
-    const opened = openEdit(SOURCE, CAP_SECONDS);
+    // With no stored state, reopenEdit opens the very edit openEdit does: the box off, held to the cap.
+    const opened = reopenEdit(SOURCE, CAP_SECONDS, null);
     expect(editNow()).toEqual(opened);
-    // The frame is drawn with no pauses, the playhead at 0 before the first reading.
-    expect(visibleText(shown.tree)).toBe(expectedText(editorFrame(opened, [], 0)));
+    expect([opened, opened.pauses, opened.capSeconds]).toEqual([openEdit(SOURCE, CAP_SECONDS), OFF_PAUSES, CAP_SECONDS]);
+    // The frame takes the pauses cut, none with the box off, the playhead at 0 before the first reading.
+    expect(visibleText(shown.tree)).toBe(expectedText(editorFrame(opened, pausesCut(opened), 0)));
     const edit = editNow();
-    videoProps(shown.tree).onSession({ originalMs: ORIGINAL_MS, kept: null });
+    videoProps(shown.tree).onSession({ originalMs: ORIGINAL_MS, kept: null, editor: null });
     expect(editNow()).toBe(edit);
     // The cap is the wizard's, handed on to the edit, which holds the body to it.
     mount();
     openWith(null, { ...PROPS, maxDurationSeconds: 600 });
-    expect([editNow().capSeconds, editNow()]).toEqual([600, openEdit(SOURCE, 600)]);
+    expect([editNow().capSeconds, editNow()]).toEqual([600, reopenEdit(SOURCE, 600, null)]);
   });
 
   it("L13 the preview's gone call is the editor's Close, and its handle is kept for the handlers", () => {
@@ -296,8 +300,11 @@ describe("making the new version", () => {
     const edit = editNow();
     expect(edit.cuts.map(({ start, end }) => [start, end])).toEqual([[192, 245], [520, 545]]);
     press(shown.tree, EDITOR_WORDS.make);
-    expect(makeVersion.mock.calls).toEqual([[ASSET_ID, LESSON_ID, editBody(keptOf(edit), ORIGINAL_MS, CAP_SECONDS)]]);
-    expect(state().make).toEqual({ kind: "sending", body: editBody(keptOf(edit), ORIGINAL_MS, CAP_SECONDS) });
+    // The kept parts with the editor's state beside them: the box never ticked, it stores the pauses off at level 10, with none.
+    const body = { ...editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS), editor: storedStateOf(edit) };
+    expect(body.editor?.pauses).toEqual({ on: false, level: 10, spans: [] });
+    expect(makeVersion.mock.calls).toEqual([[ASSET_ID, LESSON_ID, body]]);
+    expect(state().make).toEqual({ kind: "sending", body });
     answers[0]({ kind: "started" });
     await settle();
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -489,7 +496,7 @@ describe("cutting and playing", () => {
     expect(propsOf(buttonOf(playing.tree, EDITOR_WORDS.playEdit)).disabled).toBe(true);
     const { page, stop } = onPage((stand) => ({ page: stand, stop: playing.effects[PLAY].effect() }));
     const input = lastInput(playEdit);
-    expect(input).toEqual({ media: expect.any(Function), kept: keptOf(editNow()), setTimer: page.win.setTimeout, clearTimer: page.win.clearTimeout, onDone: expect.any(Function) });
+    expect(input).toEqual({ media: expect.any(Function), kept: keptOf(editNow(), pausesCut(editNow())), setTimer: page.win.setTimeout, clearTimer: page.win.clearTimeout, onDone: expect.any(Function) });
     expect((input.media as () => unknown)()).toBe(element);
     expect(stop).toBe((playEdit as jest.Mock).mock.results[0].value);
     // A mark keeps the engine: its deps are the play alone.

@@ -1,17 +1,20 @@
 // The editor's words (plan task E2c, decisions 11 and 12). Every word of frames E1 and E2 comes from
 // editor-words.ts. The mock they are quoted from (editor.html in the Open Design project
 // requisor-lecture-video-1119b) is outside the repo, so this test holds the literals, each with its
-// line in that file: changing a word means changing it here too, on purpose. The middle dot is
-// built from its code, so this file stays ASCII.
+// line in that file: changing a word means changing it here too, on purpose. The Pauses group's
+// state lines and Cut this part's limit line (P7) are quoted the same way from the approved pauses
+// states mock (Open Design project 'Requisor: removing pauses, the states (9 Dec)'), each with its
+// state there. The middle dot and the ellipsis are built from their codes, so this file stays ASCII.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   cutLinkLabel, cutName, cutRowText, DOT, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, PAUSE_WORDS,
-  pausesFoundLine, startAtLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
+  pausesCutLine, pausesFailedLine, pausesFoundLine, startAtLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
 } from "@/lib/video/editor-words";
 import { LESSON_TITLE } from "./fixtures/editor-frames";
 
 const MIDDLE_DOT = String.fromCharCode(0x00b7);
+const ELLIPSIS = String.fromCharCode(0x2026);
 const D = ` ${MIDDLE_DOT} `;
 const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "video", "editor-words.ts");
 
@@ -41,6 +44,7 @@ const MOCK_EDITOR_WORDS = {
   undo: "Undo", // 477
   cutNew: "new", // 477
   selected: "Selected", // 328
+  cutAtLimit: "Cutting this part would split the video into too many pieces. Bring back or undo a cut to make room.", // P7 (O6)
 };
 
 // Frame E1's own words.
@@ -51,11 +55,22 @@ const MOCK_TAKE_WORDS = {
   use: "Use this edit for the lesson", // 341
 };
 
-// The Pauses group's fixed words, the same in both frames.
+// The Pauses group's fixed words, the same in both frames, then its state lines, each with its state
+// in the pauses states mock.
 const MOCK_PAUSE_WORDS = {
   legend: "Pauses", // 481 (367)
   remove: "Remove pauses and dead air", // 482 (368)
   sensitivity: "Pause sensitivity", // 484 (370)
+  listening: `Listening for pauses${ELLIPSIS}`, // P2
+  makeHeld: "Ready once the pauses are found. To make it now without removing pauses, untick the box.", // P2 (O1)
+  longVideo: "On a long video this can take a few minutes. You can keep editing.", // P2 (O2)
+  noneFound: "No pauses found at this sensitivity.", // P4
+  shortestStay: "The shortest stay in, so the video isn't split into too many pieces.", // P5
+  noRoom: "None can be cut, because the video already has as many pieces as it can hold.", // P5's notes
+  retryFirst: "Couldn't read the video's sound to find pauses. Tick the box to try again. You can still trim and cut.", // P3
+  retryStayed: "Couldn't read the video's sound, so the pauses stay as they were. Move the slider to try again.", // P3
+  noRetryFirst: "This video's sound can't be read here, so pauses can't be removed. You can still trim and cut.", // P3
+  noRetryStayed: "This video's sound can't be read here, so the pauses stay as they were. You can still trim and cut.", // P3
 };
 
 const FRAME_E2_LABEL = { // 415
@@ -70,7 +85,7 @@ const FRAME_E1_LABEL = { // 307
 describe("the editor's words", () => {
   it("frame E2's fixed words, character for character", () => {
     expect(EDITOR_WORDS).toEqual(MOCK_EDITOR_WORDS);
-    expect(Object.keys(EDITOR_WORDS)).toHaveLength(24);
+    expect(Object.keys(EDITOR_WORDS)).toHaveLength(25);
   });
 
   it("frame E1's own words, and the Pauses group's", () => {
@@ -123,17 +138,36 @@ describe("the editor's words", () => {
     expect(cutRowText(1, 10.5, 11)).toBe(`Cut 1${D}0:11 to 0:11${D}1 s`);
   });
 
-  it("no frame draws none or one pause found, so that line stops short", () => {
-    expect([pausesFoundLine(0, 0), pausesFoundLine(1, 2.5)]).toEqual([null, null]);
+  it("the found line's 0 and 1 forms (O4)", () => {
+    expect([pausesFoundLine(0, 0), pausesFoundLine(1, 8), pausesFoundLine(14, 92.081)])
+      .toEqual([MOCK_PAUSE_WORDS.noneFound, "1 pause found, 0:08 in all.", "14 pauses found, 1:32 in all."]); // P4, P4, 483
   });
 
-  it("the file holds U+00B7 only as one escape, with no byte past ASCII and no CR", () => {
+  it("the budget's line (O5)", () => {
+    expect(pausesCutLine(132, 98, 415)).toBe("132 pauses found. The 98 longest are cut, 6:55 in all."); // P5
+    // The mock draws neither singular form, "The longest is cut" or "1 pause found.": each is a default the
+    // product owner may veto (pausesCutLine's doc). "38 pauses found." is the zero-room example in P5's notes.
+    expect(pausesCutLine(2, 1, 3.28)).toBe("2 pauses found. The longest is cut, 0:03 in all.");
+    // A cut pause takes away at least 0.25 s, so the time reads at least 0:01, never 0:00, as a cut's row reads at
+    // least 1 s (review S4 of PTd-w). Both found lines.
+    expect([pausesFoundLine(1, 0.3), pausesCutLine(2, 1, 0.3)]).toEqual(["1 pause found, 0:01 in all.", "2 pauses found. The longest is cut, 0:01 in all."]);
+    expect([pausesCutLine(38, 0, 0), pausesCutLine(1, 0, 0)]).toEqual(["38 pauses found.", "1 pause found."]);
+  });
+
+  it("the four failure lines (O3)", () => {
+    const lines = [pausesFailedLine("retry", false), pausesFailedLine("retry", true), pausesFailedLine("noRetry", false), pausesFailedLine("noRetry", true)];
+    expect(lines).toEqual([MOCK_PAUSE_WORDS.retryFirst, MOCK_PAUSE_WORDS.retryStayed, MOCK_PAUSE_WORDS.noRetryFirst, MOCK_PAUSE_WORDS.noRetryStayed]);
+  });
+
+  it("the file holds U+00B7 and U+2026 only as one escape each, with no byte past ASCII and no CR", () => {
     const bytes = readFileSync(WORDS_FILE);
     expect([...bytes].filter((byte) => byte > 127 || byte === 13)).toEqual([]);
-    expect(bytes.toString("latin1").split("\\u00b7").length - 1).toBe(1);
-    // While the strings hold the character itself.
+    const text = bytes.toString("latin1");
+    expect(["\\u00b7", "\\u2026"].map((escape) => text.split(escape).length - 1)).toEqual([1, 1]);
+    // While the strings hold the characters themselves.
     expect(DOT).toBe(D);
     expect(Array.from(DOT, (character) => character.codePointAt(0))).toEqual([0x20, 0xb7, 0x20]);
+    expect(PAUSE_WORDS.listening.endsWith(ELLIPSIS)).toBe(true);
   });
 
   it("every list of words is frozen, with straight apostrophes only", () => {
@@ -141,6 +175,10 @@ describe("the editor's words", () => {
     const words = [...Object.values(EDITOR_WORDS), ...Object.values(TAKE_WORDS), ...Object.values(PAUSE_WORDS)];
     const curly = [0x2018, 0x2019, 0x201c, 0x201d].map((code) => String.fromCharCode(code));
     expect(words.filter((word) => curly.some((mark) => word.includes(mark)))).toEqual([]);
-    expect(words.filter((word) => word.includes("'"))).toEqual([EDITOR_WORDS.banner, EDITOR_WORDS.makeText]);
+    // In the order the lists hold them. Strict, so a word missing from a list cannot pass as undefined.
+    expect(words.filter((word) => word.includes("'"))).toStrictEqual([
+      EDITOR_WORDS.banner, EDITOR_WORDS.makeText, PAUSE_WORDS.shortestStay, PAUSE_WORDS.retryFirst, PAUSE_WORDS.retryStayed,
+      PAUSE_WORDS.noRetryFirst, PAUSE_WORDS.noRetryStayed,
+    ]);
   });
 });

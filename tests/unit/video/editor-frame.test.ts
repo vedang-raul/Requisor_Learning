@@ -5,8 +5,9 @@
 // dot is built from its code, so this file stays ASCII.
 import type { KeptSpan } from "@/lib/media/clips";
 import {
-  bringBack, cutMarked, markEnd, markStart, openEdit, setTrimStart, undoCut, type Edit,
+  bringBack, cutHeldAtLimit, cutMarked, markEnd, markStart, openEdit, setTrimStart, undoCut, type Edit, type EditPauses,
 } from "@/lib/video/edit-cuts";
+import { pausesCut, withPauses } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
 import { CAP_SECONDS, E1_PIECES, E2_PIECES, LIVE_KEPT, ORIGINAL_MS, PAUSES, RULER } from "./fixtures/editor-frames";
 
@@ -61,10 +62,10 @@ describe("editorFrame on the approved frames", () => {
       { id: 1, text: `Cut 1${D}3:12 to 4:05${D}53 s`, isNew: false, link: "bringBack", linkText: "Bring back", linkLabel: "Bring back cut 1" },
       { id: 2, text: `Cut 2${D}8:40 to 9:05${D}25 s`, isNew: true, link: "undo", linkText: "Undo", linkLabel: "Undo cut 2" },
     ]);
-    expect([frame.keepsAnything, frame.canMake, frame.canGoBack]).toEqual([true, true, true]);
+    expect([frame.keepsAnything, frame.canMake, frame.canGoBack, frame.makeHeld, frame.cutAtLimit]).toEqual([true, true, true, false, false]);
     expect(Object.keys(frame).sort()).toEqual([
-      "canCut", "canGoBack", "canMake", "keepsAnything", "label", "lengthLine", "markEnd", "markStart", "pieces", "playhead", "rows",
-      "ruler", "tags", "trim",
+      "canCut", "canGoBack", "canMake", "cutAtLimit", "keepsAnything", "label", "lengthLine", "makeHeld", "markEnd", "markStart", "pieces",
+      "playhead", "rows", "ruler", "tags", "trim",
     ]);
   });
 });
@@ -79,6 +80,33 @@ describe("which of the box's buttons are on", () => {
     const nothing = frameOf(cut(opened, 4, 751));
     expect([nothing.keepsAnything, nothing.canMake]).toEqual([false, false]);
     expect(nothing.lengthLine.startsWith("New version runs 0:00")).toBe(true);
+  });
+
+  it("Make waits while the box is ticked with nothing found (O1)", () => {
+    // A trim change, so Make would be on.
+    const trimmed = setTrimStart(opened, 10);
+    const buttons = (pauses: EditPauses): readonly boolean[] => {
+      const edit = withPauses(trimmed, pauses);
+      const frame = editorFrame(edit, pausesCut(edit), 0);
+      return [frame.makeHeld, frame.canMake];
+    };
+    expect(buttons({ on: true, level: 10, found: null })).toEqual([true, false]);
+    // Found with none, found with the frames' 14, and the box off: nothing waits.
+    const others: readonly EditPauses[] = [
+      { on: true, level: 10, found: [] }, { on: true, level: 10, found: PAUSES }, { on: false, level: 10, found: null },
+    ];
+    expect(others.map((pauses) => buttons(pauses))).toEqual([[false, true], [false, true], [false, true]]);
+  });
+
+  it("Make waits only when it would be on: ticked with nothing found on an unchanged edit, nothing waits (O1)", () => {
+    // The live version's own edit and a video never edited: unticking would not turn Make on, so no line may say it
+    // would (review S1 of PTd-w). Make stays off either way.
+    const held = (edit: Edit): readonly boolean[] => {
+      const ticked = withPauses(edit, { on: true, level: 10, found: null });
+      const frame = editorFrame(ticked, pausesCut(ticked), 0);
+      return [frame.makeHeld, frame.canMake];
+    };
+    expect([held(opened), held(neverEdited())]).toEqual([[false, false], [false, false]]);
   });
 
   it("Go back to the original is off while the live version is the whole original", () => {
@@ -118,6 +146,15 @@ describe("editorFrame on other edits", () => {
     expect([kinds(damaged, "kept"), kinds(damaged, "cut"), damaged.rows.length]).toEqual([100, 120, 120]);
     // 701.6 s kept, not keptSegments' own 689.
     expect(damaged.lengthLine).toBe(`New version runs 11:42 of the original 12:41${D}120 sections cut`);
+  });
+
+  it("cutAtLimit follows cutHeldAtLimit", () => {
+    // 99 cuts fill the 100 parts: marks that would split a part are refused; marks too close, or over Cut 1, are not.
+    const full = Array.from({ length: 99 }, (_, i) => i).reduce((edit, i) => cut(edit, 5 * i + 2, 5 * i + 2.6), neverEdited());
+    const marked = (edit: Edit, start: number, end: number): Edit => markEnd(markStart(edit, start), end);
+    const edits = [marked(full, 600, 601), full, marked(full, 600, 600.4), marked(full, 2.1, 2.8), e1, opened];
+    expect(edits.map((edit) => frameOf(edit).cutAtLimit)).toEqual([true, false, false, false, false, false]);
+    expect(edits.map((edit) => frameOf(edit).cutAtLimit)).toEqual(edits.map((edit) => cutHeldAtLimit(edit)));
   });
 
   it("the kept length is summed in whole milliseconds, so 186,500 ms rounds up to 3:07", () => {

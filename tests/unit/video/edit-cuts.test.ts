@@ -4,8 +4,8 @@
 // the edit also holds the Pauses group, and no step takes the trim and the cuts past 100 parts.
 import type { KeptSpan } from "@/lib/media/clips";
 import {
-  bringBack, canCut, cutMarked, keptOf, markEnd, markStart, OFF_PAUSES, openEdit, sectionParts, setTrimEnd, setTrimStart, undoCut,
-  type Edit, type SectionCut,
+  bringBack, canCut, cutHeldAtLimit, cutMarked, keptOf, markEnd, markStart, MIN_CUT_SECONDS, OFF_PAUSES, openEdit, sectionParts, setTrimEnd,
+  setTrimStart, undoCut, type Edit, type SectionCut,
 } from "@/lib/video/edit-cuts";
 import type { Span } from "@/lib/video/video-editing";
 import { CAP_SECONDS, E1_KEPT, E2_KEPT, LIVE_KEPT, ORIGINAL_MS, PAUSES } from "./fixtures/editor-frames";
@@ -164,6 +164,20 @@ describe("the 100-part limit", () => {
     expect(marks.map(([start, end]) => canCut(marked(attempts, start, end)))).toEqual([false, true, true, true]);
     // 2.5 to 7.1 joins two parts.
     expect(sectionParts(cutMarked(marked(attempts, 2.5, 7.1)))).toBe(99);
+  });
+
+  it("cutHeldAtLimit is true only for a marked cut that withinLimit refuses", () => {
+    // 99 cuts fill the 100 parts, and the last one made cleared the marks.
+    const full = cuts(neverEdited(), 0, 99);
+    expect([full.cuts.length, sectionParts(full), full.startMark, full.endMark]).toEqual([99, 100, null, null]);
+    const refused = [marked(full, 600, 601), marked(full, 600, 600 + MIN_CUT_SECONDS)];
+    expect(refused.map((edit) => [cutHeldAtLimit(edit), canCut(edit)])).toEqual([[true, false], [true, false]]);
+    const below = marked(cuts(neverEdited(), 0, 98), 600, 601);
+    expect([cutHeldAtLimit(below), canCut(below)]).toEqual([false, true]);
+    // No marks, one mark, marks under MIN_CUT_SECONDS apart, and a cut that fits, over Cut 1, at the limit.
+    const others = [full, markStart(full, 600), markEnd(full, 601), marked(full, 600, 600 + MIN_CUT_SECONDS - 0.001), marked(full, 2.1, 2.8)];
+    expect(others.map((edit) => [cutHeldAtLimit(edit), canCut(edit)]))
+      .toEqual([[false, false], [false, false], [false, false], [false, false], [false, true]]);
   });
 
   it("the trim never takes the cuts past 100 parts", () => {

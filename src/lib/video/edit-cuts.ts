@@ -184,6 +184,17 @@ export function canCut(edit: Edit): boolean {
   return cutMarked(edit) !== edit;
 }
 
+/**
+ * Whether Cut this part is off because of the 100-part limit alone: the marks make a cut, and
+ * withinLimit refuses it, so the line under the button can say why (O6). False with no marks, marks
+ * too close or a cut that fits. A refused trim drag, Bring back or Undo is not this flag's business:
+ * those show nothing (O6).
+ */
+export function cutHeldAtLimit(edit: Edit): boolean {
+  const withCut = withMarkedCut(edit);
+  return withCut !== edit && withinLimit(edit, withCut) === edit;
+}
+
 // Takes out the cut with the id when it is earlier or new as asked; any other id changes nothing,
 // and so does taking out one, such as a cut holding others, that would bring the parts past 100
 // and past what they were (withinLimit).

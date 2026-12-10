@@ -5,7 +5,7 @@
 // (decision 10). Places are whole hundredths of a percent, so every number of the approved frames
 // comes out exactly, with no floating sum to drift (decision 13).
 import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
-import { canCut, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
+import { canCut, cutHeldAtLimit, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
 import {
   cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, startAtLine, timelineLabel,
 } from "@/lib/video/editor-words";
@@ -40,8 +40,17 @@ export type EditorFrame = {
   readonly markStart: string;
   readonly markEnd: string;
   readonly canCut: boolean;
+  /** Cut this part is off only because the cut would take the parts past the 100-part limit, so the line under it says why (O6). */
+  readonly cutAtLimit: boolean;
   readonly rows: readonly CutRow[];
   readonly keepsAnything: boolean;
+  /**
+   * The box is ticked and no pauses are found yet, so Make the new version waits for them (O1), only
+   * when it would be on otherwise: unticking turns it on then, as its line says (review S1 of PTd-w).
+   * A reopened version reading for a new level keeps its stored list meanwhile, so nothing waits then.
+   */
+  readonly makeHeld: boolean;
+  /** Off while makeHeld, whatever the kept parts. */
   readonly canMake: boolean;
   readonly canGoBack: boolean;
 };
@@ -113,15 +122,20 @@ function rowsOf(edit: Edit): readonly CutRow[] {
 
 // Decision 7. Make the new version is on when something is kept and the body differs from the one
 // the live version's own edit would send; both come from the same code, so opening and closing
-// never reads as a change. Go back to the original is on when the live version's body differs from
-// the whole original's, so it is off for a video never edited and again after a Go back.
-function buttonsOf(edit: Edit, kept: readonly Span[]): Pick<EditorFrame, "canMake" | "canGoBack"> {
+// never reads as a change. With the box ticked and nothing found, a Make that would be on waits for
+// the pauses instead (O1); one that would be off stays off with no wait, since unticking would not
+// turn it on. Go back to the original is on when the live version's body differs from the whole
+// original's, so it is off for a video never edited and again after a Go back.
+function buttonsOf(edit: Edit, kept: readonly Span[]): Pick<EditorFrame, "makeHeld" | "canMake" | "canGoBack"> {
   const { originalMs, capSeconds } = edit;
   const mine = editBody(kept, originalMs, capSeconds);
   const lives = editBody(keptOf(openEdit({ originalMs, kept: edit.live }, capSeconds)), originalMs, capSeconds);
   const whole = wholeBody(originalMs, capSeconds);
+  const changed = mine !== null && (lives === null || !sameKept(mine.kept, lives.kept));
+  const makeHeld = changed && edit.pauses.on && edit.pauses.found === null;
   return {
-    canMake: mine !== null && (lives === null || !sameKept(mine.kept, lives.kept)),
+    makeHeld,
+    canMake: changed && !makeHeld,
     canGoBack: lives !== null && whole !== null && !sameKept(lives.kept, whole.kept),
   };
 }
@@ -149,6 +163,7 @@ export function editorFrame(edit: Edit, pauses: readonly Span[], position: numbe
     markStart: markLabel("start", edit.startMark),
     markEnd: markLabel("end", edit.endMark),
     canCut: canCut(edit),
+    cutAtLimit: cutHeldAtLimit(edit),
     rows: rowsOf(edit),
     keepsAnything: kept.length > 0,
     ...buttonsOf(edit, kept),

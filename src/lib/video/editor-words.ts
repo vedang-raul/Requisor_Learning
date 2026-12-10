@@ -5,7 +5,9 @@
 // "N s" however long; the length line leaves out a part that counts nothing and writes "1 section
 // cut"; a time of an hour or more reads h:mm:ss. Apostrophes are straight, as the mock writes them.
 // The middle dot, U+00B7, is written once as an escape, in DOT, and every other place uses DOT, so
-// the file stays ASCII.
+// the file stays ASCII. The Pauses group's state lines and Cut this part's limit line (P7) come from
+// the approved pauses states mock (Open Design project 'Requisor: removing pauses, the states (9 Dec)'),
+// each with its state there, and its ellipsis, U+2026, is written once as an escape, like DOT.
 
 /** The mock's separator between the parts of a line. */
 export const DOT = " \u00b7 ";
@@ -36,6 +38,7 @@ export const EDITOR_WORDS = Object.freeze({
   undo: "Undo", // 477
   cutNew: "new", // 477
   selected: "Selected", // 328
+  cutAtLimit: "Cutting this part would split the video into too many pieces. Bring back or undo a cut to make room.", // P7 (O6)
 });
 
 /** Frame E1's own words. Nothing draws them until the wave that builds frame E1. */
@@ -46,11 +49,24 @@ export const TAKE_WORDS = Object.freeze({
   use: "Use this edit for the lesson", // 341
 });
 
-/** The Pauses group's fixed words, the same in both frames. Nothing draws them until the pauses wave. */
+/**
+ * The Pauses group's fixed words, the same in both frames, then its state lines, each with its state
+ * in the pauses states mock. Nothing draws them until the pauses wave.
+ */
 export const PAUSE_WORDS = Object.freeze({
   legend: "Pauses", // 481 (367)
   remove: "Remove pauses and dead air", // 482 (368)
   sensitivity: "Pause sensitivity", // 484 (370)
+  listening: "Listening for pauses\u2026", // P2
+  makeHeld: "Ready once the pauses are found. To make it now without removing pauses, untick the box.", // P2 (O1)
+  longVideo: "On a long video this can take a few minutes. You can keep editing.", // P2 (O2)
+  noneFound: "No pauses found at this sensitivity.", // P4
+  shortestStay: "The shortest stay in, so the video isn't split into too many pieces.", // P5
+  noRoom: "None can be cut, because the video already has as many pieces as it can hold.", // P5's notes
+  retryFirst: "Couldn't read the video's sound to find pauses. Tick the box to try again. You can still trim and cut.", // P3
+  retryStayed: "Couldn't read the video's sound, so the pauses stay as they were. Move the slider to try again.", // P3
+  noRetryFirst: "This video's sound can't be read here, so pauses can't be removed. You can still trim and cut.", // P3
+  noRetryStayed: "This video's sound can't be read here, so the pauses stay as they were. You can still trim and cut.", // P3
 });
 
 const twoDigits = (value: number): string => String(value).padStart(2, "0");
@@ -101,7 +117,8 @@ export function cutLinkLabel(link: "bringBack" | "undo", place: number): string 
   return `${link === "bringBack" ? EDITOR_WORDS.bringBack : EDITOR_WORDS.undo} cut ${place}`;
 }
 
-const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many} cut`;
+// "1 pause" or "14 pauses": the count with its word, the singular for 1.
+const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
 /**
  * "New version runs 9:37 of the original 12:41, DOT, 14 pauses cut, DOT, 2 sections cut" for a
@@ -111,14 +128,46 @@ const counted = (count: number, one: string, many: string): string => `${count} 
 export function lengthLine(source: "take" | "lesson", keptSeconds: number, originalSeconds: number, pauses: number, sections: number): string {
   const runs = source === "lesson" ? "New version runs" : "Edit runs";
   const parts = [`${runs} ${editorClock(keptSeconds)} of the original ${editorClock(originalSeconds)}`];
-  if (pauses > 0) parts.push(counted(pauses, "pause", "pauses"));
-  if (sections > 0) parts.push(counted(sections, "section", "sections"));
+  if (pauses > 0) parts.push(`${counted(pauses, "pause", "pauses")} cut`);
+  if (sections > 0) parts.push(`${counted(sections, "section", "sections")} cut`);
   return parts.join(DOT);
 }
 
-/** "14 pauses found, 1:32 in all." (483) for 2 or more; null for 0 or 1, which no frame draws (needs_mock 7). */
-export function pausesFoundLine(count: number, seconds: number): string | null {
-  return count >= 2 ? `${count} pauses found, ${editorClock(seconds)} in all.` : null;
+// The time cut pauses take away: each takes at least 0.25 s, so it reads at least 0:01, never 0:00,
+// as a cut's row reads at least 1 s (review S4 of PTd-w).
+const takenAway = (seconds: number): string => editorClock(Math.max(1, seconds));
+
+/**
+ * The found line once the pauses are found (O4): "14 pauses found, 1:32 in all." (483) for 2 or
+ * more, "1 pause found, 0:08 in all." for one and PAUSE_WORDS.noneFound for none (P4). The time
+ * reads at least 0:01.
+ */
+export function pausesFoundLine(count: number, seconds: number): string {
+  return count === 0 ? PAUSE_WORDS.noneFound : `${counted(count, "pause", "pauses")} found, ${takenAway(seconds)} in all.`;
+}
+
+/**
+ * The found line when the 100-part budget keeps some back (O5): every pause that could be cut, then
+ * how many of the longest are cut and the time they take away, "132 pauses found. The 98 longest are
+ * cut, 6:55 in all." (P5). With none cut, the zero-room case, only the count is left: "38 pauses
+ * found." (P5's notes). The mock draws neither singular form, so each is a default the product owner
+ * may veto: one cut reads "The longest is cut", and one pause with none cut "1 pause found.".
+ */
+export function pausesCutLine(found: number, cut: number, seconds: number): string {
+  const all = `${counted(found, "pause", "pauses")} found.`;
+  if (cut === 0) return all;
+  const longest = cut === 1 ? "The longest is cut" : `The ${cut} longest are cut`;
+  return `${all} ${longest}, ${takenAway(seconds)} in all.`;
+}
+
+/**
+ * The line when the sound can't be read to find pauses (P3, O3): "retry" for a failure worth trying
+ * again, "noRetry" for a sound that can't be read here; stayed is false on a first open and true on a
+ * reopened version, whose stored pauses stay as they were.
+ */
+export function pausesFailedLine(kind: "retry" | "noRetry", stayed: boolean): string {
+  if (kind === "retry") return stayed ? PAUSE_WORDS.retryStayed : PAUSE_WORDS.retryFirst;
+  return stayed ? PAUSE_WORDS.noRetryStayed : PAUSE_WORDS.noRetryFirst;
 }
 
 /** "Uploads 284 MB from this tab." (342). */

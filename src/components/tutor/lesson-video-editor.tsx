@@ -6,6 +6,8 @@
 // video and hands over what an edit opens from and a handle on the element. The wizard hands down
 // makeVersion, so no provider is read here. Make the new version and Go back to the original post
 // the body E2c builds; a version that starts closes the editor, and the upload tab shows it made.
+// A version reopens with its stored pauses (reopenEdit, PTd-1), every use of the kept parts takes
+// pausesCut, and Make the new version sends the editor's state beside them.
 import { useEffect, useReducer, useRef } from "react";
 import { browserLeaveTarget } from "@/components/layout/uploads-provider";
 import { EditorVideo, type EditorVideoHandle, type PreviewMedia } from "@/components/lesson/uploaded-video/editor-video";
@@ -14,6 +16,7 @@ import { askConfirm } from "@/components/ui/confirm-dialog";
 import { closeOnEscape } from "@/lib/captions/caption-editor-effects";
 import { leaveQuestion } from "@/lib/captions/caption-editor-words";
 import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
+import type { EditorState } from "@/lib/media/editor-state";
 import type { EditRequestBody, RenderOutcome } from "@/lib/media/render-request";
 import { PAUSED_HOLD_MS } from "@/lib/session/inactivity";
 import { useSessionHold } from "@/lib/session/session-holds";
@@ -21,6 +24,7 @@ import { warnWhile } from "@/lib/uploads/leave-warning";
 import {
   bringBack, cutMarked, keptOf, markEnd, markStart, openEdit, setTrimEnd, setTrimStart, undoCut, type Edit, type EditSource,
 } from "@/lib/video/edit-cuts";
+import { pausesCut, reopenEdit, storedStateOf } from "@/lib/video/edit-pauses";
 import { editorFrame } from "@/lib/video/editor-frame";
 import { initialShellState, pollEditorVideo, shellReducer, versionStep, waitOf, type ShellAction, type ShellState } from "@/lib/video/editor-shell";
 import { playEdit } from "@/lib/video/play-edit";
@@ -47,21 +51,41 @@ type Handlers = Omit<EditorViewProps, "title" | "frame" | "make" | "playing" | "
 
 const reduce = (state: State, action: Action): State => shellReducer(state, action);
 const start = (): State => initialShellState<Edit, EditRequestBody>();
-// The frame is drawn with no pauses until the pauses wave.
-const NO_PAUSES: readonly Span[] = Object.freeze([]);
 const ignore = (): void => undefined;
 // The caption editor's question before leaving, without its sentence, which names captions (plan item 80).
 const LEAVE = leaveQuestion(1, "");
 const LEAVE_OPTIONS = Object.freeze({ title: LEAVE.title, confirmLabel: LEAVE.confirm, cancelLabel: LEAVE.cancel, danger: true });
 
-/** The body Make the new version sends for the edit: E2c's, built from the parts it keeps; null when it keeps nothing. */
-const bodyOf = (edit: Edit): EditRequestBody | null => editBody(keptOf(edit), edit.originalMs, edit.capSeconds);
+// The pauses each edit cuts, worked out once for it: every step makes a new frozen Edit, so the edit itself is the key.
+const CUT = new WeakMap<Edit, readonly Span[]>();
+
+/** The pauses the edit cuts (pausesCut), which every use of its kept parts takes: the frame, Play the edit and the bodies. */
+function cutOf(edit: Edit): readonly Span[] {
+  const cached = CUT.get(edit);
+  if (cached !== undefined) return cached;
+  const cut = pausesCut(edit);
+  CUT.set(edit, cut);
+  return cut;
+}
+
+/** The edit's kept parts as E2c's body, the pauses cut taken out; null when it keeps nothing. */
+const bodyOf = (edit: Edit): EditRequestBody | null => editBody(keptOf(edit, cutOf(edit)), edit.originalMs, edit.capSeconds);
+
+/** What Make the new version sends: the kept parts with the editor's state beside them, or the parts alone when no state fits (past 1,000 spans). */
+function makeBodyOf(edit: Edit): EditRequestBody | null {
+  const body = bodyOf(edit);
+  const editor = body === null ? null : storedStateOf(edit);
+  return body === null || editor === null ? body : { ...body, editor };
+}
 
 /** Whether the cuts differ from the live version's, as their bodies tell: what Close asks about, and what the leave box and the session hold follow. */
 function cutsDiffer(edit: Edit | null): boolean {
   if (edit === null) return false;
+  const { originalMs, capSeconds } = edit;
   const mine = bodyOf(edit);
-  const lives = bodyOf(openEdit({ originalMs: edit.originalMs, kept: edit.live }, edit.capSeconds));
+  // The live version's own edit opens with the box off and cuts no pause, so its body takes none, as buttonsOf's
+  // does (editor-frame.ts); through cutOf, the new edit made here at each render would work its pauses out again.
+  const lives = editBody(keptOf(openEdit({ originalMs, kept: edit.live }, capSeconds)), originalMs, capSeconds);
   return mine === null || lives === null ? mine !== lives : !sameKept(mine.kept, lives.kept);
 }
 
@@ -151,7 +175,7 @@ function handlersOf(calls: Calls, { edit, make, playing, signedOut }: State): Ha
       dispatch({ type: "playOriginal" });
       void standing()?.play().catch(ignore);
     },
-    onMake: () => send(edit === null ? null : bodyOf(edit)),
+    onMake: () => send(edit === null ? null : makeBodyOf(edit)),
     onGoBack: () => send(edit === null ? null : wholeBody(edit.originalMs, edit.capSeconds)),
     onTryAgain: () => send(make.kind === "failed" ? make.body : null),
     onTrimStart: (seconds) => moveTo(change((current) => setTrimStart(current, seconds)), (moved) => moved.trimStart),
@@ -185,7 +209,7 @@ export function LessonVideoEditor(props: LessonVideoEditorProps) {
   useEffect(() => pollEditorVideo({ media: standing, every: window.setInterval, stop: window.clearInterval, dispatch }), []);
   // Keyed on the play alone: a mark keeps the engine, and any other change ends the play first.
   useEffect(() => (playing && edit !== null
-    ? playEdit({ media: standing, kept: keptOf(edit), setTimer: window.setTimeout, clearTimer: window.clearTimeout, onDone: () => dispatch({ type: "ended" }) })
+    ? playEdit({ media: standing, kept: keptOf(edit, cutOf(edit)), setTimer: window.setTimeout, clearTimer: window.clearTimeout, onDone: () => dispatch({ type: "ended" }) })
     : undefined), [playing]);
   useEffect(() => (changed ? warnWhile(browserLeaveTarget()) : undefined), [changed]);
   useEffect(() => closeOnEscape({ doc: document, asking, onClose: () => closing.current() }), []);
@@ -193,13 +217,15 @@ export function LessonVideoEditor(props: LessonVideoEditorProps) {
   const calls: Calls = { props, dispatch, standing, open, calling, asking, changed };
   // Set at every render, as the caption editor sets its own, so Escape runs this render's close.
   closing.current = () => void closeEditor(calls);
-  const opened = (source: EditSource): void => dispatch({ type: "opened", edit: openEdit(source, maxDurationSeconds) });
+  // A version made with the editor's state reopens with its pauses as pauses; any other opens by today's rule (reopenEdit).
+  const opened = (source: EditSource & { readonly editor: EditorState | null }): void =>
+    dispatch({ type: "opened", edit: reopenEdit(source, maxDurationSeconds, source.editor) });
   const handed = (handle: EditorVideoHandle | null): void => {
     video.current = handle;
   };
   const preview = <EditorVideo key={assetId} assetId={assetId} title={title} signedOut={signedOut} onSession={opened} onHandle={handed} onGone={onClose} />;
   return editorView({
-    title, frame: edit === null ? null : editorFrame(edit, NO_PAUSES, position ?? 0), make, playing, now: Date.now(), preview,
+    title, frame: edit === null ? null : editorFrame(edit, cutOf(edit), position ?? 0), make, playing, now: Date.now(), preview,
     ...handlersOf(calls, state), onClose: () => closing.current(),
   });
 }

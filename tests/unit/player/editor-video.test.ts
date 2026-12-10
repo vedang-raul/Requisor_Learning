@@ -32,7 +32,7 @@ import { EAGER_CARRY, initialPlayerState, playerReducer, viewOf, type PlayerActi
 import { PLAYER_WORDS } from "@/lib/player/player-words";
 import type { ClockReading } from "@/lib/player/renewal";
 import { mediaEdit, mediaVersion, playlistPath } from "@/lib/server/media/playback-links";
-import { LIVE_KEPT, ORIGINAL_MS } from "../video/fixtures/editor-frames";
+import { E1_KEPT, E1_STATE, LIVE_KEPT, ORIGINAL_MS } from "../video/fixtures/editor-frames";
 import { holdingFetch } from "./fixtures/effects-fixtures";
 import {
   DUE, NEW_EDIT, NEW_VERSION, NOT_YET_DUE, OPENED, SECOND, STOPPED_INSTANCE, after, answer, okAt, refusal, refused, report, run, tick,
@@ -411,7 +411,7 @@ describe("EditorVideo", () => {
     expect(urls.filter((url) => url.includes("/playback/"))).toEqual([]);
   });
 
-  it("hands the reducer the session with no poster and no captions, and its parent only originalMs and kept", async () => {
+  it("hands the reducer the session with no poster and no captions, and its parent only originalMs, kept and editor", async () => {
     const props = propsWith();
     const ask = askerOf(props);
     const respond = (): Response => Response.json(ROUTE_ANSWER, { headers: { date: new Date(ISSUED).toUTCString() } });
@@ -425,11 +425,22 @@ describe("EditorVideo", () => {
     // One frozen list of captions, the very same each time, as a learner's player gets before a session.
     const captions = results.map((result) => (result.kind === "ok" ? result.session.captions : null));
     expect([captions[0] === captions[1], Object.isFrozen(captions[0])]).toEqual([true, true]);
-    // The parent gets what an edit opens from, and nothing else: no src, expiresAt or version leaves the preview.
-    const source = { originalMs: ORIGINAL_MS, kept: LIVE_KEPT };
+    // The parent gets what an edit opens from, the stored state null in this answer, and nothing else: no src, expiresAt or version leaves the preview.
+    const source = { originalMs: ORIGINAL_MS, kept: LIVE_KEPT, editor: null };
     expect(props.onSession.mock.calls).toStrictEqual([[source], [source]]);
-    expect(props.onSession.mock.calls.map(([sent]) => Object.keys(sent as object).sort())).toEqual([["kept", "originalMs"], ["kept", "originalMs"]]);
+    const keys = ["editor", "kept", "originalMs"];
+    expect(props.onSession.mock.calls.map(([sent]) => Object.keys(sent as object).sort())).toEqual([keys, keys]);
     expect(props.onGone).not.toHaveBeenCalled();
+  });
+
+  it("hands its parent the stored editor state the route sends, the very object the session holds", async () => {
+    const props = propsWith();
+    await askerOf(props)(new AbortController().signal, answering(() => Response.json({ ...ROUTE_ANSWER, kept: E1_KEPT, editor: E1_STATE })), undefined);
+    const result = await editorRequests.mock.results[0].value;
+    const [[sent]] = props.onSession.mock.calls as [[{ readonly editor: unknown }]];
+    expect(sent).toStrictEqual({ originalMs: ORIGINAL_MS, kept: E1_KEPT, editor: E1_STATE });
+    // No copy of its own; the answer crossed JSON, so the session's is readEditorState's copy, equal to the fixture, never it.
+    expect([result.kind === "ok" && sent.editor === result.session.editor, sent.editor === E1_STATE]).toEqual([true, false]);
   });
 
   it.each<readonly [string, FetchFn, number, SessionResult]>([

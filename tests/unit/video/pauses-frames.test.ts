@@ -33,8 +33,8 @@ describe("the pause rules on the approved frames", () => {
     expect(reopened.pauses).toEqual({ on: true, level: 10, found: PAUSES });
     expect(pausesCut(reopened)).toEqual(PAUSES);
     expect(pausedSeconds(reopened)).toBe(92.081);
-    // editor.html:369, :483.
-    expect(pausesView(reopened)).toEqual({ on: true, level: 10, line: "14 pauses found, 1:32 in all." });
+    // editor.html:369, :483. All 14 could be cut, and the trim with Cut 1 leaves room for 98, so no line goes under it.
+    expect(pausesView(reopened)).toEqual({ on: true, level: 10, line: "14 pauses found, 1:32 in all.", note: null, candidates: 14, long: false });
   });
 
   it("reopened, it reads unchanged: Make the new version off, Go back to the original on", () => {
@@ -58,7 +58,8 @@ describe("the pause rules on the approved frames", () => {
     expect([frame.lengthLine, frame.label]).toEqual([FRAME_E2_LENGTH, FRAME_E2_LABEL]);
     expect(frame.canMake).toBe(true);
     expect(frame.rows.map(({ linkLabel }) => linkLabel)).toEqual(["Bring back cut 1", "Undo cut 2"]);
-    expect(pausesView(e2).line).toBe("14 pauses found, 1:32 in all.");
+    // Cut 2 lies between two of the 14 pauses and takes none of their time, and the trim with two cuts leaves room for 97.
+    expect(pausesView(e2)).toEqual({ on: true, level: 10, line: "14 pauses found, 1:32 in all.", note: null, candidates: 14, long: false });
   });
 
   it("frame E2's version stores its state and reopens as it was stored", () => {
@@ -97,7 +98,9 @@ describe("the pause rules on the approved frames", () => {
   it("with the box off the stored pauses wait, and ticking it cuts them", () => {
     const waiting = reopenFrom({ ...E1_STATE, pauses: { ...E1_STATE.pauses, on: false } }, LIVE_KEPT);
     expect([waiting.cuts.length, waiting.pauses.on, foundOf(waiting).length]).toEqual([1, false, 14]);
-    expect([frameOf(waiting, 0).canMake, pausesView(waiting).line]).toEqual([false, null]);
+    // Off, the view counts none of the 14 stored and draws no line.
+    const offView = { on: false, level: 10, line: null, note: null, candidates: 0, long: false };
+    expect([frameOf(waiting, 0).canMake, pausesView(waiting)]).toEqual([false, offView]);
     const ticked = frameOf(withPauses(waiting, { ...waiting.pauses, on: true }), 0);
     expect([ticked.canMake, ticked.lengthLine]).toEqual([true, E1_LENGTH]);
   });

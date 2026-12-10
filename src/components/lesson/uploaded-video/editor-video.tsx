@@ -43,7 +43,7 @@ export type EditorVideoProps = {
   /** A call made outside the player found the tutor signed out: P4 d shows, whatever the state. */
   readonly signedOut: boolean;
   /** Hears each session the route gives, the first and every renewed one, as what an edit opens from. */
-  readonly onSession: (source: Pick<EditorSession, "originalMs" | "kept">) => void;
+  readonly onSession: (source: Pick<EditorSession, "originalMs" | "kept" | "editor">) => void;
   /** Handed the handle at mount and null at unmount. */
   readonly onHandle: (handle: EditorVideoHandle | null) => void;
   /** The route says the video can no longer be edited here (403, 404 or 409). */
@@ -101,8 +101,8 @@ export function EditorVideo({ assetId, title, signedOut, onSession, onHandle, on
       if (heard && result.kind === "refused" && GONE.includes(result.status)) callbacks.current.onGone();
       return result.kind === "refused" ? { kind: "refused", status: result.status } : FAILED;
     }
-    const { originalMs, kept } = result.session;
-    if (heard) callbacks.current.onSession({ originalMs, kept });
+    const { originalMs, kept, editor } = result.session;
+    if (heard) callbacks.current.onSession({ originalMs, kept, editor });
     return { kind: "ok", session: playerSessionOf(result.session), serverNow: result.serverNow };
   });
 

@@ -1,20 +1,21 @@
 // The pause rules of the video editor (plan task PTa, decisions 1 to 6 and 10 to 13): what each of
 // the 21 sensitivity steps finds, which found pauses are cut (clipped to the trim, none inside a
-// section cut, at most as many as fit in 100 parts), the "found" line, the state a version stores
-// and reopening an editor from it. Found and cut spans are compared in whole milliseconds, since
-// 0.05 x n + 0.18 is not exact in floating point.
-import type { KeptSpan } from "@/lib/media/clips";
+// section cut, at most as many as fit in 100 parts), the "found" line and the line under it (PTd-w,
+// O4 and O5), the state a version stores and reopening an editor from it. Found and cut spans are
+// compared in whole milliseconds, since 0.05 x n + 0.18 is not exact in floating point.
+import { MAX_INPUT_CLIPPINGS, type KeptSpan } from "@/lib/media/clips";
 import { editBody, editSpans, sameKept, type EditBody } from "@/lib/media/edit-request";
 import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import {
-  bringBack, cutMarked, DEFAULT_PAUSE_LEVEL, keptOf, markEnd, markStart, OFF_PAUSES, openEdit, setTrimEnd, setTrimStart, undoCut,
+  bringBack, cutMarked, DEFAULT_PAUSE_LEVEL, keptOf, markEnd, markStart, OFF_PAUSES, openEdit, sectionParts, setTrimEnd, setTrimStart, undoCut,
   type Edit,
 } from "@/lib/video/edit-cuts";
 import {
-  foundPauses, MIN_PAUSE_CUT_SECONDS, PAUSE_STEP_SECONDS, pausedSeconds, pausesCut, pausesView, reopenEdit, sensitivityOf, storedStateOf,
-  withPauses,
+  foundPauses, LONG_VIDEO_MS, MIN_PAUSE_CUT_SECONDS, PAUSE_STEP_SECONDS, pausedSeconds, pausesCut, pausesView, reopenEdit, sensitivityOf,
+  storedStateOf, withPauses,
 } from "@/lib/video/edit-pauses";
 import { editorFrame } from "@/lib/video/editor-frame";
+import { DOT, PAUSE_WORDS } from "@/lib/video/editor-words";
 import { findPauses, keptSegments, type Span } from "@/lib/video/video-editing";
 import { CAP_SECONDS, LIVE_KEPT, ORIGINAL_MS } from "./fixtures/editor-frames";
 
@@ -51,6 +52,9 @@ const E7 = withPauses(E7_BASE, { on: true, level: 10, found: E7_FOUND });
 // A 25-minute video never edited, and 150 pauses: pause i from 10i + 2, removing 500 + 10 x (i mod 50) ms.
 const V = openEdit({ originalMs: 1_500_000, kept: null }, 14_400);
 const FOUND_150 = Array.from({ length: 150 }, (_, i) => span(10 * i + 2, 10 * i + 2 + 0.5 + (i % 50) * 0.01));
+// All 150 lie inside the trim and remove at least a quarter second, so all 150 could be cut; the one
+// part V has leaves room for 99, which take away 82.17 s (O5).
+const LINE_150_99 = "150 pauses found. The 99 longest are cut, 1:22 in all.";
 
 // LIVE trimmed to 700.2345, cut from 520.4567 to 545.1, and four pauses found at level 7.
 const R_EDIT = withPauses(cut(setTrimEnd(LIVE, 700.2345), 520.4567, 545.1), {
@@ -137,7 +141,8 @@ describe("the pauses cut", () => {
     expect(ms(pausesCut(E7))).toEqual([[10000, 12000], [49000, 52000], [60000, 60300], [88000, 90000]]);
     expect(ms(keptOf(E7, pausesCut(E7)))).toEqual([[12000, 40000], [52000, 60000], [60300, 88000]]);
     expect(pausedSeconds(E7)).toBe(6.3);
-    expect(pausesView(E7)).toEqual({ on: true, level: 10, line: "4 pauses found, 0:06 in all." });
+    // The four that remove a quarter second are all the candidates: E7's two parts leave room for 98.
+    expect(pausesView(E7)).toEqual({ on: true, level: 10, line: "4 pauses found, 0:06 in all.", note: null, candidates: 4, long: false });
   });
 
   it("off, or not read yet, cuts no pause and shows no line", () => {
@@ -161,7 +166,7 @@ describe("the pauses cut", () => {
     // The list before the hold already has 100 spans, so the server merges nothing.
     expect([raw.length, body.kept.length, sameKept(raw, body.kept)]).toEqual([100, 100, true]);
     expect(pausedSeconds(edit)).toBe(82.17);
-    expect(pausesView(edit).line).toBe("99 pauses found, 1:22 in all.");
+    expect(pausesView(edit).line).toBe(LINE_150_99);
   });
 
   it("on a tie the earliest comes back", () => {
@@ -173,7 +178,10 @@ describe("the pauses cut", () => {
     expect([17, 67, 117, 16, 18].map(isCut)).toEqual([false, true, true, false, true]);
     expect(beforeHold(edit, cutList)).toHaveLength(100);
     expect(pausedSeconds(edit)).toBe(81.5);
-    expect(pausesView(edit).line).toBe("98 pauses found, 1:22 in all.");
+    // The cut from 995 to 1000 takes no pause's time, so all 150 could still be cut; its second part leaves room for 98.
+    expect(pausesView(edit)).toEqual({
+      on: true, level: 10, line: "150 pauses found. The 98 longest are cut, 1:22 in all.", note: PAUSE_WORDS.shortestStay, candidates: 150, long: false,
+    });
   });
 
   it("a pause counts only the time it takes away", () => {
@@ -183,11 +191,72 @@ describe("the pauses cut", () => {
   });
 
   it("an edit opened past 100 parts has no room for a pause", () => {
-    // 121 parts leave a budget of none, not of -21, which would cut all but the last 21 pauses.
+    // 121 parts leave a budget of none, not of -21, which would cut all but the last 21 pauses. The 30
+    // lie in its last part, so all 30 could be cut, and the line says none can be (O5).
     const damaged = openEdit({ originalMs: ORIGINAL_MS, kept: KEPT_121 }, CAP_SECONDS);
     const found = Array.from({ length: 30 }, (_, k) => span(610 + 2 * k, 611 + 2 * k));
     const edit = withPauses(damaged, { on: true, level: 10, found });
-    expect([pausesCut(edit), pausesView(edit).line]).toEqual([[], null]);
+    expect(pausesCut(edit)).toEqual([]);
+    expect(pausesView(edit)).toEqual({ on: true, level: 10, line: "30 pauses found.", note: PAUSE_WORDS.noRoom, candidates: 30, long: false });
+  });
+});
+
+describe("the Pauses group's view (PTd-w)", () => {
+  it("0 and 1 pause (O4)", () => {
+    // Found, but one before the trim and one inside the cut, so none could be cut; and found with none.
+    const none = [[span(5, 8), span(42, 45)], []].map((found) => withPauses(E7_BASE, { on: true, level: 10, found }));
+    expect(none.map((edit) => pausesView(edit))).toEqual(none.map(() => ({
+      on: true, level: 10, line: PAUSE_WORDS.noneFound, note: null, candidates: 0, long: false,
+    })));
+    // 45 to 52 takes away the 2 s outside the cut from 40 to 50.
+    const one = pausesView(withPauses(E7_BASE, { on: true, level: 10, found: [span(45, 52)] }));
+    expect(one).toEqual({ on: true, level: 10, line: "1 pause found, 0:02 in all.", note: null, candidates: 1, long: false });
+    expect([...none.map((edit) => pausesView(edit)), one].every((view) => Object.isFrozen(view))).toBe(true);
+  });
+
+  it("the budget keeps some back (O5)", () => {
+    const edit = withPauses(V, { on: true, level: 10, found: FOUND_150 });
+    const view = pausesView(edit);
+    expect(view).toEqual({ on: true, level: 10, line: LINE_150_99, note: PAUSE_WORDS.shortestStay, candidates: 150, long: false });
+    expect(Object.isFrozen(view)).toBe(true);
+    // The frame's length line still counts the pauses cut: 1500 s less 82.17 s runs 23:38.
+    expect(editorFrame(edit, pausesCut(edit), 0).lengthLine).toBe(`New version runs 23:38 of the original 25:00${DOT}99 pauses cut`);
+  });
+
+  it("the zero room case", () => {
+    // 99 section cuts of 0.6 s, cut i from 5i + 2, fill the 100 parts; the three pauses lie after them.
+    const full = Array.from({ length: 99 }, (_, i) => i)
+      .reduce((edit, i) => cut(edit, 5 * i + 2, 5 * i + 2.6), openEdit({ originalMs: ORIGINAL_MS, kept: null }, CAP_SECONDS));
+    expect([full.cuts.length, sectionParts(full)]).toEqual([99, MAX_INPUT_CLIPPINGS]);
+    const edit = withPauses(full, { on: true, level: 10, found: [span(600, 601), span(650, 651), span(700, 701)] });
+    expect(pausesCut(edit)).toEqual([]);
+    expect(pausesView(edit)).toEqual({ on: true, level: 10, line: "3 pauses found.", note: PAUSE_WORDS.noRoom, candidates: 3, long: false });
+  });
+
+  it("long from the length alone", () => {
+    expect(LONG_VIDEO_MS).toBe(3_600_000);
+    const longs = (originalMs: number): boolean[] => {
+      const edit = openEdit({ originalMs, kept: null }, 14_400);
+      // The box off, then on before the sound is read, then on with nothing found.
+      const boxes = [edit, withPauses(edit, { on: true, level: 10, found: null }), withPauses(edit, { on: true, level: 10, found: [] })];
+      return boxes.map((each) => pausesView(each).long);
+    };
+    expect([longs(3_600_000), longs(3_599_999)]).toEqual([[true, true, true], [false, false, false]]);
+    // Trimmed to half an hour it is still an hour's video: the hint goes by the original's length (O2).
+    expect(pausesView(setTrimEnd(openEdit({ originalMs: 3_600_000, kept: null }, 14_400), 1800)).long).toBe(true);
+  });
+
+  it("off or unread", () => {
+    const off = withPauses(E7, { ...E7.pauses, on: false });
+    const unread = withPauses(E7_BASE, { on: true, level: 10, found: null });
+    const longOff = openEdit({ originalMs: 3_600_000, kept: null }, 14_400);
+    const views = [off, unread, longOff].map((edit) => pausesView(edit));
+    expect(views).toEqual([
+      { on: false, level: 10, line: null, note: null, candidates: 0, long: false },
+      { on: true, level: 10, line: null, note: null, candidates: 0, long: false },
+      { on: false, level: 10, line: null, note: null, candidates: 0, long: true },
+    ]);
+    expect(views.every((view) => Object.isFrozen(view))).toBe(true);
   });
 });
 
@@ -256,7 +325,8 @@ describe("the stored state", () => {
     const live = (editBody(keptOf(big, pausesCut(big)), 2_400_000, 14_400) as EditBody).kept;
     const back = reopenEdit({ originalMs: 2_400_000, kept: live }, 14_400, state);
     expect([back.cuts.length, foundOf(back).length]).toEqual([60, 39]);
-    expect(pausesView(back).line).toBe("39 pauses found, 0:20 in all.");
+    // The 39 stored are all the candidates, and its 61 parts leave room for 39, so all are cut and no line goes under it.
+    expect(pausesView(back)).toEqual({ on: true, level: 10, line: "39 pauses found, 0:20 in all.", note: null, candidates: 39, long: false });
     expect(storedStateOf(back)).toEqual(state);
     // Only the pauses cut were stored, so taking out a cut there cuts no more of them: the others need a fresh read of the audio (PTd).
     expect([pausesCut(undoCut(big, 1)).length, pausesCut(bringBack(back, 1)).length]).toEqual([40, 39]);
