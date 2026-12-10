@@ -1,8 +1,9 @@
 // GET /api/media/assets/<assetId>/editor/ (plan task E2b): an editing session on a lesson's live
 // video, for whoever may manage the video and still upload for its lesson. It answers the 360p
-// rendition of the video's full-length copy under an editor's token, the original's length and the
-// kept parts of the version learners see now. The gates are the renders route's, in its order, and
-// so are the refusals' words. It signs nothing and loads no AWS client.
+// rendition of the video's full-length copy under an editor's token, the original's length, and the
+// kept parts and the editor's stored state (PTb) of the version learners see now. The gates are the
+// renders route's, in its order, and so are the refusals' words. It signs nothing and loads no AWS
+// client.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -19,7 +20,9 @@ import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import {
   DELETED_AT, assetRow, colleague, courseRow, learner, otherAdmin, owner, removedOwner, superAdmin, uniAdmin,
 } from "./fixtures/authorization";
-import { EDITOR_SQL, NO_COPY, UNEDITED, answerEditorPool, editorRow, type EditorPoolSetup } from "./fixtures/editor";
+import {
+  EDITOR_SQL, EDITOR_STATE, KEPT, KEPT_ONLY, NO_COPY, UNEDITED, answerEditorPool, editorRow, type EditorPoolSetup,
+} from "./fixtures/editor";
 import { ASSET_ID, RENDER_ID } from "./fixtures/hls-playlists";
 import { SRC } from "./fixtures/module-graph";
 import { runtimeReferences } from "./fixtures/module-references";
@@ -243,6 +246,8 @@ describe("GET /api/media/assets/<assetId>/editor/: the session", () => {
       edit: "24750bcf5ff5b024",
       originalMs: 71_900,
       kept: [{ startMs: 0, endMs: 20_000 }, { startMs: 30_000, endMs: 71_900 }],
+      // ES1: the live version's stored editor state, as its seventh key.
+      editor: EDITOR_STATE,
     });
     const secret = currentSettings().playbackTokenSecret;
     // The token names the copy (RENDER_ID), while edit names the render learners play.
@@ -256,8 +261,25 @@ describe("GET /api/media/assets/<assetId>/editor/: the session", () => {
     answerEditorPool({ media: editorRow(UNEDITED) });
     const body = await sessionOf(await open());
     expect(body.kept).toBeNull();
+    // ES2: a video never edited has no stored state either.
+    expect(body.editor).toBeNull();
     expect(body.edit).toBe("27fb3e42f162cf99");
     expect(verifyEditorToken(currentSettings().playbackTokenSecret, tokenOf(body.src), NOW)?.renderId).toBe(RENDER_ID);
+  });
+
+  it("ES3 answers editor: null for a version made before the state was kept, and for a stored state the reader refuses, and still opens", async () => {
+    answerEditorPool({ media: editorRow(KEPT_ONLY) });
+    const response = await open();
+    expect(response.status).toBe(200);
+    const before = await sessionOf(response);
+    expect([before.editor, before.kept]).toEqual([null, KEPT]);
+    resetPool();
+    answerEditorPool({ media: editorRow({ current_edit: { kept: KEPT, editor: { v: 2 } } }) });
+    const refusedResponse = await open();
+    expect(refusedResponse.status).toBe(200);
+    const refused = await sessionOf(refusedResponse);
+    expect([refused.editor, refused.kept]).toEqual([null, KEPT]);
+    expect(output.lines()).toEqual([]);
   });
 
   it("writes one playback_session audit row, for the person, the asset and the lesson, and none on a refusal", async () => {

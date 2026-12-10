@@ -3,10 +3,11 @@
 // and answers with Node's own Response objects, as playback-session.test.ts does. The route's
 // answer is built with the server's own link helpers, so the reader's copied rules are pinned to
 // them: the playlist's name to lecture-v1's renditions, and the kept list to clips.ts's
-// readKeptSpans. The token is built by hand, since the token's signing changes beside this part;
+// readKeptSpans. The editor's state (PTb) is readEditorState's own answer, not a copy. The token is built by hand, since the token's signing changes beside this part;
 // playlistPath still checks its form. The time limit is a setTimeout, so its tests run on Jest's
 // fake timers.
 import { readKeptSpans, type KeptSpan } from "@/lib/media/clips";
+import { readEditorState } from "@/lib/media/editor-state";
 import { isUuid } from "@/lib/media/keys";
 import { LECTURE_V1_RENDITION_PLAYLISTS } from "@/lib/media/profiles/lecture-v1";
 import {
@@ -14,7 +15,7 @@ import {
 } from "@/lib/player/editor-session";
 import type { FetchFn } from "@/lib/player/playback-session";
 import { MASTER_PLAYLIST, keyPath, mediaEdit, mediaVersion, playlistPath } from "@/lib/server/media/playback-links";
-import { LIVE_KEPT } from "../video/fixtures/editor-frames";
+import { E1_STATE, LIVE_KEPT } from "../video/fixtures/editor-frames";
 
 const ASSET_ID = "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607";
 const RENDER_ID = "8e7d6c5b-4a39-4281-9f0e-1d2c3b4a5968";
@@ -28,7 +29,7 @@ const CLAIMS = { v: 1, userId: 7, lessonId: "intro-course-lesson-1", assetId: AS
 const TOKEN = `${base64url(JSON.stringify(CLAIMS))}.${base64url(Buffer.alloc(32, 7))}`;
 const SRC = playlistPath(TOKEN, LOWEST);
 
-/** The route's answer. Its kept spans are plain copies, so freezing them is the reader's. */
+/** The route's answer. Its kept spans and its editor's state are plain copies, so freezing them is the reader's. */
 const ROUTE_ANSWER = Object.freeze({
   src: SRC,
   expiresAt: new Date(NOW + 600_000).toISOString(),
@@ -36,13 +37,19 @@ const ROUTE_ANSWER = Object.freeze({
   edit: mediaEdit(RENDER_ID),
   originalMs: 761_000,
   kept: LIVE_KEPT.map((span) => ({ ...span })),
+  editor: JSON.parse(JSON.stringify(E1_STATE)) as unknown,
 });
 
 /** What the editor takes from that answer. */
 const SESSION: EditorSession = {
   src: SRC, expiresAt: "2026-11-20T12:10:00.000Z", version: ROUTE_ANSWER.version, edit: ROUTE_ANSWER.edit, originalMs: 761_000,
-  kept: [{ startMs: 4_000, endMs: 192_000 }, { startMs: 245_000, endMs: 751_000 }],
+  kept: [{ startMs: 4_000, endMs: 192_000 }, { startMs: 245_000, endMs: 751_000 }], editor: E1_STATE,
 };
+
+/** States readEditorState refuses: not an object, a list, another version, a key too many, a level past 20. */
+const REFUSED_STATES: readonly unknown[] = [
+  null, "state", 7, [], { ...E1_STATE, v: 2 }, { ...E1_STATE, extra: 1 }, { ...E1_STATE, pauses: { ...E1_STATE.pauses, level: 21 } },
+];
 
 type Body = Readonly<Record<string, unknown>>;
 
@@ -183,14 +190,29 @@ describe("readEditorSession", () => {
     expect(readEditorSession(answerWithout("kept"))).toBeNull();
   });
 
-  it("keeps only its six fields, and hands the kept parts out as a frozen copy", () => {
+  it("SE2 keeps only its seven fields, and hands the kept parts and the editor's state out as frozen copies", () => {
     const answer = { ...ROUTE_ANSWER, poster: "/api/media/lessons/intro-course-lesson-1/poster/", captions: [], more: true };
     const session = readEditorSession(answer) as EditorSession;
-    expect(Object.keys(session).sort()).toEqual(["edit", "expiresAt", "kept", "originalMs", "src", "version"]);
+    expect(Object.keys(session).sort()).toEqual(["edit", "editor", "expiresAt", "kept", "originalMs", "src", "version"]);
     const kept = session.kept as readonly KeptSpan[];
     expect([Object.isFrozen(kept), kept.every((span) => Object.isFrozen(span))]).toEqual([true, true]);
     expect([kept === answer.kept, kept.some((span, index) => span === answer.kept[index])]).toEqual([false, false]);
     expect(answer.kept.some((span) => Object.isFrozen(span))).toBe(false);
+    expect([Object.isFrozen(session.editor), session.editor === answer.editor, Object.isFrozen(answer.editor)]).toEqual([true, false, false]);
+  });
+
+  it("SE3 a missing or refused editor reads as null, and the session still opens with its other six fields", () => {
+    expect(readEditorSession(answerWithout("editor"))).toEqual({ ...SESSION, editor: null });
+    expect(REFUSED_STATES.map((value) => [value, readEditorSession(answerWith("editor", value))])).toEqual(
+      REFUSED_STATES.map((value) => [value, { ...SESSION, editor: null }]),
+    );
+  });
+
+  it("SE4 the editor field is readEditorState's own answer", () => {
+    const values = [E1_STATE, ...REFUSED_STATES];
+    expect(values.map((value) => [value, readEditorSession(answerWith("editor", value))?.editor])).toEqual(
+      values.map((value) => [value, readEditorState(value)]),
+    );
   });
 
   it("refuses a body that is not an object: null, a string, a number or an array", () => {

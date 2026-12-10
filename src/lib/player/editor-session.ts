@@ -6,15 +6,17 @@
 // in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no regex v flag,
 // and none of .at, findLast, toSorted, Object.hasOwn, isWellFormed or structuredClone.
 //
-// Every rule below is a copy. The player's folder may not load clips.ts or keys.ts, which throw
-// built messages (player-imports.test.ts), nor playback-links.ts, which is server code, and
-// playback-session.ts exports none of its helpers. So each copy names what it copies, and the tests
-// pin each one to the server's own code. KeptSpan and FetchFn come in as types only, which load
-// nothing.
+// Every rule below but the editor's state is a copy. The player's folder may not load clips.ts or
+// keys.ts, which throw built messages (player-imports.test.ts), nor playback-links.ts, which is
+// server code, and playback-session.ts exports none of its helpers. So each copy names what it
+// copies, and the tests pin each one to the server's own code. KeptSpan and FetchFn come in as types
+// only, which load nothing. The editor's state is read by editor-state.ts's own readEditorState,
+// which throws nothing, logs nothing and loads only a type (PTa), so it is no copy.
 import type { KeptSpan } from "@/lib/media/clips";
+import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import type { FetchFn } from "./playback-session";
 
-/** A checked editing session: the six fields the editor's session route sends. */
+/** A checked editing session: the seven fields the editor's session route sends. */
 export type EditorSession = {
   /** The lowest rendition's playlist of the full-length copy, under a fresh token: a bearer credential, never logged, stored or shown. */
   readonly src: string;
@@ -28,6 +30,8 @@ export type EditorSession = {
   readonly originalMs: number;
   /** The live version's kept parts, in original time; null for a video never edited. */
   readonly kept: readonly KeptSpan[] | null;
+  /** The live version's stored editor state, as readEditorState reads it; null when there is none or it is refused. */
+  readonly editor: EditorState | null;
 };
 
 /** How a session request ended. serverNow is the server's clock in epoch milliseconds, or null. */
@@ -130,17 +134,19 @@ export function editorSessionPath(assetId: string): string {
  * The session in the route's answer, or null when the body isn't one: src the lowest rendition's
  * playlist under /api/media/play/, expiresAt as toISOString writes it, version and edit each 16
  * lowercase hex characters, originalMs whole milliseconds from 1 to under 100 hours, and kept null
- * or exactly a list readKeptSpans takes. kept comes out as a frozen copy and the rest as they are.
- * Nothing else in the answer comes out.
+ * or exactly a list readKeptSpans takes. editor is readEditorState's answer: the stored state, or
+ * null when there is none or the reader refuses it. A refused state never refuses the session,
+ * since a reopened editor can fall back to the kept parts. kept and editor come out as frozen
+ * copies and the rest as they are. Nothing else in the answer comes out.
  */
 export function readEditorSession(body: unknown): EditorSession | null {
   if (!isFields(body)) return null;
-  const { src, expiresAt, version, edit, originalMs, kept } = body;
+  const { src, expiresAt, version, edit, originalMs, kept, editor } = body;
   const checked = keptListOf(kept);
   if (!isSrc(src) || !isIsoTime(expiresAt) || !isHash(version) || !isHash(edit) || !isLength(originalMs) || checked === undefined) {
     return null;
   }
-  return { src, expiresAt, version, edit, originalMs, kept: checked };
+  return { src, expiresAt, version, edit, originalMs, kept: checked, editor: readEditorState(editor) };
 }
 
 /** A request's own signal under a time limit, and what undoes the limit once the request settles. */

@@ -1,8 +1,9 @@
 // What the video editor reads of a lesson's live video (plan task E2b): the asset, the render
-// learners play with the kept parts of its edit, and the asset's full-length copy, which the editor
-// plays. This module, render-edit.ts and full-length-copy.ts (5.3a: automatic captions read the copy
-// there, under the asset's lock) pick the copy by one rule, each pinned to render-edit.ts's text by a
-// test; the routes and the pauses wave read the copy and the live version's kept parts through here.
+// learners play with the kept parts of its edit and the editor's state stored beside them (PTb), and
+// the asset's full-length copy, which the editor plays. This module, render-edit.ts and
+// full-length-copy.ts (5.3a: automatic captions read the copy there, under the asset's lock) pick the
+// copy by one rule, each pinned to render-edit.ts's text by a test; the routes and the pauses wave
+// read the copy and the live version's kept parts through here.
 //
 // The copy is the asset's oldest complete transcode, its first version: every first version is an uncut
 // transcode, and nothing deletes a superseded render, so that render's lowest rendition is the
@@ -14,6 +15,7 @@
 // keep only that one of a superseded copy. Like lesson-media.ts, it opens no transaction and loads
 // no AWS module; it reads through the shared pool or the client it is given.
 import { readKeptSpans, type KeptSpan } from "@/lib/media/clips";
+import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import { LECTURE_V1_LOWEST_RENDITION_PLAYLIST } from "@/lib/media/profiles/lecture-v1";
 import { db } from "@/lib/server/db";
 import type { QueryClient } from "./authorization";
@@ -41,6 +43,8 @@ export type EditorMedia = {
   readonly currentRenderId: string;
   /** The kept spans of the render learners play when it is an edit's, in original time; null for a first version. */
   readonly kept: readonly KeptSpan[] | null;
+  /** The render learners play: its editor's stored state when it is an edit's that stored one; null otherwise. */
+  readonly editor: EditorState | null;
   /** Null when the asset has no complete transcode, or one without its lowest rendition or a stored length. */
   readonly copy: EditorCopy | null;
 };
@@ -82,6 +86,13 @@ function readKept(row: Row): readonly KeptSpan[] | null {
   return kept;
 }
 
+// The editor's state stored beside those kept spans, when the render is an edit's. Unlike readKept,
+// a state readEditorState refuses reads as none rather than a damaged row: it only helps a reopened
+// editor, which rebuilds from the kept spans without it.
+function readEditor(row: Row): EditorState | null {
+  return row.current_kind === "edit" && isFields(row.current_edit) ? readEditorState(row.current_edit.editor) : null;
+}
+
 // The copy's lowest rendition, or null when the copy has none.
 function readLowestPlaylist(value: unknown): string | null {
   if (!isFields(value)) throw new TypeError("copy_media_playlists must be an object of playlist texts");
@@ -120,6 +131,8 @@ export async function getEditorMedia(lessonId: string, client: QueryClient = db)
     assetId: uuidOf("asset_id", row.asset_id),
     currentRenderId: uuidOf("current_render_id", row.current_render_id),
     kept: readKept(row),
+    // After kept, so a damaged kind still throws first.
+    editor: readEditor(row),
     copy: readCopy(row),
   });
 }

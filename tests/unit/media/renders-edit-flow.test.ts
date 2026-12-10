@@ -7,13 +7,16 @@
 // 11th version in 24 hours and an end past the first version are each refused, writing nothing.
 // An empty body on a live video whose newest render is a failed edit is Try again (E2a): that
 // version made again from the kept parts it stored, behind the same checks and the same limit.
-// renders-route.test.ts covers the gate and the body's own rules.
+// The editor's state, sent beside the kept parts (PTb), is stored beside them, or dropped with one
+// warn line when readEditorState refuses it, and Try again stores it again; the job renders kept
+// alone. renders-route.test.ts covers the gate and the body's own rules.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import type { StaticCredentials } from "@/lib/media/client-options";
 import { ContentKeyError, parseWrapSecrets, unwrapContentKey, wrapContentKey } from "@/lib/media/content-keys";
+import { readEditorState } from "@/lib/media/editor-state";
 import { isUuid } from "@/lib/media/keys";
 import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
@@ -30,6 +33,7 @@ import {
   SQL, assetState, bodyOf, keyOf, liveFor, noAwsInsideTransactions, paramsOf, pendingFor, rendersRequest, startState, useWorld,
   type AssetState, type S3Log, type World, type WorldOptions, type WorldState,
 } from "./fixtures/upload-routes";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 
 // Rule 16: the real clients.ts, with both AWS client factories given made-up credentials and a
 // capturing handler, so nothing can reach AWS and any request that tried would be recorded.
@@ -107,8 +111,24 @@ function setUp(state: WorldState, replies: readonly CannedResponse[] = [], optio
 }
 
 const call = (kept: readonly Span[] = SENT): Promise<Response> => POST(rendersRequest(ASSET, { kept }), paramsOf(ASSET));
+/** Any body, such as an edit with the editor's state. */
+const send = (body: unknown): Promise<Response> => POST(rendersRequest(ASSET, body), paramsOf(ASSET));
 /** Try again: the empty body. */
 const again = (): Promise<Response> => POST(rendersRequest(ASSET), paramsOf(ASSET));
+/** The largest state of decision 5: 1,000 pause spans, in order and apart, all inside 100 hours. */
+const bigState = () => ({
+  v: 1,
+  trim: { startMs: 0, endMs: 359_999_000 },
+  cuts: [],
+  pauses: {
+    on: true, level: 20, spans: Array.from({ length: 1_000 }, (_, i) => ({ startMs: 350_000_000 + 2_000 * i, endMs: 350_001_000 + 2_000 * i })),
+  },
+});
+const BIG_STATE = bigState();
+/** The two clips the job renders for NORMALIZED: a start rounds down to its frame, an end up. */
+const NORMALIZED_CLIPS = [
+  { startTimecode: "00:00:00:00", endTimecode: "00:01:01:14" }, { startTimecode: "00:02:00:00", endTimecode: "00:03:00:07" },
+];
 const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line) as unknown);
 const madeOf = (world: World): RenderState => world.state().renders[world.state().renders.length - 1];
 
@@ -174,6 +194,44 @@ describe("POST /api/media/assets/<assetId>/renders/: an edit of the live video",
     expect(world.events).toEqual(["BEGIN", "COMMIT", CREATE_JOB, "BEGIN", "COMMIT"]);
     expect(noAwsInsideTransactions(world.events)).toBe(true);
     expect(logged()).toEqual([{ event: "media_create_job_failed", route: "renders" }]);
+  });
+
+  it("EF1 an edit with the editor's state stores both, and the job renders kept alone", async () => {
+    const { world, s3 } = setUp(liveIn(), [JOB_CREATED]);
+    expect(await answerOf(await send({ kept: SENT, editor: E1_STATE }))).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect(madeOf(world).edit).toEqual({ kept: NORMALIZED, editor: E1_STATE });
+    expect(jobOf(s3).settings?.inputs?.[0]?.inputClippings).toEqual(NORMALIZED_CLIPS);
+    expect(String(s3.requests[0].body)).not.toContain('"pauses"');
+    expect(world.events).toEqual(["BEGIN", "COMMIT", CREATE_JOB]);
+    expect(logged()).toEqual([]);
+  });
+
+  // "refused-editor-text" stands for the text case: the drop line's own words hold "state".
+  it.each<readonly [string, unknown]>([
+    ["null", null],
+    ["text", "refused-editor-text"],
+    ["a state of another version", { ...E1_STATE, v: 2 }],
+  ])(
+    "EF2 a state the reader refuses is dropped: the version is made from kept alone, with one warn line naming the event and the route: %s",
+    async (_label, editor) => {
+      const { world } = setUp(liveIn(), [JOB_CREATED]);
+      expect(await answerOf(await send({ kept: SENT, editor }))).toEqual([200, NO_STORE, { status: "processing" }]);
+      expect(madeOf(world).edit).toEqual({ kept: NORMALIZED });
+      expect(logged()).toEqual([{ event: "media_editor_state_dropped", route: "renders" }]);
+      const shown = output.lines().join("\n");
+      for (const value of ["61500", "180250", "refused-editor-text", "751000"]) expect(shown).not.toContain(value);
+    },
+  );
+
+  it("EF5 stores a 1,000-span state beside 100 kept parts", async () => {
+    expect(readEditorState(BIG_STATE)).not.toBeNull();
+    expect(JSON.stringify(BIG_STATE).length).toBeGreaterThan(39_000);
+    // 100 parts 2 s long and 3 s apart: the last ends at 497,000, inside the first version's length.
+    const kept = Array.from({ length: 100 }, (_, i) => ({ startMs: 5_000 * i, endMs: 5_000 * i + 2_000 }));
+    const { world, s3 } = setUp(liveIn(), [JOB_CREATED]);
+    expect(await answerOf(await send({ kept, editor: BIG_STATE }))).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect(madeOf(world).edit).toEqual({ kept, editor: BIG_STATE });
+    expect(jobOf(s3).settings?.inputs?.[0]?.inputClippings).toHaveLength(100);
   });
 });
 
@@ -316,6 +374,20 @@ describe("POST /api/media/assets/<assetId>/renders/: Try again on a failed new v
     expect(await answerOf(await again())).toEqual([500, NO_STORE, { error: "Lecture video is not available right now." }]);
     expect(logged()).toEqual([{ event: "media_route_failed", route: "renders", error: "TypeError" }]);
     expect(world.events).toEqual([]);
+  });
+
+  it("EF3 Try again makes the failed version again with the state it stored", async () => {
+    const { world } = setUp(liveIn([firstRender(), failedEdit(OTHER_RENDER, { edit: { kept: NORMALIZED, editor: E1_STATE } })]), [JOB_CREATED]);
+    expect(await answerOf(await again())).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect(madeOf(world).edit).toEqual({ kept: NORMALIZED, editor: E1_STATE });
+    expect(logged()).toEqual([]);
+  });
+
+  it("EF4 Try again on a failed version whose stored state is damaged makes it from kept alone, with no 500 and no log", async () => {
+    const { world } = setUp(liveIn([firstRender(), failedEdit(OTHER_RENDER, { edit: { kept: NORMALIZED, editor: { v: 9 } } })]), [JOB_CREATED]);
+    expect(await answerOf(await again())).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect(madeOf(world).edit).toEqual({ kept: NORMALIZED });
+    expect(logged()).toEqual([]);
   });
 });
 

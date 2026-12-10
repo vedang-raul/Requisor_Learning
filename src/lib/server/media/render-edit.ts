@@ -2,13 +2,17 @@
 // transaction that makes it. It locks the lesson's media row, then the asset (the media lock order,
 // lesson-uploads.ts), reads the asset's render counts and refuses at VERSIONS_PER_DAY edit renders
 // in 24 hours, and checks the kept spans against the first version's length. Only then does it
-// make a queued kind 'edit' render that stores them, with its render row. The asset never moves:
+// make a queued kind 'edit' render that stores them, and the editor's own state beside them when
+// the edit has one (PTb), with its render row. Try again reads both back from the failed version:
+// a damaged stored kept list is a fault, but a stored state readEditorState refuses reads as none,
+// since it only helps a reopened editor and kept alone rebuilds the version. The asset never moves:
 // it stays ready on its current render, so learners keep that version while the edit renders. It
 // is its own module because repository.ts opens no transaction and render-retry.ts keeps its one
 // job. None of it calls AWS: the route sends CreateJob after the COMMIT (P15), so this module loads
 // nothing from the AWS SDK (repository-boundary.test.ts).
 import type { PoolClient } from "pg";
 import { normalizeKeptSpans, readKeptSpans, type KeptSpan } from "@/lib/media/clips";
+import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import { isAssetStatus } from "@/lib/media/state";
 import type { AssetStatus } from "@/lib/media/types";
 import { db } from "@/lib/server/db";
@@ -19,13 +23,15 @@ import { lockLesson, renderCounts } from "./render-retry";
 import { insertRender } from "./repository";
 import { commit, rollBack, withTransaction, type Settled, type TransactionPool } from "./transaction";
 
-/** The edit's new render, with its content key wrapped for the render's own id (decision 18), who asked, and the kept spans. */
+/** The edit's new render, with its content key wrapped for the render's own id (decision 18), who asked, the kept spans and the editor's state. */
 export type RenderEdit = {
   readonly renderId: string;
   readonly contentKeyWrapped: Uint8Array;
   readonly userId: number;
   /** As normalizeKeptSpans writes them: the render stores exactly what its job renders. */
   readonly kept: readonly KeptSpan[];
+  /** The editor's own state (PTa), stored beside kept for a reopened editor; null or left out stores none. */
+  readonly editor?: EditorState | null;
   /** Try again's failed edit render, whose kept spans these are; left out for an edit the tutor just made. */
   readonly againOf?: string;
 };
@@ -39,8 +45,8 @@ export type RenderEdit = {
  */
 export type EditRefusal = "not_pending" | "not_live" | "render_in_progress" | "not_ready" | "not_failed" | "past_end";
 
-/** A live video's failed new version: its render's id and the kept spans it stored. */
-export type FailedVersion = { readonly renderId: string; readonly kept: readonly KeptSpan[] };
+/** A live video's failed new version: its render's id, the kept spans it stored, and the editor's state it stored or null. */
+export type FailedVersion = { readonly renderId: string; readonly kept: readonly KeptSpan[]; readonly editor: EditorState | null };
 
 /** The edit made, with what its job needs; a refusal; or the daily limit of new versions, with the wait until the oldest is a day old. */
 export type EditResult =
@@ -93,6 +99,14 @@ function checkedKept(value: unknown): readonly KeptSpan[] {
   return spans;
 }
 
+// Likewise the route sends only a state readEditorState gave it, so a state it refuses here is a bug.
+function checkedEditor(value: unknown): EditorState | null {
+  if (value === undefined || value === null) return null;
+  const editor = readEditorState(value);
+  if (editor === null) throw new TypeError("edit.editor must be null or a state that readEditorState takes");
+  return editor;
+}
+
 function checkedEdit(value: unknown): RenderEdit {
   if (typeof value !== "object" || value === null) throw new TypeError("edit must be an object");
   const fields = value as Readonly<Record<string, unknown>>;
@@ -103,17 +117,25 @@ function checkedEdit(value: unknown): RenderEdit {
   }
   const userId = positiveOf("edit.userId", fields.userId);
   const againOf = fields.againOf === undefined ? undefined : uuidOf("edit.againOf", fields.againOf);
-  return { renderId, contentKeyWrapped: wrapped, userId, kept: checkedKept(fields.kept), againOf };
+  return { renderId, contentKeyWrapped: wrapped, userId, kept: checkedKept(fields.kept), editor: checkedEditor(fields.editor), againOf };
 }
 
-// A failed edit's stored cut list, { kept: [...] }, held to the rules an edit's own list is: only lists that pass were stored.
-const storedKept = (edit: unknown): readonly KeptSpan[] =>
-  checkedKept(typeof edit === "object" && edit !== null && !Array.isArray(edit) ? (edit as Row).kept : undefined);
+const isFields = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// A failed edit's stored cut list, { kept: [...] }, with the editor's state beside it when it stored one.
+// kept is held to the rules an edit's own list is, since only lists that pass were stored. Unlike kept,
+// a state readEditorState refuses reads as none and never throws: it only helps a reopened editor, and
+// kept alone still makes the version again. kept is read first, so a damaged list throws before it.
+function storedEdit(edit: unknown): Pick<FailedVersion, "kept" | "editor"> {
+  const fields: Row = isFields(edit) ? edit : {};
+  return { kept: checkedKept(fields.kept), editor: readEditorState(fields.editor) };
+}
 
 // Fails closed: any row but an edit that failed and is not current reads as no failed version.
 function readFailedVersion(row: Row): FailedVersion | null {
   const failed = row.kind === "edit" && row.is_current === false && (row.status === "error" || row.status === "canceled");
-  return failed ? Object.freeze({ renderId: uuidOf("id", row.id), kept: storedKept(row.edit) }) : null;
+  if (!failed) return null;
+  return Object.freeze({ renderId: uuidOf("id", row.id), ...storedEdit(row.edit) });
 }
 
 async function newestFailedVersion(client: QueryClient, assetId: string): Promise<FailedVersion | null> {
@@ -123,8 +145,9 @@ async function newestFailedVersion(client: QueryClient, assetId: string): Promis
 
 /**
  * The asset's newest render when it is an edit that failed and is not the current render, with the
- * kept spans it stored; null for any other asset. A failed edit whose id or stored list is damaged
- * throws a TypeError naming id or edit.kept.
+ * kept spans and the editor's state it stored; null for any other asset. A failed edit whose id or
+ * stored list is damaged throws a TypeError naming id or edit.kept, while a stored state that
+ * readEditorState refuses reads as editor null, as no stored state does.
  */
 export async function failedVersionOf(assetId: string, client: QueryClient = db): Promise<FailedVersion | null> {
   checkClient(client);
@@ -160,7 +183,7 @@ async function editInTransaction(client: PoolClient, assetId: string, edit: Rend
   const counts = await renderCounts(client, assetId);
   if (counts.active > 0) return rollBack<EditResult>(IN_PROGRESS);
   if (asset.status !== "ready" || asset.currentRenderId === null) return rollBack<EditResult>(NOT_READY);
-  const { renderId, contentKeyWrapped, userId, kept, againOf } = edit;
+  const { renderId, contentKeyWrapped, userId, kept, editor, againOf } = edit;
   // Try again's render must still be the newest and still failed: another Try again, or a new edit, since the route read it makes this one stale.
   if (againOf !== undefined && (await newestFailedVersion(client, assetId))?.renderId !== againOf) return rollBack<EditResult>(NOT_FAILED);
   if (countOf("versions_today", counts.versionsToday) >= VERSIONS_PER_DAY) {
@@ -168,16 +191,17 @@ async function editInTransaction(client: PoolClient, assetId: string, edit: Rend
   }
   const length = await firstLength(client, assetId);
   if (length !== null && kept[kept.length - 1].endMs > length + PAST_END_SLACK_MS) return rollBack<EditResult>(PAST_END);
-  await insertRender({ renderId, assetId, kind: "edit", edit: { kept }, contentKeyWrapped }, client);
+  // kept first; with no state, { kept } alone, as every version made before the state was kept stored.
+  await insertRender({ renderId, assetId, kind: "edit", edit: editor ? { kept, editor } : { kept }, contentKeyWrapped }, client);
   await writeAudit([{ userId, action: "render", assetId, lessonId: lesson.lessonId }], client);
   return commit<EditResult>({ ok: true, lessonId: lesson.lessonId, sourceKey: asset.sourceKey });
 }
 
 /**
  * One transaction for an edit of the lesson's live video: the checks under the lesson's and the
- * asset's locks, then the queued edit render, storing the kept spans, and the caller's render row.
- * A refusal writes nothing, and the asset never moves. The route starts the render's job from the
- * original once this has committed.
+ * asset's locks, then the queued edit render, storing the kept spans and any editor's state, and
+ * the caller's render row. A refusal writes nothing, and the asset never moves. The route starts
+ * the render's job from the original once this has committed.
  */
 export async function editRender(assetId: string, edit: RenderEdit, pool: TransactionPool = db): Promise<EditResult> {
   const id = uuidOf("assetId", assetId);

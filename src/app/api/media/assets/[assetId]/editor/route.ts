@@ -2,9 +2,10 @@
 // video, for a tutor or admin who may manage the video and may still upload for its lesson. It
 // answers the 360p rendition of the video's full-length copy under a fresh editor's token, when the
 // token ends, the version and edit values the lesson's playback session carries, the original's
-// length, and the kept parts of the version learners see now (null for a video never edited). It
-// reads and changes nothing else, signs nothing and audits each session. Lecture video is dev only:
-// the dev guard comes first, and the settings check comes before any token or database work.
+// length, and the kept parts and the editor's stored state of the version learners see now (null for
+// a video never edited, and the state null for a version that stored none or one the reader refuses,
+// PTb). It reads and changes nothing else, signs nothing and audits each session. Lecture video is
+// dev only: the dev guard comes first, and the settings check comes before any token or database work.
 import { isUuid } from "@/lib/media/keys";
 import { requireAccess } from "@/lib/server/access";
 import { writeAudit } from "@/lib/server/media/audit";
@@ -87,6 +88,7 @@ async function startEditing(request: Request, params: Params): Promise<Response>
     edit: mediaEdit(media.currentRenderId),
     originalMs: media.copy.durationMs,
     kept: media.kept,
+    editor: media.editor,
   };
   return Response.json(session, { headers: { "Cache-Control": NO_STORE } });
 }

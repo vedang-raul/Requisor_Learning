@@ -5,7 +5,8 @@
 // itself answers {} on a live video and on a video no lesson waits for, on renders-route.test.ts's fake
 // database: E1's server piece 3 makes the live video's answer not_retryable rather than edit_not_available;
 // both read here as a code that has the status read again, and that piece re-runs this file. The
-// route's daily limit of new versions (E2a) is read as version_limit, for an edit and for Try again.
+// route's daily limit of new versions (E2a) is read as version_limit, for an edit and for Try again,
+// and for the body requestRender sends with the editor's state (PTb), which the route takes.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
@@ -13,6 +14,7 @@ jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 import { getServerSession } from "next-auth/next";
 import { POST } from "@/app/api/media/assets/[assetId]/renders/route";
 import { RENDER_CONFLICTS, requestRender, type RenderOutcome, type RenderRefusal } from "@/lib/media/render-request";
+import type { FetchFn } from "@/lib/media/upload-answers";
 import { requireAccess } from "@/lib/server/access";
 import { RENDER_ERROR_MESSAGES } from "@/lib/server/media/repository";
 import { NO_STORE, refusal, type RefusalCode, type RefusalStatus } from "@/lib/server/media/route-gates";
@@ -24,6 +26,7 @@ import { isolateAwsEnvironment } from "./fixtures/s3";
 import { restoreSettingsVariables } from "./fixtures/settings";
 import { renderState } from "./fixtures/upload-renders";
 import { assetState, liveFor, paramsOf, rendersRequest, startState, useWorld, type WorldState } from "./fixtures/upload-routes";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 
 isolateAwsEnvironment();
 
@@ -91,11 +94,12 @@ describe("the client against the renders route itself", () => {
     }
   });
 
-  it("reads the route's own daily limit as version_limit with its wait, for an edit and for Try again", async () => {
+  const kept = [{ startMs: 0, endMs: 61_500 }];
+
+  /** A live video at the daily limit: a complete first transcode made two days ago, then ten new versions that failed, aged 22 down to 4 hours. */
+  function useDailyLimitWorld(): void {
     const HOUR_MS = 3_600_000;
     const wrapped = Buffer.alloc(45, 7);
-    const kept = [{ startMs: 0, endMs: 61_500 }];
-    // A complete first transcode made two days ago, then ten new versions that failed, aged 22 down to 4 hours.
     const first = renderState(RENDER, ASSET, wrapped, { status: "complete", durationMs: 600_000, ageMs: 48 * HOUR_MS });
     const versions = [22, 20, 18, 16, 14, 12, 10, 8, 6, 4].map((hours, index) =>
       renderState(`${String(index).padStart(8, "0")}-0000-4000-8000-000000000000`, ASSET, wrapped, {
@@ -104,8 +108,21 @@ describe("the client against the renders route itself", () => {
     useWorld(startState({
       assets: [assetState(ASSET, "ready", { uploadId: null, currentRenderId: RENDER })], links: [liveFor(ASSET)], renders: [first, ...versions],
     }));
+  }
+
+  it("reads the route's own daily limit as version_limit with its wait, for an edit and for Try again", async () => {
+    useDailyLimitWorld();
     const edit = await read(await POST(rendersRequest(ASSET, { kept }), paramsOf(ASSET)));
     const again = await read(await POST(rendersRequest(ASSET), paramsOf(ASSET)));
     expect([edit, again]).toEqual([{ kind: "version_limit", retryAfterMs: 7_200_000 }, { kind: "version_limit", retryAfterMs: 7_200_000 }]);
+  });
+
+  // The daily limit is read inside the transaction, after every check of the body, so reaching it
+  // shows the route took the body the client sent.
+  it("RC1 the route takes the body requestRender sends with the editor's state", async () => {
+    useDailyLimitWorld();
+    const fetchFn: FetchFn = async (_url, init) => POST(rendersRequest(ASSET, JSON.parse(String(init.body))), paramsOf(ASSET));
+    const outcome = await requestRender(PATH, { kept, editor: E1_STATE }, new AbortController().signal, fetchFn);
+    expect(outcome).toEqual({ kind: "version_limit", retryAfterMs: 7_200_000 });
   });
 });

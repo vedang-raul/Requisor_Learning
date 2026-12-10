@@ -1,5 +1,6 @@
 // The editor's read of a lesson's live video (plan task E2b): the asset, the render learners play
-// with its kept parts when it is an edit's, and the asset's full-length copy, which is its oldest
+// with its kept parts when it is an edit's and the editor's state stored beside them (PTb), which
+// reads as none when readEditorState refuses it, and the asset's full-length copy, which is its oldest
 // complete transcode. Only the copy's lowest rendition leaves the module. servesEditorGrant says
 // whether an editor's token still names that copy, and never asks which render learners play.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -8,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { EDITOR_PLAYLIST, getEditorMedia, servesEditorGrant, type EditorMedia } from "@/lib/server/media/editor-media";
 import type { EditorClaims, PlaybackClaims } from "@/lib/server/media/playback-token";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 import { isRefusalOf, loose, thrownBy } from "./fixtures/errors";
 import { ROOT, SRC, loadsFrom } from "./fixtures/module-graph";
 import {
@@ -69,6 +71,8 @@ describe("getEditorMedia", () => {
       assetId: LIVE_ASSET,
       currentRenderId: OTHER_RENDER,
       kept: SPANS,
+      // An edit made before the editor's state was stored beside its kept parts.
+      editor: null,
       copy: { renderId: RENDER, playlist: LOW, contentKeyWrapped: Uint8Array.from(SEVENS()), durationMs: 71_900 },
     });
     // A copy of the stored key, so pg's buffer is never shared.
@@ -109,6 +113,38 @@ describe("getEditorMedia", () => {
     expect(firstVersion?.kept).toBeNull();
     expect(firstVersion?.currentRenderId).toBe(RENDER);
     expect(firstVersion?.copy?.renderId).toBe(RENDER);
+  });
+
+  it("EM1 gives the live version's stored editor state", async () => {
+    const media = await read(row({ current_edit: { kept: SPANS, editor: E1_STATE } }));
+    expect([media?.editor, media?.kept]).toEqual([E1_STATE, SPANS]);
+  });
+
+  it("EM2 editor null for a video never edited and for an edit made before the state was kept", async () => {
+    const unedited = await read(row(UNEDITED));
+    expect([unedited?.editor, unedited?.kept]).toEqual([null, null]);
+    const keptOnly = await read(row());
+    expect([keptOnly?.editor, keptOnly?.kept]).toEqual([null, SPANS]);
+  });
+
+  it("EM3 a stored state readEditorState refuses reads as none, not a damaged row; the kind decides", async () => {
+    const refused = await read(row({ current_edit: { kept: SPANS, editor: { v: 2 } } }));
+    expect([refused?.editor, refused?.kept]).toEqual([null, SPANS]);
+    // A transcode's edit column is never read, whatever it holds.
+    const transcode = await read(row({ current_kind: "transcode", current_edit: { kept: SPANS, editor: E1_STATE } }));
+    expect([transcode?.editor, transcode?.kept]).toEqual([null, null]);
+    // A damaged kept list is still a damaged row, and a state beside it changes nothing.
+    for (const currentEdit of [{ kept: [] }, { kept: [], editor: E1_STATE }]) {
+      expect(isRefusalOf(await rejectionOf(() => read(row({ current_edit: currentEdit }))), "current_edit")).toBe(true);
+    }
+  });
+
+  it("EM4 the state comes out frozen and copied", async () => {
+    // A plain copy, as pg parses the stored JSON, so freezing it is the reader's.
+    const stored = JSON.parse(JSON.stringify(E1_STATE)) as unknown;
+    const media = await read(row({ current_edit: { kept: SPANS, editor: stored } }));
+    expect(media?.editor).toEqual(E1_STATE);
+    expect([Object.isFrozen(media?.editor), media?.editor === stored]).toEqual([true, false]);
   });
 
   it("hands on the copy's lowest rendition alone, never another playlist's text", async () => {
@@ -175,7 +211,7 @@ describe("getEditorMedia", () => {
 describe("servesEditorGrant", () => {
   const COPY = Object.freeze({ renderId: RENDER, playlist: LOW, contentKeyWrapped: Uint8Array.from(SEVENS()), durationMs: 71_900 });
   const media = (changes: Partial<EditorMedia> = {}): EditorMedia =>
-    ({ assetId: LIVE_ASSET, currentRenderId: OTHER_RENDER, kept: SPANS, copy: COPY, ...changes });
+    ({ assetId: LIVE_ASSET, currentRenderId: OTHER_RENDER, kept: SPANS, editor: null, copy: COPY, ...changes });
   const CLAIMS = loose<EditorClaims>({ v: 1, userId: 7, lessonId: LESSON, assetId: LIVE_ASSET, renderId: RENDER, exp: Date.UTC(2026, 10, 20, 12, 10) });
 
   it("gives the copy while the lesson's live video is the token's asset and its copy the token's render", () => {

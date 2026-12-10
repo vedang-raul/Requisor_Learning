@@ -21,7 +21,7 @@ export const NO_STORE = "private, no-store";
 
 /** The media routes, as their log lines name them. */
 export type MediaRoute =
-  | "playback_session" | "editor_session" | "poster" | "playlist" | "key"
+  | "playback_session" | "editor_session" | "editor_audio" | "poster" | "playlist" | "key"
   | "upload_create" | "upload_read" | "upload_delete" | "upload_parts" | "upload_complete" | "lesson_status" | "renders"
   | "caption_read" | "caption_save" | "caption_delete" | "auto_captions";
 
@@ -56,7 +56,7 @@ export type ScopedLimiter = { readonly check: (key: string) => Promise<{ limited
 
 // Records, so the compiler insists that every member of each union is listed.
 const ROUTES: Readonly<Record<MediaRoute, true>> = {
-  playback_session: true, editor_session: true, poster: true, playlist: true, key: true, upload_create: true, upload_read: true, upload_delete: true,
+  playback_session: true, editor_session: true, editor_audio: true, poster: true, playlist: true, key: true, upload_create: true, upload_read: true, upload_delete: true,
   upload_parts: true, upload_complete: true, lesson_status: true, renders: true, caption_read: true, caption_save: true, caption_delete: true, auto_captions: true,
 };
 const STATUSES: Readonly<Record<RefusalStatus, true>> = {

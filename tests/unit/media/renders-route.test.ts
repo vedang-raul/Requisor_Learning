@@ -1,7 +1,7 @@
 // POST /api/media/assets/<assetId>/renders/: the gate (build 2.6c; plan task 2.6; pre-flight C44 and
 // C45; E1). The dev guard, the session and role, the path's id, the settings and the body, which must
 // be an empty JSON object or exactly the kept parts of the video, held to their span rules and the
-// cap, come before any statement. Then canManageAsset, the route's rate limit, the lesson that has
+// cap, with or without the editor's state beside them (PTb), come before any statement. Then canManageAsset, the route's rate limit, the lesson that has
 // the asset, and whether the caller may upload for that lesson, for a retry, an edit and Try again
 // on a live video's failed new version (E2a) alike. A missing video and a caller who may not manage
 // it answer the same 404, so neither tells whether the video exists; a caller who may manage it but
@@ -14,6 +14,7 @@ jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn()
 
 import type { StaticCredentials } from "@/lib/media/client-options";
 import { parseWrapSecrets, wrapContentKey } from "@/lib/media/content-keys";
+import { readEditorState } from "@/lib/media/editor-state";
 import type { AssetStatus, MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { POST, runtime } from "@/app/api/media/assets/[assetId]/renders/route";
@@ -29,6 +30,7 @@ import {
   SQL, accountKey, assetState, bodyOf, liveFor, paramsOf, pendingFor, rendersRequest, startState, useWorld, type AssetState, type S3Log,
   type World, type WorldOptions, type WorldState,
 } from "./fixtures/upload-routes";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 
 // Rule 16: the real clients.ts, with both AWS client factories given made-up credentials and a
 // capturing handler, so nothing can reach AWS and any request that tried would be recorded.
@@ -48,7 +50,7 @@ jest.mock("@/lib/media/jobs", () => {
 isolateAwsEnvironment();
 restoreSettingsVariables();
 useRouteEnvironment();
-captureConsole();
+const output = captureConsole();
 
 beforeEach(() => {
   resetPool();
@@ -72,6 +74,20 @@ const span = (startMs: number, endMs: number) => ({ startMs, endMs });
 const spans = (count: number) => ({ kept: Array.from({ length: count }, (_, index) => span(index * 1_000, index * 1_000 + 200)) });
 /** A body of exactly the given bytes, whose one field isn't kept. */
 const padded = (bytes: number) => ({ pad: "x".repeat(bytes - '{"pad":""}'.length) });
+/** States readEditorState refuses: not an object, a list, another version, a key too many, a level past 20. */
+const REFUSED_STATES: readonly unknown[] = [
+  null, "state", 7, [], { ...E1_STATE, v: 2 }, { ...E1_STATE, extra: 1 }, { ...E1_STATE, pauses: { ...E1_STATE.pauses, level: 21 } },
+];
+/** The largest state of decision 5: 1,000 pause spans, in order and apart, all inside 100 hours. */
+const bigState = () => ({
+  v: 1,
+  trim: { startMs: 0, endMs: 359_999_000 },
+  cuts: [],
+  pauses: {
+    on: true, level: 20, spans: Array.from({ length: 1_000 }, (_, i) => ({ startMs: 350_000_000 + 2_000 * i, endMs: 350_001_000 + 2_000 * i })),
+  },
+});
+const BIG_STATE = bigState();
 const PENDING_EDIT = { error: "Only a lesson's live video can be edited.", code: "edit_not_available" };
 const CREATE_JOB_FAILED = "The video couldn't be sent for processing. Try again.";
 /** The first render's content key, wrapped for its own id: the refused render's, or the live video's. */
@@ -107,6 +123,8 @@ const ASKS: ReadonlyArray<readonly [ask: string, body: unknown, video: (changes?
   ["a retry", {}, failed, "processing"],
   ["an edit", { kept: [span(0, 61_500)] }, live, "ready"],
   ["Try again on a failed version", {}, liveFailed, "ready"],
+  // RR5: an edit that sends the editor's state passes the same gates in the same order.
+  ["an edit with the editor's state", { kept: [span(0, 61_500)], editor: E1_STATE }, live, "ready"],
 ];
 
 function setUp(state: WorldState = failed(), replies: readonly CannedResponse[] = [], options: WorldOptions = {}): { world: World; s3: S3Log } {
@@ -184,6 +202,11 @@ describe("POST /api/media/assets/<assetId>/renders/: the body, before any statem
     ["a number", "42", undefined, NOT_A_RENDER_BODY],
     ["kept beside another field", { kept: [span(0, 1_000)], extra: 1 }, undefined, NOT_A_RENDER_BODY],
     ["kept beside __proto__", '{"kept":[{"startMs":0,"endMs":1000}],"__proto__":1}', undefined, NOT_A_RENDER_BODY],
+    // RR3: the editor's state comes only beside kept, and with nothing else.
+    ["RR3 editor alone", { editor: E1_STATE }, undefined, NOT_A_RENDER_BODY],
+    ["RR3 editor beside another field", { editor: E1_STATE, extra: 1 }, undefined, NOT_A_RENDER_BODY],
+    ["RR3 kept and editor beside a third field", { kept: [span(0, 1_000)], editor: E1_STATE, extra: 1 }, undefined, NOT_A_RENDER_BODY],
+    ["RR3 kept and editor beside __proto__", '{"kept":[{"startMs":0,"endMs":1000}],"editor":{},"__proto__":1}', undefined, NOT_A_RENDER_BODY],
     ["kept that isn't a list", { kept: "0-1000" }, undefined, BAD_SPANS],
     ["no kept parts", { kept: [] }, undefined, BAD_SPANS],
     ["1,001 kept parts", spans(1_001), undefined, BAD_SPANS],
@@ -210,6 +233,54 @@ describe("POST /api/media/assets/<assetId>/renders/: the body, before any statem
       // The failed upload is no live video: refused after the gate, so the body passed.
       expect(await answerOf(await call(ASSET, { kept }))).toEqual([409, NO_STORE, PENDING_EDIT]);
     }
+  });
+
+  it("RR1 takes { kept, editor } in either key order, past the body's checks", async () => {
+    const editorFirst = `{"editor":${JSON.stringify(E1_STATE)},"kept":[{"startMs":0,"endMs":61500}]}`;
+    for (const sent of [{ kept: [span(0, 61_500)], editor: E1_STATE }, editorFirst]) {
+      setUp();
+      // The failed upload is no live video: refused after the gate, so the body passed.
+      expect(await answerOf(await call(ASSET, sent))).toEqual([409, NO_STORE, PENDING_EDIT]);
+    }
+    // Nothing is logged: the drop line belongs to the live branch, and this state is one the reader takes.
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("RR2 a 1,000-span state beside 100 kept parts fits the body; 1,000 kept parts beside it do not", async () => {
+    expect(readEditorState(BIG_STATE)).not.toBeNull();
+    expect(JSON.stringify(BIG_STATE).length).toBeGreaterThan(39_000);
+    const fits = { ...spans(100), editor: BIG_STATE };
+    const tooLarge = { ...spans(1_000), editor: BIG_STATE };
+    expect(JSON.stringify(fits).length).toBeLessThan(64 * 1024);
+    expect(JSON.stringify(tooLarge).length).toBeGreaterThan(64 * 1024);
+    setUp();
+    expect(await answerOf(await call(ASSET, tooLarge))).toEqual([413, NO_STORE, { error: "The request is too large." }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+    // Past the body's checks: the failed upload is no live video.
+    expect(await answerOf(await call(ASSET, fits))).toEqual([409, NO_STORE, PENDING_EDIT]);
+  });
+
+  it.each(REFUSED_STATES.map((value) => [value] as const))("RR4 a refused editor never makes a 400: %p", async (value) => {
+    setUp();
+    expect(await answerOf(await call(ASSET, { kept: [span(0, 61_500)], editor: value }))).toEqual([409, NO_STORE, PENDING_EDIT]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  // The checker's M1: kept is read first, so an editor beside refused parts, taken or refused, never
+  // changes the refusal.
+  it.each<readonly [string, unknown, string]>([
+    ["kept that isn't a list", "0-1000", BAD_SPANS],
+    ["no kept parts", [], BAD_SPANS],
+    ["a part under 0.2 seconds", [span(0, 199)], BAD_SPANS],
+    ["parts one frame over the cap", [span(0, CAP_MS + 1)], TOO_LONG],
+    ["a part ending past the cap and its margin", [span(1_000_000, CAP_MS + 1_001)], PAST_END],
+  ])("M1 an editor beside refused kept parts answers the same 400 sentence, with no query and no log: %s", async (_label, kept, error) => {
+    setUp();
+    for (const sent of [{ kept }, { kept, editor: E1_STATE }, { kept, editor: "state" }]) {
+      expect(await answerOf(await call(ASSET, sent))).toEqual([400, NO_STORE, { error }]);
+    }
+    expect(poolQuery).not.toHaveBeenCalled();
+    expect(output.lines()).toEqual([]);
   });
 });
 

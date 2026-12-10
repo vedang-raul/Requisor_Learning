@@ -1,18 +1,20 @@
 import type { KeptSpan } from "./clips";
+import type { EditorState } from "./editor-state";
 import { retryAfterMsOf, type FetchFn } from "./upload-answers";
 
 // The client for the renders route, POST /api/media/assets/<assetId>/renders/ (build 2.6c; plan task 3.2d2,
 // which folds in E1's client piece E1c-1 without its 202 row; E2a): Try again sends {}, and an edit sends
-// { kept }. renderAnswerOf reads every answer into an outcome, by its status and the body's own fields, and
-// requestRender makes the one call and never throws. It runs in the browser, through the uploads controller
-// in every member's shell chunk, so it loads no package and no builtin (part-uploader-boundary.test.ts): clips
-// is imported for its type alone. As a core module it holds no app path: the caller passes the URL
-// (lesson-status.ts's rendersPath).
+// { kept }, or { kept, editor } with the editor's own state beside its kept parts (PTb). renderAnswerOf reads
+// every answer into an outcome, by its status and the body's own fields, and requestRender makes the one call
+// and never throws. It runs in the browser, through the uploads controller in every member's shell chunk, so
+// it loads no package and no builtin (part-uploader-boundary.test.ts): clips and editor-state are imported for
+// their types alone. As a core module it holds no app path: the caller passes the URL (lesson-status.ts's
+// rendersPath).
 
 /** Try again's body: the empty JSON object the route takes (the route's renderBodyOrRefusal). */
 export type EmptyRequestBody = Readonly<Record<string, never>>;
-/** An edit's body: exactly its kept parts, as the route's keptOrRefusal reads them. */
-export type EditRequestBody = { readonly kept: readonly KeptSpan[] };
+/** An edit's body: its kept parts, as the route's keptOrRefusal reads them, and the editor's state when it sends one. */
+export type EditRequestBody = { readonly kept: readonly KeptSpan[]; readonly editor?: EditorState };
 /** Either body the renders route takes. */
 export type RenderRequestBody = EmptyRequestBody | EditRequestBody;
 

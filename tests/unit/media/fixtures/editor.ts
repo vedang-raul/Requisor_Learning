@@ -3,8 +3,11 @@
 // fixtures/playback.ts, so only a test file that mocks next-auth/next, @/lib/auth/auth and
 // @/lib/server/db may import it. Its defaults are one world: an edited video, whose full-length copy
 // (RENDER_ID, whose stored playlists and wrapped key the playback fixtures already hold) is not the
-// render learners play (EDIT_RENDER_ID). NEVER_EDITED is the other world.
+// render learners play (EDIT_RENDER_ID), and whose edit stored the editor's state beside its kept
+// parts (EDITOR_STATE, plan task PTb). KEPT_ONLY is an edit made before the state was stored.
+// NEVER_EDITED is the other world.
 import type { KeptSpan } from "@/lib/media/clips";
+import type { EditorState } from "@/lib/media/editor-state";
 import { issueEditorToken, type IssuedEditorToken, type PlaybackGrant } from "@/lib/server/media/playback-token";
 import { assetRow, courseRow, owner, watchRow } from "./authorization";
 import { ASSET_ID, RENDER_ID } from "./hls-playlists";
@@ -31,12 +34,23 @@ export const COPY_MS = 71_900;
 /** The live version's kept parts, in original time. */
 export const KEPT: readonly KeptSpan[] = Object.freeze([{ startMs: 0, endMs: 20_000 }, { startMs: 30_000, endMs: 71_900 }]);
 
+/**
+ * The editor's state the live version stored beside KEPT: its trim and its cut give KEPT exactly,
+ * and the one pause found lies inside the cut, which PTa's pausesCut drops.
+ */
+export const EDITOR_STATE: EditorState = Object.freeze({
+  v: 1,
+  trim: Object.freeze({ startMs: 0, endMs: 71_900 }),
+  cuts: Object.freeze([Object.freeze({ startMs: 20_000, endMs: 30_000 })]),
+  pauses: Object.freeze({ on: true, level: 10, spans: Object.freeze([Object.freeze({ startMs: 25_000, endMs: 26_000 })]) }),
+});
+
 /** A row of getEditorMedia's statement: by default an edited video, whose copy is RENDER_ID and whose current render is EDIT_RENDER_ID. */
 export const editorRow = (changes: Row = {}): Row => ({
   asset_id: ASSET_ID,
   current_render_id: EDIT_RENDER_ID,
   current_kind: "edit",
-  current_edit: { kept: KEPT },
+  current_edit: { kept: KEPT, editor: EDITOR_STATE },
   copy_render_id: RENDER_ID,
   copy_media_playlists: MEDIA_PLAYLISTS,
   copy_content_key_wrapped: WRAPPED_KEY,
@@ -46,6 +60,9 @@ export const editorRow = (changes: Row = {}): Row => ({
 
 /** A video never edited: the copy is the render learners play. */
 export const UNEDITED: Row = Object.freeze({ current_render_id: RENDER_ID, current_kind: "transcode", current_edit: null });
+
+/** An edit made before the editor's state was stored beside its kept parts: { kept } alone. */
+export const KEPT_ONLY: Row = Object.freeze({ current_edit: { kept: KEPT } });
 
 /** An asset with no complete transcode, so no full-length copy. */
 export const NO_COPY: Row = Object.freeze({

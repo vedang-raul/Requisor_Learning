@@ -1,10 +1,11 @@
 // The client for the renders route (plan task 3.2d2, which folds in E1's client piece E1c-1 without its 202
 // row; E2a): POST /api/media/assets/<assetId>/renders/ with {}, a failed video's Try again, or { kept }, an
-// edit's kept parts. renderAnswerOf reads every answer into an outcome, by its status and the body's own
+// edit's kept parts, with the editor's state beside them when it sends one (PTb). renderAnswerOf reads every answer into an outcome, by its status and the body's own
 // fields only, and requestRender makes the one call and never throws. fetch is a stand-in here; the route's own answers,
 // built with the server's helpers, are read in render-request-contract.test.ts.
-import { renderAnswerOf, requestRender, type RenderOutcome, type RenderRefusal } from "@/lib/media/render-request";
+import { renderAnswerOf, requestRender, type EditRequestBody, type RenderOutcome, type RenderRefusal } from "@/lib/media/render-request";
 import type { FetchFn } from "@/lib/media/upload-answers";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 
 const PATH = "/api/media/assets/3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607/renders/";
 const STARTED: RenderOutcome = { kind: "started" };
@@ -126,6 +127,28 @@ describe("asking the renders route to try again", () => {
       url: PATH,
       init: {
         method: "POST", headers: { "Content-Type": "application/json" }, body: '{"kept":[{"startMs":0,"endMs":61500},{"startMs":120000,"endMs":180250}]}',
+        cache: "no-store", credentials: "same-origin", redirect: "error", signal,
+      },
+    }]);
+  });
+
+  it("RQ1 sends an edit's kept parts and the editor's state as the body it is given", async () => {
+    const calls: Array<{ readonly url: string; readonly init: RequestInit }> = [];
+    const fetchFn: FetchFn = async (url, init) => {
+      calls.push({ url, init });
+      return Response.json({ status: "processing" });
+    };
+    const signal = open();
+    const kept = [{ startMs: 0, endMs: 61_500 }, { startMs: 120_000, endMs: 180_250 }];
+    // Types only (checked by tsc; Jest transpiles without type checks): without EditRequestBody's editor
+    // field, tsc fails both this line (TS2353) and the call below (TS2322: through EmptyRequestBody's
+    // index signature, the union types editor as never).
+    const body: EditRequestBody = { kept, editor: E1_STATE };
+    await expect(requestRender(PATH, { kept, editor: E1_STATE }, signal, fetchFn)).resolves.toEqual(STARTED);
+    expect(calls).toEqual([{
+      url: PATH,
+      init: {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
         cache: "no-store", credentials: "same-origin", redirect: "error", signal,
       },
     }]);

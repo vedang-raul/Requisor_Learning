@@ -9,14 +9,14 @@ import * as settingsModule from "@/lib/server/media/settings";
 import type { RequestAccess } from "@/lib/server/access";
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import {
-  NO_STORE, devGuardRefusal, isMediaRoute, posterKeyOrWarn, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf,
+  NO_STORE, awsFailure, devGuardRefusal, isMediaRoute, posterKeyOrWarn, rateLimitRefusal, refusal, routeFailure, settingsOrRefusal, whoOf,
   type MediaRoute,
 } from "@/lib/server/media/route-gates";
 import { getMediaSettings, resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
 import { isRefusalOf, loose, thrownBy } from "./fixtures/errors";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
-import { isolateAwsEnvironment } from "./fixtures/s3";
+import { isolateAwsEnvironment, s3Exception } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
 isolateAwsEnvironment();
@@ -210,6 +210,14 @@ describe("routeFailure", () => {
     expect(isMediaRoute("editor_session")).toBe(true);
     routeFailure("editor_session", new Error("x"));
     expect(onlyLine()).toEqual({ event: "media_route_failed", route: "editor_session", error: "Error" });
+  });
+
+  // PTb's GET /api/media/assets/<assetId>/editor/audio/, whose HEAD can fail.
+  it("RG1 knows the editor's audio route by name, so its log lines can name it", async () => {
+    expect(isMediaRoute("editor_audio")).toBe(true);
+    const response = awsFailure("editor_audio", s3Exception("AccessDenied", 403));
+    expect([response.status, await bodyOf(response)]).toEqual([502, { error: "Lecture video is not available right now." }]);
+    expect(onlyLine()).toEqual({ event: "media_aws_failed", route: "editor_audio", error: "AccessDenied", httpStatus: 403 });
   });
 });
 

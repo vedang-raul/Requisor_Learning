@@ -7,10 +7,12 @@
 // written. None makes an AWS call: the route sends CreateJob after the COMMIT (P15).
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
+import { readEditorState } from "@/lib/media/editor-state";
 import type { AssetStatus } from "@/lib/media/types";
 import type { QueryClient } from "@/lib/server/media/authorization";
 import { VERSIONS_PER_DAY, editRender, failedVersionOf, type RenderEdit } from "@/lib/server/media/render-edit";
 import type { TransactionPool } from "@/lib/server/media/transaction";
+import { E1_STATE } from "../video/fixtures/editor-frames";
 import { isRefusalOf, loose } from "./fixtures/errors";
 import {
   ASSET, LESSON, OTHER_RENDER, OWNER, RENDER, callWith, connectTo, fakeClient, poolAnswers, poolConnect, ran, rejectionOf, resetPool,
@@ -58,6 +60,17 @@ const FAILED_ROW: Row = { id: FAILED, kind: "edit", status: "error", edit: { kep
 
 const edit = (changes: Partial<Record<keyof RenderEdit, unknown>> = {}): RenderEdit =>
   loose<RenderEdit>({ renderId: RENDER, contentKeyWrapped: WRAPPED, userId: OWNER, kept: KEPT, ...changes });
+
+/** The largest state of decision 5: 1,000 pause spans, in order and apart, all inside 100 hours. */
+const bigState = () => ({
+  v: 1,
+  trim: { startMs: 0, endMs: 359_999_000 },
+  cuts: [],
+  pauses: {
+    on: true, level: 20, spans: Array.from({ length: 1_000 }, (_, i) => ({ startMs: 350_000_000 + 2_000 * i, endMs: 350_001_000 + 2_000 * i })),
+  },
+});
+const BIG_STATE = bigState();
 
 type Found = {
   /** The lesson row the lock finds; null for none. */
@@ -116,6 +129,37 @@ describe("editRender: an edit that goes ahead", () => {
     const client = lockWorld(found);
     expect(await editRender(ASSET, edit({ kept }))).toMatchObject({ ok: true });
     expect(ran(client, INSERT_RENDER)).toBe(true);
+  });
+
+  it("RE1 stores { kept, editor } when the edit has a state", async () => {
+    const client = lockWorld();
+    expect(await editRender(ASSET, edit({ editor: E1_STATE }))).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
+    expect(callWith(client, INSERT_RENDER).params).toEqual([
+      RENDER, ASSET, "edit", JSON.stringify({ kept: KEPT, editor: E1_STATE }), "queued", Buffer.from(WRAPPED),
+    ]);
+  });
+
+  it.each<readonly [string, RenderEdit]>([
+    ["editor left out", edit()],
+    ["editor null", edit({ editor: null })],
+  ])("RE2 stores { kept } alone for editor null or left out: %s", async (_label, input) => {
+    const client = lockWorld();
+    expect(await editRender(ASSET, input)).toMatchObject({ ok: true });
+    expect(callWith(client, INSERT_RENDER).params[3]).toBe(JSON.stringify({ kept: KEPT }));
+  });
+
+  it("RE6 the largest stored edit fits the stored edit's 64 KiB", async () => {
+    expect(readEditorState(BIG_STATE)).not.toBeNull();
+    expect(JSON.stringify(BIG_STATE).length).toBeGreaterThan(39_000);
+    // 100 parts, the most normalizeKeptSpans leaves, each 10 s long and 10 s apart.
+    const kept = Array.from({ length: 100 }, (_, i) => ({ startMs: 10_000_000 + 20_000 * i, endMs: 10_010_000 + 20_000 * i }));
+    // No first version's length, so no length bound applies.
+    const client = lockWorld({ first: [] });
+    expect(await editRender(ASSET, edit({ kept, editor: BIG_STATE }))).toMatchObject({ ok: true });
+    const stored = callWith(client, INSERT_RENDER).params[3];
+    expect(stored).toBe(JSON.stringify({ kept, editor: BIG_STATE }));
+    expect(String(stored).length).toBeGreaterThan(40_000);
+    expect(String(stored).length).toBeLessThan(65_536);
   });
 });
 
@@ -273,6 +317,10 @@ describe("editRender: its inputs", () => {
     ["a span under 200 ms", () => editRender(ASSET, edit({ kept: [{ startMs: 0, endMs: 199 }] })), "edit.kept"],
     ["touching spans, which normalizing merges", () => editRender(ASSET, edit({ kept: [{ startMs: 0, endMs: 1_000 }, { startMs: 1_000, endMs: 2_000 }] })), "edit.kept"],
     ["a bad againOf", () => editRender(ASSET, edit({ againOf: "x" })), "edit.againOf"],
+    // RE3: the route sends only a state readEditorState took, so any other is a bug.
+    ["RE3 a state readEditorState refuses", () => editRender(ASSET, edit({ editor: { ...E1_STATE, v: 2 } })), "edit.editor"],
+    ["RE3 a state as text", () => editRender(ASSET, edit({ editor: "state" })), "edit.editor"],
+    ["RE3 a list for a state", () => editRender(ASSET, edit({ editor: [] })), "edit.editor"],
     ["a pool without connect", () => editRender(ASSET, edit(), loose<TransactionPool>({})), "pool"],
     ["no pool", () => editRender(ASSET, edit(), loose<TransactionPool>(null)), "pool"],
   ])("refuses %s before it connects", async (_label, call, field) => {
@@ -294,11 +342,29 @@ describe("failedVersionOf", () => {
     async (status) => {
       const pool = poolAnswers([[NEWEST, [{ ...FAILED_ROW, status }]]]);
       const found = await failedVersionOf(ASSET);
-      expect(found).toEqual({ renderId: FAILED, kept: KEPT });
+      expect(found).toEqual({ renderId: FAILED, kept: KEPT, editor: null });
       expect(Object.isFrozen(found)).toBe(true);
       expect(pool.calls).toEqual([{ sql: NEWEST, params: [ASSET] }]);
     },
   );
+
+  it("RE4 gives the editor's state the failed version stored, as a frozen copy", async () => {
+    // A plain copy, as pg parses the stored JSON, so freezing it is the reader's.
+    const stored = JSON.parse(JSON.stringify(E1_STATE)) as unknown;
+    const client = fakeClient([[NEWEST, [{ ...FAILED_ROW, edit: { kept: KEPT, editor: stored } }]]]);
+    const found = await failedVersionOf(ASSET, loose<QueryClient>(client));
+    expect(found).toEqual({ renderId: FAILED, kept: KEPT, editor: E1_STATE });
+    expect([Object.isFrozen(found), Object.isFrozen(found?.editor), found?.editor === stored]).toEqual([true, true, false]);
+  });
+
+  it.each<readonly [string, unknown]>([
+    ["a state of another version", { v: 2 }],
+    ["a state as text", "x"],
+  ])("RE5 a stored state readEditorState refuses reads as none, never a throw: %s", async (_label, editor) => {
+    const client = fakeClient([[NEWEST, [{ ...FAILED_ROW, edit: { kept: KEPT, editor } }]]]);
+    const found = await failedVersionOf(ASSET, loose<QueryClient>(client));
+    expect([found?.editor, found?.kept]).toEqual([null, KEPT]);
+  });
 
   it.each<readonly [string, readonly Row[]]>([
     ["an edit still queued", [{ ...FAILED_ROW, status: "queued" }]],

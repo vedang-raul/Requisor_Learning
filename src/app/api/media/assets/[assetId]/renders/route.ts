@@ -1,17 +1,20 @@
 // POST /api/media/assets/<assetId>/renders/ (build 2.6c; plan task 2.6; pre-flight C44 and C45; E1;
-// E2a): a new render of a video, for whoever may manage it and still upload for its lesson. An empty
-// JSON object is the retry of a failed first transcode (render-retry.ts), which takes the asset back
-// to processing. Exactly { kept: [...] } is an edit of the lesson's live video (render-edit.ts), which
-// leaves the asset ready on its current render. Either way one transaction checks the lesson's
+// E2a; PTb): a new render of a video, for whoever may manage it and still upload for its lesson. An
+// empty JSON object is the retry of a failed first transcode (render-retry.ts), which takes the asset
+// back to processing. Exactly { kept: [...] }, or { kept, editor } with the editor's own state, is an
+// edit of the lesson's live video (render-edit.ts), which leaves the asset ready on its current
+// render. The state is stored beside the kept parts for a reopened editor; one that readEditorState
+// refuses is dropped with a warn line, never a 400. Either way one transaction checks the lesson's
 // media row and the asset under their locks, counts the asset's renders against the daily limit,
 // and makes a queued render with its own content key and a render row; the render's job starts
 // once that has committed (P15), an edit's from the original, clipped to its kept spans. {} on a
 // live video whose newest render is a failed edit is Try again: that version made again from the
-// kept spans it stored. {} on any other live video answers 409 not_retryable, and kept parts for a
-// pending upload 409 edit_not_available.
+// kept spans and the state it stored. {} on any other live video answers 409 not_retryable, and
+// kept parts for a pending upload 409 edit_not_available.
 import { randomUUID } from "node:crypto";
 import { CLIP_FRAMES_PER_SECOND, keptFrameCount, normalizeKeptSpans, readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import { newContentKey, wrapContentKey } from "@/lib/media/content-keys";
+import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import { isUuid } from "@/lib/media/keys";
 import { LECTURE_V1_CLIP_MARGIN_SECONDS } from "@/lib/media/profiles/lecture-v1";
 import type { MediaConfig } from "@/lib/media/types";
@@ -33,6 +36,7 @@ const ROUTE = "renders";
 // A tutor retries a failed video or applies an edit once, and again after a double click or a lost answer.
 const limiter = createRateLimiter(10, 60_000, "media:renders");
 // 1,000 kept spans are about 37 KB as JSON; 64 KiB holds them, as repository.ts holds a cut list to 64 KiB.
+// The browser's largest edit, 100 kept parts beside a 1,000-span editor's state, is about 44 KB.
 const BODY_MAX_BYTES = 64 * 1024;
 // The same answer whether the video is missing or the caller may not manage it, so neither leaks.
 const NO_SUCH_VIDEO = "No such video.";
@@ -51,8 +55,13 @@ const VERSION_LIMIT_CODE = "version_limit";
 
 type Params = Promise<{ assetId: string }>;
 
-/** What the body asks for: the retry, or an edit with its kept spans normalized. */
-type RenderBody = { readonly kind: "retry" } | { readonly kind: "edit"; readonly kept: readonly KeptSpan[] };
+/**
+ * What the body asks for: the retry, or an edit with its kept spans normalized and the editor's state
+ * as readEditorState read it. dropped is true when the body sent a state that readEditorState refused.
+ */
+type RenderBody =
+  | { readonly kind: "retry" }
+  | { readonly kind: "edit"; readonly kept: readonly KeptSpan[]; readonly editor: EditorState | null; readonly dropped: boolean };
 
 /** The 409s, by reason; the edit's past_end is a 400 with no code. */
 type Conflict = RetryRefusal | Exclude<EditRefusal, "past_end">;
@@ -108,14 +117,22 @@ function capRefusal(kept: readonly KeptSpan[], cfg: MediaConfig): Response | nul
 }
 
 // Decision 2's rules: the spans the core's readKeptSpans takes, then, normalized, the cap's bounds.
-function keptOrRefusal(value: unknown, cfg: MediaConfig): RenderBody | Response {
+function keptOrRefusal(value: unknown, cfg: MediaConfig): readonly KeptSpan[] | Response {
   const spans = readKeptSpans(value);
   if (spans === null) return refusal(400, BAD_SPANS);
   const kept = normalizeKeptSpans(spans);
-  return capRefusal(kept, cfg) ?? { kind: "edit", kept };
+  return capRefusal(kept, cfg) ?? kept;
 }
 
-/** The retry for {}, the edit for exactly { kept }, or the refusal to answer; any other key, even __proto__, is refused. */
+// An edit's keys: kept alone, or kept and editor in either order. A third key, even __proto__, makes none.
+const isEditKeys = (keys: readonly string[]): boolean =>
+  keys.length === 1 ? keys[0] === "kept" : keys.length === 2 && keys.includes("kept") && keys.includes("editor");
+
+/**
+ * The retry for {}, the edit for exactly { kept } or { kept, editor }, or the refusal to answer; any
+ * other key, even __proto__, is refused. Only the kept parts can refuse an edit: a state that
+ * readEditorState refuses has no words of its own to answer with, so it is dropped (PTb decision 3).
+ */
 async function renderBodyOrRefusal(request: Request, cfg: MediaConfig): Promise<RenderBody | Response> {
   const sent = await jsonBodyOrRefusal(request, BODY_MAX_BYTES, ROUTE);
   if (sent instanceof Response) return sent;
@@ -123,7 +140,13 @@ async function renderBodyOrRefusal(request: Request, cfg: MediaConfig): Promise<
   if (typeof body !== "object" || body === null || Array.isArray(body)) return refusal(400, NOT_A_RENDER_BODY);
   const keys = Object.keys(body);
   if (keys.length === 0) return RETRY;
-  return keys.length === 1 && keys[0] === "kept" ? keptOrRefusal((body as { readonly kept: unknown }).kept, cfg) : refusal(400, NOT_A_RENDER_BODY);
+  if (!isEditKeys(keys)) return refusal(400, NOT_A_RENDER_BODY);
+  const fields = body as { readonly kept: unknown; readonly editor?: unknown };
+  const kept = keptOrRefusal(fields.kept, cfg);
+  if (kept instanceof Response) return kept;
+  const hasEditor = keys.length === 2;
+  const editor = hasEditor ? readEditorState(fields.editor) : null;
+  return Object.freeze({ kind: "edit", kept, editor, dropped: hasEditor && editor === null });
 }
 
 // A new render's id and content key, the key wrapped for that id alone (decision 18). The plain key
@@ -148,13 +171,14 @@ async function startRetry(settings: MediaSettings, access: RequestAccess, assetI
 
 /**
  * startRetry's steps for an edit: its job reads the original and renders the kept spans the render
- * stores. againOf is Try again's failed render, which the transaction checks is still the newest.
+ * stores, beside the editor's state when there is one, which no job reads. againOf is Try again's
+ * failed render, which the transaction checks is still the newest.
  */
 async function startEdit(
-  settings: MediaSettings, access: RequestAccess, assetId: string, kept: readonly KeptSpan[], againOf?: string,
+  settings: MediaSettings, access: RequestAccess, assetId: string, kept: readonly KeptSpan[], editor: EditorState | null, againOf?: string,
 ): Promise<Response> {
   const { renderId, contentKey, contentKeyWrapped } = newRenderKey(settings);
-  const result = await editRender(assetId, { renderId, contentKeyWrapped, userId: access.userId, kept, againOf });
+  const result = await editRender(assetId, { renderId, contentKeyWrapped, userId: access.userId, kept, editor, againOf });
   if (!result.ok) {
     if (result.refused === "quota") return versionLimit(result.retryAfterMs);
     return result.refused === "past_end" ? refusal(400, PAST_END) : refused(result.refused);
@@ -165,13 +189,14 @@ async function startEdit(
 /**
  * Try again on a live video's failed new version (frame E4, editor.html:583): the kept spans that version stored,
  * held to today's cap as a body's are, since the job is built from them after the COMMIT; then startEdit's steps,
- * which make the version only while that render is still the asset's newest and still failed. Any other live
- * video hasn't failed, and answers as before.
+ * which make the version only while that render is still the asset's newest and still failed. The state it stored
+ * goes with it as failedVersionOf read it, with no log line: this request did not damage one it reads as none. Any
+ * other live video hasn't failed, and answers as before.
  */
 async function startAgain(settings: MediaSettings, access: RequestAccess, assetId: string): Promise<Response> {
   const failed = await failedVersionOf(assetId);
   if (failed === null) return refused("live");
-  return capRefusal(failed.kept, settings.media) ?? startEdit(settings, access, assetId, failed.kept, failed.renderId);
+  return capRefusal(failed.kept, settings.media) ?? startEdit(settings, access, assetId, failed.kept, failed.editor, failed.renderId);
 }
 
 // In order: the dev guard, a tutor's or admin's session, the path's id, the settings, the body and
@@ -199,5 +224,10 @@ async function renderStep(request: Request, params: Params): Promise<Response> {
   if (lesson === null) return refused("not_pending");
   if (!(await canUploadForLesson(who, lesson.lessonId))) return refusal(403, "You can no longer upload for this lesson.");
   if (body.kind === "retry") return lesson.live ? startAgain(settings, access, assetId) : startRetry(settings, access, assetId);
-  return lesson.live ? startEdit(settings, access, assetId, body.kept) : refused("not_live");
+  if (!lesson.live) return refused("not_live");
+  // Past the route's gates, so a stranger, or a request those gates refuse, writes no line (decision 3).
+  // editRender's own refusals, such as a render in progress or the daily limit, come after it. The line
+  // names the event and the route, never the state.
+  if (body.dropped) console.warn(JSON.stringify({ event: "media_editor_state_dropped", route: ROUTE }));
+  return startEdit(settings, access, assetId, body.kept, body.editor);
 }

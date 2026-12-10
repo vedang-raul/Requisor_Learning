@@ -82,7 +82,7 @@ function clients(): Clients {
   return built.clients;
 }
 
-/** An S3 client from createS3Client, for signPartUrls and presignGet only: its send always refuses. */
+/** An S3 client from createS3Client, for signPartUrls, presignGet and presignAudioGet only: its send always refuses. */
 export function presignS3(): S3Client {
   return clients().presigner;
 }
