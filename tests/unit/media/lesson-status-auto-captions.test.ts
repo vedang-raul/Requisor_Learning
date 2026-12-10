@@ -219,17 +219,27 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
     expect([CAPTION_FILE, fileIdOf(2), "uploaded", "fileId", "file_id"].filter((value) => text.includes(value))).toEqual([]);
   });
 
-  // A guard, green from the start: the reader keeps only the fields it knows until 5.3d.
-  it("is read by the uploads provider as before", async () => {
+  // The browser's reader on the route's real answer (plan task 5.3d): if one of these fails, the route and the reader
+  // disagree, and the reader must not be loosened to pass.
+  it("is read by the uploads provider with no job yet: each entry's source, and the state none", async () => {
     watch(withState(settled()));
     expect(readLessonStatus(await (await get()).json())).toEqual({
       lesson: { title: "Week 1", courseTitle: "Intro" },
       live: {
         status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null, edited: false,
-        canEdit: expect.any(Boolean), captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000, canChangeCaptions: true,
+        canEdit: expect.any(Boolean), captions: [{ ...entryFor(OTHER_RENDER), source: "upload" }], captionLengthMs: 754_000, canChangeCaptions: true,
+        autoCaptions: NONE,
       },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
+  });
+
+  it("is read whole by the uploads provider in auto mode: each entry's source and the autoCaptions part", async () => {
+    const french = captionRow({ language: "fr", label: "French", file_id: fileIdOf(2), source: "upload" });
+    watch(withState(settled(), [french]), jobRecord({ status: "failed", errorCode: "transcribe_failed", claimable: false, attemptsToday: 1 }));
+    const live = readLessonStatus(await (await get()).json())?.live;
+    expect(live?.captions?.map((entry) => [entry.language, entry.source])).toEqual([["fr", "upload"]]);
+    expect(live?.autoCaptions).toStrictEqual({ state: "failed", language: "en", canTryAgain: true });
   });
 
   // A guard, green from the start, moved from lesson-status-captions.test.ts: auto allows uploads as

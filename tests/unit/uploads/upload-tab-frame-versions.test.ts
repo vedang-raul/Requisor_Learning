@@ -32,7 +32,7 @@ const pending = (over: Partial<PendingUpload> = {}): PendingUpload => ({
 const version = (over: Partial<NewVersion> = {}): NewVersion => ({ renderStatus: "submitted", keptMs: 577_000, createdAt: "2026-12-08T11:58:00.000Z", ...over });
 const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
   status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 602_000, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
-  captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
+  captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null, ...over,
 });
 const statusOf = (waiting: PendingUpload | null, shown: LiveVideo | null = null): LessonStatus =>
   ({ lesson: { title: "Week 1", courseTitle: "Intro" }, live: shown, pending: waiting });

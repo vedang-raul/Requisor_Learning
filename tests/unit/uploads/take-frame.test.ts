@@ -33,7 +33,7 @@ const CAP_LINES = ["This video is 43 minutes long.", "Videos can be up to 30 min
 
 const live = (over: Partial<LiveVideo> = {}): LiveVideo => ({
   status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 2_538_000, assetId: "2d3e4f50-6172-4c83-9d94-e5f607182930", newVersion: null,
-  edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, ...over,
+  edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null, ...over,
 });
 const pending = (over: Partial<PendingUpload> = {}): PendingUpload => ({
   assetId: ASSET, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",

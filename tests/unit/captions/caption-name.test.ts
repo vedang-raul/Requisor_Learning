@@ -116,8 +116,10 @@ describe("the name learners see", () => {
   // staying unseen, and so does any character outside ASCII that shows as nothing: the modules
   // write every such character as an escape. Read as bytes, so nothing is decoded first. A named
   // file that is missing fails the read.
-  it("the five captions modules are plain ASCII, with no raw hidden character", () => {
-    const modules = ["caption-languages.ts", "caption-name.ts", "caption-requests.ts", "caption-words.ts", "captions-area.ts"];
+  it("the six captions modules are plain ASCII, with no raw hidden character", () => {
+    const modules = [
+      "caption-languages.ts", "caption-name.ts", "caption-requests.ts", "caption-words.ts", "captions-area.ts", "captions-area-view.ts",
+    ];
     const isPlain = (byte: number): boolean => byte === 9 || byte === 10 || (byte >= 32 && byte <= 126);
     const found = modules.flatMap((name) => {
       const bytes = readFileSync(join(CAPTIONS, name));

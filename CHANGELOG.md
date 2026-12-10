@@ -190,11 +190,12 @@ creates it too). Only automatic captions write to it. Nothing existing changes. 
 captions call it.
 
 ### Fixed
-- **Captions on an edited lecture video** (learners): once an edit of a lesson's uploaded video
-  goes live, its captions now move to match the cuts instead of disappearing. Captions wholly
-  inside a cut part are left out, and one that runs into a cut stops where the cut starts. A
-  caption that runs into or across a cut keeps all its words, including any spoken in the cut
-  part. Adding or editing captions on an edited video still waits. No database change.
+- **Captions on an edited lecture video** (learners and tutors): once an edit of a lesson's
+  uploaded video goes live, its captions now move to match the cuts instead of disappearing.
+  Captions wholly inside a cut part are left out, and one that runs into a cut stops where the cut
+  starts. A caption that runs into or across a cut keeps all its words, including any spoken in
+  the cut part. Tutors see the moved captions in the Captions area with Remove only; adding or
+  editing captions on an edited video still waits. No database change.
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording, no open tab signs you out for inactivity and your sign-in is renewed
   every 10 minutes, for up to 4 hours 30 minutes after you last used the recorder's tab or its
@@ -367,6 +368,18 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Captions area: automatic captions and edited videos** (tutors; only while lecture video is
+  on): with `MEDIA_CAPTIONS=auto`, the area says while English captions are being made from the
+  video's sound and when they are done. An automatic row is marked "Automatic", with a reminder to
+  check its names and terms in the editor, and a video with no speech says so. An English file
+  uploaded meanwhile is used instead. If the captions couldn't be made, the area says so with Try
+  again: up to 3 tries in 24 hours for each video, the first automatic one included; once they are
+  used up, it says to try again tomorrow or, except on an edited video, to add your own .vtt or
+  .srt file. Remove's question now says what happens to automatic captions. A video whose edit is
+  live lists its captions with Remove only, under "Captions were moved to match your cuts." and
+  why nothing else can change; a file refused because an edit went live says so. While a new
+  version of the video is being made, nothing in the area can be pressed until it is live. The
+  edited list and the wait apply in upload mode too. No database change.
 - **Recorder teleprompter, voice follow** (only while lecture video is on: `MEDIA_PIPELINE` on,
   and never in a production build for now): under the residency setting's default, `us-only`
   (`MEDIA_RESIDENCY`), the teleprompter now starts with voice follow off, because the browser's

@@ -1,9 +1,11 @@
 import { isCaptionLanguageCode } from "@/lib/captions/caption-languages";
 import { retryAfterMsOf, type FetchFn } from "@/lib/media/upload-answers";
-import { limitTo, statusPath } from "@/lib/uploads/lesson-status";
+import { limitTo, readAutoCaptions, statusPath } from "@/lib/uploads/lesson-status";
+import type { AutoCaptions } from "@/lib/uploads/types";
 
 // The browser's three calls to the caption route, /api/media/lessons/<lessonId>/captions/<language>/,
-// and what each answer means (plan task 5.1e): a save's PUT, a removal's DELETE and the file's GET.
+// and what each answer means (plan task 5.1e): a save's PUT, a removal's DELETE and the file's GET,
+// and Try again's POST to the auto-captions route (5.3d).
 // Like the status reader, nothing here throws, and fetch comes in as an argument and is called as a
 // plain function, since the window's own throws when called on an object. An answer is read by its
 // status and, on that status, by the route's own code (task 5.1f), never by its sentence, which no
@@ -50,6 +52,18 @@ export type RemoveOutcome =
   | { readonly kind: "failed" }
   | { readonly kind: "aborted" };
 
+/** Why the auto-captions route refused Try again: its own code where it sends one (5.3b), else what the status says. */
+export type AutoCaptionsRefusal =
+  | "auto_captions_off" | "auto_captions_active" | "auto_captions_limit" | "auto_captions_exists" | "wrong_state"
+  | "captions_off" | "caption_not_uploader" | "signed_out" | "lesson_gone";
+
+export type AutoCaptionsOutcome =
+  | { readonly kind: "started"; readonly autoCaptions: AutoCaptions }
+  | { readonly kind: "refused"; readonly reason: AutoCaptionsRefusal }
+  | { readonly kind: "limited"; readonly retryAfterMs: number | null }
+  | { readonly kind: "failed" }
+  | { readonly kind: "aborted" };
+
 export type TextOutcome =
   | { readonly kind: "ok"; readonly text: string; readonly revision: string }
   | { readonly kind: "gone" }
@@ -78,6 +92,12 @@ const ROUTE_CODES: ReadonlyMap<number, readonly SaveRefusal[]> = new Map<number,
 const SAVE_STATUSES: ReadonlyMap<number, SaveRefusal> = new Map<number, SaveRefusal>([[401, "signed_out"], [404, "lesson_gone"], [413, "file_too_big"]]);
 // The codes a removal can meet, each on its status. A removal sends no file, so no other code is its own.
 const REMOVE_CODES: ReadonlyMap<number, RemoveRefusal> = new Map<number, RemoveRefusal>([[403, "caption_not_uploader"], [409, "wrong_state"], [503, "captions_off"]]);
+// The auto route's codes, each on the one status it comes with (5.3b's gates and createCaptionJob's refusals).
+const AUTO_CODES: ReadonlyMap<number, readonly AutoCaptionsRefusal[]> = new Map<number, readonly AutoCaptionsRefusal[]>([
+  [403, ["caption_not_uploader"]],
+  [409, ["auto_captions_off", "auto_captions_active", "auto_captions_limit", "auto_captions_exists", "wrong_state"]],
+  [503, ["captions_off"]],
+]);
 
 /** A field the body holds itself, never one from a prototype; undefined for a body that is no plain object. */
 function ownField(body: unknown, name: string): unknown {
@@ -85,10 +105,10 @@ function ownField(body: unknown, name: string): unknown {
   return Object.prototype.hasOwnProperty.call(body, name) ? (body as Readonly<Record<string, unknown>>)[name] : undefined;
 }
 
-/** The body's own code when it is one of this status's, else undefined. */
-function codeOn(status: number, body: unknown): SaveRefusal | undefined {
+/** The body's own code when the table holds it for this status, else undefined. */
+function codeOn<T extends string>(codes: ReadonlyMap<number, readonly T[]>, status: number, body: unknown): T | undefined {
   const code = ownField(body, "code");
-  return (ROUTE_CODES.get(status) ?? []).find((known) => known === code);
+  return (codes.get(status) ?? []).find((known) => known === code);
 }
 
 const isCount = (value: unknown, least: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= least;
@@ -141,7 +161,7 @@ export function saveAnswerOf(status: number, body: unknown, retryAfter: string |
     return saved === null ? FAILED : { kind: "saved", ...saved };
   }
   if (status === 429) return { kind: "limited", retryAfterMs: retryAfterMsOf(retryAfter) };
-  const reason = SAVE_STATUSES.get(status) ?? codeOn(status, body);
+  const reason = SAVE_STATUSES.get(status) ?? codeOn(ROUTE_CODES, status, body);
   if (reason !== undefined) return { kind: "refused", reason };
   return status === 403 ? { kind: "refused", reason: "lesson_gone" } : FAILED;
 }
@@ -157,7 +177,27 @@ export function removeAnswerOf(status: number, body: unknown, retryAfter: string
   if (status === 401) return { kind: "refused", reason: "signed_out" };
   if (status === 404) return { kind: "refused", reason: "lesson_gone" };
   const named = REMOVE_CODES.get(status);
-  if (named !== undefined && codeOn(status, body) === named) return { kind: "refused", reason: named };
+  if (named !== undefined && codeOn(ROUTE_CODES, status, body) === named) return { kind: "refused", reason: named };
+  return status === 403 ? { kind: "refused", reason: "lesson_gone" } : FAILED;
+}
+
+/**
+ * What Try again's answer means, as a save's is read. A 202 is the job made, when its autoCaptions
+ * reads as the status route's does. A 429 is the limit, with its wait. A 401 and a 404 are read by
+ * the status alone. A 403, a 409 and a 503 are read by the auto route's own code; any other 403 is
+ * the role check's or the pending gate's, so the person can no longer change the lesson. Any other
+ * answer is failed.
+ */
+export function autoCaptionsAnswerOf(status: number, body: unknown, retryAfter: string | null): AutoCaptionsOutcome {
+  if (status === 202) {
+    const autoCaptions = readAutoCaptions(ownField(body, "autoCaptions"));
+    return autoCaptions === null ? FAILED : { kind: "started", autoCaptions };
+  }
+  if (status === 429) return { kind: "limited", retryAfterMs: retryAfterMsOf(retryAfter) };
+  if (status === 401) return { kind: "refused", reason: "signed_out" };
+  if (status === 404) return { kind: "refused", reason: "lesson_gone" };
+  const reason = codeOn(AUTO_CODES, status, body);
+  if (reason !== undefined) return { kind: "refused", reason };
   return status === 403 ? { kind: "refused", reason: "lesson_gone" } : FAILED;
 }
 
@@ -231,5 +271,22 @@ export function requestCaptionText(lessonId: string, language: string, signal: A
     const revision = response.headers.get(REVISION_HEADER);
     if (revision === null || !REVISION.test(revision)) return FAILED;
     return { kind: "ok", text: await response.text(), revision };
+  });
+}
+
+// The auto-captions route's path. statusPath throws a TypeError for an id that wouldn't stay one
+// segment, so this is called inside the ask, where a throw reads as failed.
+const autoCaptionsPath = (lessonId: string): string => `${statusPath(lessonId)}auto-captions/`;
+
+/**
+ * Try again on a failed automatic caption job: one POST of {} as JSON, with the same options. The
+ * route makes no AWS call: the next status read starts the job.
+ */
+export function requestAutoCaptions(lessonId: string, signal: AbortSignal, fetchFn: FetchFn, limitMs: number): Promise<AutoCaptionsOutcome> {
+  return underLimit(limitMs, signal, async (own) => {
+    const response = await fetchFn(autoCaptionsPath(lessonId), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store", credentials: "same-origin", redirect: "error", signal: own,
+    });
+    return autoCaptionsAnswerOf(response.status, await jsonOf(response), response.headers.get("Retry-After"));
   });
 }

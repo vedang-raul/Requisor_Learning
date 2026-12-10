@@ -2,8 +2,8 @@
 // in node with no DOM, and a server render runs no effect, so useRef, useReducer and useEffect are stand-ins that keep
 // the refs between renders, as React does, count the redraws asked for and write down each effect; the tests call
 // LessonCaptions, run its effects by hand and press its buttons through the elements it returns. The rules are the
-// real ones, watched; the two calls are stand-ins whose answers each test settles. lesson-captions.test.ts holds
-// what each state draws.
+// real ones, watched; the calls are stand-ins whose answers each test settles. lesson-captions.test.ts holds what
+// each state draws. 5.3d adds Try again's call, the read's automatic captions, and the wait while a new version is made.
 import { join } from "node:path";
 import * as React from "react";
 import { createElement, isValidElement, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
@@ -13,9 +13,11 @@ import { ancestorsOf, functionNamed, mutated, nodesOf, ownerOf, parsePage } from
 import { CAPTION_ACCEPT, LessonCaptions, type LessonCaptionsProps } from "@/components/tutor/lesson-captions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { captionBody, requestCaptionRemove, requestCaptionSave, type RemoveOutcome, type SaveOutcome } from "@/lib/captions/caption-requests";
+import {
+  captionBody, requestAutoCaptions, requestCaptionRemove, requestCaptionSave, type AutoCaptionsOutcome, type RemoveOutcome, type SaveOutcome,
+} from "@/lib/captions/caption-requests";
 import { stepCaptionsArea, type AreaEvent } from "@/lib/captions/captions-area";
-import type { CaptionFile, LiveVideo } from "@/lib/uploads/types";
+import type { AutoCaptions, CaptionFile, LiveVideo } from "@/lib/uploads/types";
 
 type AskedEffect = { readonly effect: EffectCallback; readonly deps?: DependencyList };
 type Ref = { current: unknown };
@@ -48,11 +50,12 @@ jest.mock("react", () => {
   };
 });
 
-// The two calls answer with promises the tests settle; the rest of the module, captionBody with it, is real.
+// The three calls answer with promises the tests settle; the rest of the module, captionBody with it, is real.
 jest.mock("@/lib/captions/caption-requests", () => ({
   ...jest.requireActual<typeof import("@/lib/captions/caption-requests")>("@/lib/captions/caption-requests"),
   requestCaptionSave: jest.fn(),
   requestCaptionRemove: jest.fn(),
+  requestAutoCaptions: jest.fn(),
 }));
 
 // The real rules, watched: which events reach them is these tests' point.
@@ -71,19 +74,27 @@ const T = new Date(2026, 11, 8, 14, 0, 0).getTime();
 const ASSET = "0b9f6c1e-8a1d-4c39-9a51-3f0e2d7c6b5a";
 const OTHER_ASSET = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const LESSON_ID = "intro-course-lesson-1";
-const ENGLISH: CaptionFile = { language: "en", label: "English", cueCount: 812, updatedAt: new Date(T).toISOString(), revision: "0123456789abcdef" };
+const ENGLISH: CaptionFile = {
+  language: "en", label: "English", cueCount: 812, updatedAt: new Date(T).toISOString(), revision: "0123456789abcdef", source: "upload",
+};
 const SPANISH: CaptionFile = {
   language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: new Date(2026, 11, 3, 9, 0, 0).toISOString(), revision: "fedcba9876543210",
+  source: "upload",
 };
 const LIVE: LiveVideo = {
   status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: 2_538_000, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
-  captions: [ENGLISH, SPANISH], captionLengthMs: 2_538_000, canChangeCaptions: true,
+  captions: [ENGLISH, SPANISH], captionLengthMs: 2_538_000, canChangeCaptions: true, autoCaptions: null,
 };
 /** The add form's cases list Spanish alone, so the browser's en-US gives English. */
 const SPANISH_ONLY: LiveVideo = { ...LIVE, captions: [SPANISH] };
 const SRT = "1\n00:00:01,000 --> 00:00:04,000\nHello and welcome.\n\n2\n00:00:04,500 --> 00:00:07,250\nSee you next week.\n";
 const FILE = new File([SRT], "week-3-supply-chains.srt");
 const QUESTION = "Learners who open the lesson from now on won't see them. To bring them back, upload the file again.";
+// A failed automatic job with a try left, over the Spanish row alone (5.3b's part; the automatic-captions mock, A3 b).
+const AUTO_FAILED: AutoCaptions = { state: "failed", language: "en", canTryAgain: true };
+const MAKING: AutoCaptions = { state: "making", language: "en", canTryAgain: false };
+const FAILED_LIVE: LiveVideo = { ...LIVE, captions: [SPANISH], autoCaptions: AUTO_FAILED };
+const MAKING_LINE = "English captions are being made from the video's sound. This can take several minutes.";
 
 function propsWith(over: Partial<LessonCaptionsProps> = {}): LessonCaptionsProps {
   return {
@@ -101,6 +112,7 @@ function deferred<T>(): Deferred<T> {
 
 let saves: Deferred<SaveOutcome>[] = [];
 let removes: Deferred<RemoveOutcome>[] = [];
+let tries: Deferred<AutoCaptionsOutcome>[] = [];
 let clock: { readonly mockRestore: () => void } | null = null;
 const realNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 /** A browser whose navigator is the one given. */
@@ -111,6 +123,7 @@ function stubNavigator(value: unknown): void {
 beforeEach(() => {
   saves = [];
   removes = [];
+  tries = [];
   jest.mocked(stepCaptionsArea).mockClear();
   jest.mocked(requestCaptionSave).mockReset().mockImplementation(() => {
     const answer = deferred<SaveOutcome>();
@@ -120,6 +133,11 @@ beforeEach(() => {
   jest.mocked(requestCaptionRemove).mockReset().mockImplementation(() => {
     const answer = deferred<RemoveOutcome>();
     removes.push(answer);
+    return answer.promise;
+  });
+  jest.mocked(requestAutoCaptions).mockReset().mockImplementation(() => {
+    const answer = deferred<AutoCaptionsOutcome>();
+    tries.push(answer);
     return answer.promise;
   });
   stubNavigator({ language: "en-US" });
@@ -213,6 +231,8 @@ const pickIn = (tree: ReactNode, file: unknown): PickedTarget => changeIn(tree, 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 /** The events that reached the rules, the reads left out. */
 const sent = (): readonly AreaEvent[] => jest.mocked(stepCaptionsArea).mock.calls.map(([, event]) => event).filter((event) => event.type !== "read");
+/** The reads that reached the rules. */
+const reads = (): readonly AreaEvent[] => jest.mocked(stepCaptionsArea).mock.calls.map(([, event]) => event).filter((event) => event.type === "read");
 
 /** The add form open over the props' list: Add another language, then FILE picked; its render, and the area's close. */
 async function addForm(props: LessonCaptionsProps): Promise<Opened> {
@@ -259,10 +279,15 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
 
   it("each render hands the rules the provider's last read, and nothing before one has answered", () => {
     const props = propsWith();
-    const reads = (): readonly AreaEvent[] => jest.mocked(stepCaptionsArea).mock.calls.map(([, event]) => event).filter((event) => event.type === "read");
     mount();
     renderOnce(props);
-    expect(reads()).toEqual([{ type: "read", read: { assetId: ASSET, captions: LIVE.captions, canChangeCaptions: true, captionLengthMs: 2_538_000, durationMs: 2_538_000, sentAt: T } }]);
+    expect(reads()).toEqual([{
+      type: "read",
+      read: {
+        assetId: ASSET, captions: LIVE.captions, canChangeCaptions: true, autoCaptions: null, captionLengthMs: 2_538_000, durationMs: 2_538_000, versionBeingMade: false,
+        sentAt: T,
+      },
+    }]);
     const [first] = reads();
     expect(first.type === "read" ? first.read.captions : null).toBe(LIVE.captions);
     // A second render with the same props: the rules hand back the very state they were given.
@@ -272,7 +297,10 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
     jest.mocked(stepCaptionsArea).mockClear();
     mount();
     renderOnce(propsWith({ live: null }));
-    expect(reads()).toEqual([{ type: "read", read: { assetId: null, captions: null, canChangeCaptions: null, captionLengthMs: null, durationMs: null, sentAt: T } }]);
+    expect(reads()).toEqual([{
+      type: "read",
+      read: { assetId: null, captions: null, canChangeCaptions: null, autoCaptions: null, captionLengthMs: null, durationMs: null, versionBeingMade: false, sentAt: T },
+    }]);
     jest.mocked(stepCaptionsArea).mockClear();
     mount();
     renderOnce(propsWith({ readAt: null }));
@@ -661,5 +689,87 @@ describe("what each press in the Captions area does (plan task 5.1g)", () => {
       .toEqual([...hooks.slice(0, -1), "after the first return: useEffect(() => {"]);
     // A hook in the tree's parts would run only for the views that draw them.
     expect(hooksIn(mutated(SOURCE, [[TREE_SWITCH, `  useRef(null);\n${TREE_SWITCH}`]]))).toEqual(["in captionsAreaTree", ...hooks]);
+  });
+
+  // Try again's call (plan task 5.3d; the automatic-captions mock, A3): the failed card's button, over the Spanish row.
+  it("Try again makes the one call the rules hand back: requestAutoCaptions under the 20-second limit, once, and the buttons wait", () => {
+    const props = propsWith({ live: FAILED_LIVE });
+    const { tree } = opened(props);
+    press(tree, "Try again");
+    const { calls } = jest.mocked(requestAutoCaptions).mock;
+    expect(calls).toEqual([[LESSON_ID, expect.any(AbortSignal), fetch, 20_000]]);
+    expect([calls[0][1].aborted, jest.mocked(requestCaptionSave).mock.calls.length, jest.mocked(requestCaptionRemove).mock.calls.length]).toEqual([false, 0, 0]);
+    // The tree drawn before the press still holds Try again on: a second press sends nothing more.
+    press(tree, "Try again");
+    expect(requestAutoCaptions).toHaveBeenCalledTimes(1);
+    expect(buttonsIn(renderOnce(props).tree)).toEqual([["Try again", true], ["Edit", true], ["Replace", true], ["Remove", true], ["Add another language", true]]);
+    expect(buttonsIn(withRole(opened(propsWith({ live: FAILED_LIVE, waiting: true })).tree, "alert"))).toEqual([["Try again", true]]);
+  });
+
+  it("Try again's answer reaches the rules with the call's id and the time it came, and started brings the making line back", async () => {
+    const props = propsWith({ live: FAILED_LIVE });
+    const { tree } = opened(props);
+    press(tree, "Try again");
+    clock = jest.spyOn(Date, "now").mockReturnValue(T + 30_000);
+    tries[0].resolve({ kind: "started", autoCaptions: MAKING });
+    await flush();
+    expect(sent().slice(-1)).toEqual([{ type: "try_again_answered", id: 1, outcome: { kind: "started", autoCaptions: MAKING }, at: T + 30_000 }]);
+    const next = renderOnce(props).tree;
+    expect([cardTitles(next), withRole(next, "status").map((line) => textIn(line))]).toEqual([[], [MAKING_LINE]]);
+  });
+
+  it("an area that has gone drops Try again's answer and aborts its call", async () => {
+    const trying = opened(propsWith({ live: FAILED_LIVE }));
+    press(trying.tree, "Try again");
+    trying.close();
+    expect(jest.mocked(requestAutoCaptions).mock.calls[0][1].aborted).toBe(true);
+    jest.mocked(stepCaptionsArea).mockClear();
+    tries[0].resolve({ kind: "started", autoCaptions: MAKING });
+    await flush();
+    expect(sent()).toEqual([]);
+  });
+
+  it("each render hands the rules the read's automatic captions, and whether a new version is being made", () => {
+    mount();
+    renderOnce(propsWith({ live: FAILED_LIVE }));
+    expect(reads()).toEqual([{
+      type: "read",
+      read: {
+        assetId: ASSET, captions: FAILED_LIVE.captions, canChangeCaptions: true, autoCaptions: AUTO_FAILED, captionLengthMs: 2_538_000, durationMs: 2_538_000,
+        versionBeingMade: false, sentAt: T,
+      },
+    }]);
+    // By the uploads store's own rule: queued and submitted are being made; an error or a cancel is a version that failed (E4).
+    const madeFor = (renderStatus: "queued" | "submitted" | "error" | "canceled"): unknown => {
+      jest.mocked(stepCaptionsArea).mockClear();
+      mount();
+      renderOnce(propsWith({ live: { ...LIVE, newVersion: { renderStatus, keptMs: 2_400_000, createdAt: new Date(T).toISOString() } } }));
+      return reads().map((event) => (event.type === "read" ? event.read.versionBeingMade : null));
+    };
+    expect((["queued", "submitted", "error", "canceled"] as const).map(madeFor)).toEqual([[true], [true], [false], [false]]);
+  });
+
+  it("while a new version is being made nothing can be pressed, until a read shows it live", () => {
+    const making: LiveVideo = { ...FAILED_LIVE, newVersion: { renderStatus: "queued", keptMs: 2_400_000, createdAt: new Date(T).toISOString() } };
+    const { tree } = opened(propsWith({ live: making }));
+    expect(buttonsIn(tree)).toEqual([["Try again", true], ["Edit", true], ["Replace", true], ["Remove", true], ["Add another language", true]]);
+    // A handler reached anyway, as a stale tree's could be: the rules send nothing.
+    (propsOf(buttonCalled(tree, "Try again")).onClick as () => void)();
+    expect([requestAutoCaptions, requestCaptionSave, requestCaptionRemove].map((call) => jest.mocked(call).mock.calls.length)).toEqual([0, 0, 0]);
+    expect(buttonsIn(renderOnce(propsWith({ live: FAILED_LIVE, readAt: T + 5_000 })).tree).map(([, off]) => off)).toEqual([false, false, false, false, false]);
+    // A version that failed is not being made, and the Upload tab draws no E3 for it: every button stays on.
+    const failedVersion: LiveVideo = { ...FAILED_LIVE, newVersion: { renderStatus: "error", keptMs: 2_400_000, createdAt: new Date(T).toISOString() } };
+    expect(buttonsIn(opened(propsWith({ live: failedVersion })).tree).map(([, off]) => off)).toEqual([false, false, false, false, false]);
+  });
+
+  it("Remove on an edited video asks the row's own question, with C5 a's first sentence only (R2), and removes on yes", async () => {
+    const confirmRemove = jest.fn(async () => true);
+    press(opened(propsWith({ live: { ...LIVE, captionLengthMs: null }, confirmRemove })).tree, "Remove the English captions");
+    await flush();
+    expect(confirmRemove.mock.calls).toEqual([[{
+      title: "Remove the English captions?", message: "Learners who open the lesson from now on won't see them.", confirm: "Remove captions", cancel: "Keep the captions",
+      danger: true,
+    }]]);
+    expect(jest.mocked(requestCaptionRemove).mock.calls).toEqual([[LESSON_ID, "en", expect.any(AbortSignal), fetch, 20_000]]);
   });
 });

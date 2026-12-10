@@ -1,12 +1,14 @@
 // What the tutor's Captions area shows and does (plan task 5.1e), stepped event by event with no
 // screen: which approved state shows (C1's empty area, C3's list, the co-tutor's locked list, C2's
 // form), what a status read changes, and the one call a step hands back. Words are written out as
-// the approved captions mock writes them. captions-area-cards.test.ts holds C4's cards.
+// the approved captions mock writes them. captions-area-cards.test.ts holds C4's cards, and
+// captions-area-auto.test.ts the automatic captions, Try again and an edited video's list (5.3d).
 import { CAPTION_BODY_MAX_BYTES, bodyBytes, captionBody, type RemoveOutcome, type SaveOutcome } from "@/lib/captions/caption-requests";
 import {
-  captionsAreaView, emptyCaptionsArea, readChosenFile, stepCaptionsArea,
-  type AreaEvent, type AreaRead, type AreaState, type AreaStep, type AreaView, type CaptionRow, type ChosenFile, type FormView, type PickTarget,
+  emptyCaptionsArea, readChosenFile, stepCaptionsArea,
+  type AreaEvent, type AreaRead, type AreaState, type AreaStep, type CaptionRow, type ChosenFile, type PickTarget,
 } from "@/lib/captions/captions-area";
+import { captionsAreaView, type AreaView, type FormView } from "@/lib/captions/captions-area-view";
 
 const DOT = String.fromCharCode(0xb7);
 const ELLIPSIS = String.fromCharCode(0x2026);
@@ -19,6 +21,9 @@ const ADD: PickTarget = { mode: "add" };
 const REPLACE_EN: PickTarget = { mode: "replace", language: "en" };
 const LONG_NAME = "English (with speaker names and sound effects)";
 const QUESTION = "Learners who open the lesson from now on won't see them. To bring them back, upload the file again.";
+// C3's last line in upload mode (mock:769), and E4's line with A7's limit over an edited video's rows.
+const BELONGS = "Captions belong to this video. If you replace the video, the new one starts with no captions.";
+const EDITED_LINE = "Captions were moved to match your cuts. On an edited video, captions can be removed but not uploaded or edited.";
 // C2's lines that several tests meet (mock:622, :627, :705), and C2 c's button and status (mock:669-670).
 const LANGUAGE_HINT = "Picked from your browser's language. Change it if the file is in another language.";
 const NAME_HINT = "Shown in the video player's captions menu.";
@@ -27,7 +32,7 @@ const UPLOADING = { label: `Uploading${ELLIPSIS}`, disabled: true };
 const CHECKING = "Checking the file and saving it.";
 
 const row = (language: string, label: string, cueCount: number, updatedAt: number): CaptionRow =>
-  ({ language, label, cueCount, updatedAt: new Date(updatedAt).toISOString() });
+  ({ language, label, cueCount, updatedAt: new Date(updatedAt).toISOString(), source: "upload" });
 const EN = row("en", "English", 812, T);
 const ES = row("es-419", "Spanish (Latin America)", 798, new Date(2026, 11, 3, 9, 0, 0).getTime());
 const FR = row("fr", "French", 640, T);
@@ -35,7 +40,11 @@ const FR = row("fr", "French", 640, T);
 const TEN: readonly CaptionRow[] = ["ar", "de", "en", "es", "fr", "hi", "it", "ja", "ko", "zh-Hans"].map((language) => row(language, `Track ${language}`, 10, T));
 
 const read = (over: Partial<AreaRead> = {}): AreaEvent => ({
-  type: "read", read: { assetId: ASSET, captions: [EN, ES], canChangeCaptions: true, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, sentAt: T, ...over },
+  type: "read",
+  read: {
+    assetId: ASSET, captions: [EN, ES], canChangeCaptions: true, autoCaptions: null, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, versionBeingMade: false,
+    sentAt: T, ...over,
+  },
 });
 /** A read that couldn't list the captions: all three caption fields come null together. */
 const unlisted = (sentAt: number): AreaEvent => read({ captions: null, canChangeCaptions: null, captionLengthMs: null, sentAt });
@@ -82,7 +91,7 @@ const allTrue = (count: number): readonly boolean[] => Array.from({ length: coun
 
 /** A row as the list draws it; sentence is the list's English name where the name learners see differs. */
 const rowView = (code: string, label: string, count: string, updated: string, sentence: string = label): Readonly<Record<string, unknown>> => ({
-  language: code, name: label, count, updated,
+  language: code, name: label, count, updated, chip: null, nudge: null,
   labels: { edit: `Edit the ${sentence} captions`, replace: `Replace the ${sentence} captions`, remove: `Remove the ${sentence} captions` },
   edit: { label: "Edit", name: `Edit the ${sentence} captions` },
   question: { title: `Remove the ${sentence} captions?`, message: QUESTION, confirm: "Remove captions", cancel: "Keep the captions", danger: true },
@@ -101,7 +110,9 @@ function frozen<T>(value: T): T {
 describe("what a status read shows", () => {
   it("shows nothing before a read, and nothing while the first read lists no captions", () => {
     const empty = emptyCaptionsArea();
-    expect(empty).toEqual({ assetId: null, listed: null, durationMs: null, sentAt: null, changes: [], form: null, notice: null, out: null, nextId: 1 });
+    expect(empty).toEqual({
+      assetId: null, listed: null, durationMs: null, sentAt: null, changes: [], form: null, notice: null, out: null, auto: null, versionBeingMade: false, nextId: 1,
+    });
     expect([Object.isFrozen(empty), Object.isFrozen(empty.changes)]).toEqual([true, true]);
     expect(view(empty)).toEqual({ kind: "none" });
     // Captions are off, or the list couldn't be read: the browser can't tell which.
@@ -109,18 +120,20 @@ describe("what a status read shows", () => {
   });
 
   it("C1: a ready video with no captions is the empty area", () => {
-    expect(view(after(read({ captions: [] })))).toEqual({ kind: "empty", card: null, busy: false });
+    expect(view(after(read({ captions: [] })))).toEqual({ kind: "empty", card: null, auto: null, busy: false });
   });
 
   it("C3: the rows as the read lists them, each with its name, count, age and labels, and the count of languages", () => {
     // The English row with every word written out (mock:757-758, and C5 a's question, mock:1076-1079).
     const english = {
-      language: "en", name: "English", count: "812 captions", updated: "Updated just now",
+      language: "en", name: "English", count: "812 captions", updated: "Updated just now", chip: null, nudge: null,
       labels: { edit: "Edit the English captions", replace: "Replace the English captions", remove: "Remove the English captions" },
       edit: { label: "Edit", name: "Edit the English captions" },
       question: { title: "Remove the English captions?", message: QUESTION, confirm: "Remove captions", cancel: "Keep the captions", danger: true },
     };
-    expect(view(after(read()))).toEqual({ kind: "list", notice: null, rows: [english, ES_VIEW], canAdd: true, countLine: "2 of 10 languages", busy: false });
+    expect(view(after(read()))).toEqual({
+      kind: "list", notice: null, auto: null, rows: [english, ES_VIEW], canAdd: true, countLine: "2 of 10 languages", belongs: BELONGS, busy: false,
+    });
   });
 
   it("at 10 languages Add another language gives way to C4 h's line", () => {
@@ -140,7 +153,7 @@ describe("what a status read shows", () => {
     expect(namesOf(later)).toEqual(["English", "Spanish (Latin America)"]);
     // The video's own length follows the newest read; the list keeps its lock flag and its caption length.
     expect([later.durationMs, later.sentAt]).toEqual([null, T + 5000]);
-    expect(later.listed).toEqual({ rows: [EN, ES], canChange: true, captionLengthMs: LENGTH_MS });
+    expect(later.listed).toEqual({ rows: [EN, ES], canChange: true, captionLengthMs: LENGTH_MS, autoCaptions: null });
   });
 
   it("starts afresh when another video is live, and when none is", () => {
@@ -149,9 +162,13 @@ describe("what a status read shows", () => {
     expect([busy.changes.length, busy.form === null, busy.notice === null, busy.nextId]).toEqual([1, false, false, 3]);
     const other = from(busy, read({ assetId: OTHER_ASSET, captions: [FR], sentAt: T + 5000 }));
     expect(view(other)).toEqual({
-      kind: "list", notice: null, rows: [rowView("fr", "French", "640 captions", "Updated just now")], canAdd: true, countLine: "1 of 10 languages", busy: false,
+      kind: "list", notice: null, auto: null, rows: [rowView("fr", "French", "640 captions", "Updated just now")], canAdd: true, countLine: "1 of 10 languages",
+      belongs: BELONGS, busy: false,
     });
-    expect(other).toEqual({ ...emptyCaptionsArea(), assetId: OTHER_ASSET, listed: { rows: [FR], canChange: true, captionLengthMs: LENGTH_MS }, durationMs: LENGTH_MS, sentAt: T + 5000, nextId: 3 });
+    expect(other).toEqual({
+      ...emptyCaptionsArea(), assetId: OTHER_ASSET, listed: { rows: [FR], canChange: true, captionLengthMs: LENGTH_MS, autoCaptions: null }, durationMs: LENGTH_MS,
+      sentAt: T + 5000, nextId: 3,
+    });
     // Another video's read counts whenever it was sent, and one that lists nothing shows nothing.
     const unread = from(busy, read({ assetId: OTHER_ASSET, captions: null, canChangeCaptions: null, captionLengthMs: null, sentAt: T - 1000 }));
     expect([view(unread), unread.assetId, unread.listed, unread.sentAt, unread.nextId]).toEqual([{ kind: "none" }, OTHER_ASSET, null, T - 1000, 3]);
@@ -160,16 +177,22 @@ describe("what a status read shows", () => {
     expect(none).toEqual({ ...emptyCaptionsArea(), nextId: 3 });
   });
 
-  it("shows nothing for a video whose edit is live: a list with no caption length", () => {
+  // An edit is live: a list with no caption length. captions-area-auto.test.ts's E1 to E5 hold what the edited view does.
+  it("an edited video's list is the edited view, until a read with a length", () => {
     const edited = after(read({ captionLengthMs: null }));
-    expect(view(edited)).toEqual({ kind: "none" });
+    const editedRow = (shownRow: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> =>
+      ({ ...shownRow, edit: null, question: { ...(shownRow.question as object), message: "Learners who open the lesson from now on won't see them." } });
+    const drawn = { kind: "edited", notice: null, auto: null, moved: EDITED_LINE, rows: [editedRow(EN_VIEW), editedRow(ES_VIEW)], belongs: BELONGS, busy: false };
+    expect(view(edited)).toEqual(drawn);
     const stillEdited = from(edited, unlisted(T + 5000));
-    expect(view(stillEdited)).toEqual({ kind: "none" });
+    expect(view(stillEdited)).toEqual(drawn);
     expect(namesOf(from(stillEdited, read({ sentAt: T + 10_000 })))).toEqual(["English", "Spanish (Latin America)"]);
   });
 
   it("a co-tutor sees the rows without buttons, and nothing when there are none", () => {
-    expect(view(after(read({ canChangeCaptions: false })))).toEqual({ kind: "locked", rows: [{ ...EN_VIEW, edit: null }, { ...ES_VIEW, edit: null }] });
+    expect(view(after(read({ canChangeCaptions: false })))).toEqual({
+      kind: "locked", auto: null, rows: [{ ...EN_VIEW, edit: null }, { ...ES_VIEW, edit: null }], moved: null, belongs: BELONGS,
+    });
     expect(view(after(read({ canChangeCaptions: false, captions: [] })))).toEqual({ kind: "none" });
   });
 
@@ -286,7 +309,8 @@ describe("the form", () => {
     expect(view(after(read({ captions: TEN }), picked(REPLACE_EN))).kind).toBe("form");
   });
 
-  it("no call goes out, and nothing changes, for a co-tutor or an edited video", () => {
+  // Remove does go out on an edited video: captions-area-auto.test.ts's E2 and E4.
+  it("no call goes out, and nothing changes, for a co-tutor, and no file goes out for an edited video", () => {
     const open = after(read(), picked(ADD, "fr-FR"));
     const refusedPick: AreaEvent = { type: "pick_refused", target: ADD, reason: "too_big" };
     // A form kept from before the lock flag turned, or from before an edit went live, sends nothing.
@@ -295,15 +319,15 @@ describe("the form", () => {
     expect([lockedForm.form === null, editedForm.form === null]).toEqual([false, false]);
     expect([
       ...unchangedBy(lockedForm, SUBMIT, removeOf("en"), refusedPick),
-      ...unchangedBy(editedForm, SUBMIT, removeOf("en"), refusedPick),
+      ...unchangedBy(editedForm, SUBMIT, refusedPick),
       ...unchangedBy(after(read({ canChangeCaptions: false })), removeOf("en"), SUBMIT, refusedPick),
       ...unchangedBy(after(read({ canChangeCaptions: null })), removeOf("en"), refusedPick),
-      ...unchangedBy(after(read({ captionLengthMs: null })), removeOf("en"), SUBMIT, refusedPick),
+      ...unchangedBy(after(read({ captionLengthMs: null })), SUBMIT, refusedPick),
       // While a call is out a refused pick shows no card either.
       ...unchangedBy(from(blank, picked(), SUBMIT), refusedPick),
       ...unchangedBy(after(read(), removeOf("en")), refusedPick),
       ...unchangedBy(emptyCaptionsArea(), SUBMIT, CANCEL, removeOf("en"), refusedPick, language("fr"), name("x")),
-    ]).toEqual(allTrue(22));
+    ]).toEqual(allTrue(20));
   });
 
   it("Choose another file swaps the file and keeps the language and the name", () => {
@@ -387,7 +411,7 @@ describe("the form", () => {
     expect(refused.call).toBeNull();
     // C4 c's second card (mock:900-902), where the form stood.
     const lines = ["This file is too big for captions.", "Subtitle files are usually well under 1 MB. Check that it's the subtitle file for this video."];
-    expect(view(refused.state)).toEqual({ kind: "empty", card: { tone: "red", lock: false, lines, actions: ["choose"], target: { mode: "add" } }, busy: false });
+    expect(view(refused.state)).toEqual({ kind: "empty", card: { tone: "red", lock: false, lines, actions: ["choose"], target: { mode: "add" } }, auto: null, busy: false });
     expect([refused.state.form, refused.state.out, refused.state.nextId]).toEqual([null, null, 1]);
     // A body of exactly the cap is sent, and one byte more is not.
     const shell = bodyBytes(captionBody("English", ""));
@@ -408,7 +432,7 @@ describe("a call's answer", () => {
       "1 was left out because its end time isn't after its start time.",
     ];
     expect(view(from(overSpanish, picked(), SUBMIT, saveAnswered(1, saved(), T)))).toEqual({
-      kind: "list", notice: { kind: "saved", lines }, rows: [EN_VIEW, ES_VIEW], canAdd: true, countLine: "2 of 10 languages", busy: false,
+      kind: "list", notice: { kind: "saved", lines }, auto: null, rows: [EN_VIEW, ES_VIEW], canAdd: true, countLine: "2 of 10 languages", belongs: BELONGS, busy: false,
     });
     // The 200 carries no time, so the row's age is the browser's clock at the answer.
     expect(shown(savedEnglish, "list").rows[0]).toMatchObject({ name: "English", updated: "Updated just now" });
@@ -459,7 +483,9 @@ describe("a call's answer", () => {
     expect(shown(asked.state, "list")).toMatchObject({ busy: true, notice: null, rows: [EN_VIEW, ES_VIEW] });
     expect(unchangedBy(asked.state, removeOf("en"), removeOf("es-419"), picked(ADD), picked(REPLACE_EN), SUBMIT)).toEqual(allTrue(5));
     const note = { kind: "removed", line: "English captions removed." };
-    expect(view(from(asked.state, removeAnswered(1, { kind: "removed" })))).toEqual({ kind: "list", notice: note, rows: [ES_VIEW], canAdd: true, countLine: "1 of 10 languages", busy: false });
+    expect(view(from(asked.state, removeAnswered(1, { kind: "removed" })))).toEqual({
+      kind: "list", notice: note, auto: null, rows: [ES_VIEW], canAdd: true, countLine: "1 of 10 languages", belongs: BELONGS, busy: false,
+    });
     // A language with no row asks for nothing, and neither does a Remove over an open form.
     expect(unchangedBy(after(read()), removeOf("fr"))).toEqual([true]);
     expect(unchangedBy(after(read(), picked(ADD, "fr-FR")), removeOf("en"))).toEqual([true]);
@@ -471,9 +497,9 @@ describe("a call's answer", () => {
   it("removing the last language brings back C1's empty area, with no note", () => {
     const asked = after(read({ captions: [EN] }), removeOf("en"));
     expect(shown(asked, "list").busy).toBe(true);
-    expect(view(from(asked, removeAnswered(1, { kind: "removed" })))).toEqual({ kind: "empty", card: null, busy: false });
+    expect(view(from(asked, removeAnswered(1, { kind: "removed" })))).toEqual({ kind: "empty", card: null, auto: null, busy: false });
     // Another tab removed it first: the empty area's button waits while this tab's removal is still out.
-    expect(view(from(asked, read({ captions: [], sentAt: T + 5000 })))).toEqual({ kind: "empty", card: null, busy: true });
+    expect(view(from(asked, read({ captions: [], sentAt: T + 5000 })))).toEqual({ kind: "empty", card: null, auto: null, busy: true });
   });
 
   it("a removed row stays gone until a read sent after the answer lists the captions", () => {

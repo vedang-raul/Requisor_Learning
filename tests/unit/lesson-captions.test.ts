@@ -1,10 +1,11 @@
 // The tutor's Captions area as it draws (plan task 5.1g; the approved captions mock, frames C1 to C5): what each
 // state of 5.1e's rules shows in the ready video's box, in the mock's words. captionsAreaTree calls no hook, so the
 // tests draw a view the real rules made and read the elements it returns; LessonCaptions itself is drawn to static
-// markup, as a server draws it. lesson-captions-actions.test.ts holds what each press does.
+// markup, as a server draws it. lesson-captions-actions.test.ts holds what each press does. 5.3d adds the automatic
+// captions' line and card, an automatic row, an edited video's list, and their words as the automatic-captions mock gives them.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AlertCircle, Captions, CheckCircle2, FileText, Loader2, Lock, Plus, Trash2, Upload } from "lucide-react";
+import { AlertCircle, Captions, CheckCircle2, FileText, Info, Loader2, Lock, MicOff, Plus, Trash2, Upload } from "lucide-react";
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,12 +15,12 @@ import { captionsAreaTree, LessonCaptions, type CaptionsAreaActions, type Lesson
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CAPTION_LANGUAGES } from "@/lib/captions/caption-languages";
-import type { RemoveOutcome, SaveOutcome, SaveRefusal } from "@/lib/captions/caption-requests";
+import type { AutoCaptionsOutcome, RemoveOutcome, SaveOutcome, SaveRefusal } from "@/lib/captions/caption-requests";
 import {
-  captionsAreaView, emptyCaptionsArea, stepCaptionsArea,
-  type AreaEvent, type AreaRead, type AreaState, type AreaView, type CaptionRow, type ChosenFile, type PickTarget,
+  emptyCaptionsArea, stepCaptionsArea, type AreaEvent, type AreaRead, type AreaState, type CaptionRow, type ChosenFile, type PickTarget,
 } from "@/lib/captions/captions-area";
-import type { LiveVideo } from "@/lib/uploads/types";
+import { captionsAreaView, type AreaView } from "@/lib/captions/captions-area-view";
+import type { AutoCaptions, LiveVideo } from "@/lib/uploads/types";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -41,8 +42,10 @@ const TONES = {
 } as const;
 const GRID = "grid gap-3 sm:grid-cols-2";
 
-const ENGLISH: CaptionRow = { language: "en", label: "English", cueCount: 812, updatedAt: new Date(T).toISOString() };
-const SPANISH: CaptionRow = { language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: new Date(2026, 11, 3, 9, 0, 0).toISOString() };
+const ENGLISH: CaptionRow = { language: "en", label: "English", cueCount: 812, updatedAt: new Date(T).toISOString(), source: "upload" };
+const SPANISH: CaptionRow = {
+  language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: new Date(2026, 11, 3, 9, 0, 0).toISOString(), source: "upload",
+};
 // Lines several tests meet (mock:519, :746, :757, :761, :769, :629).
 const INTRO = "Learners can turn these on in the video player. Each learner starts with them off.";
 const EMPTY_LINE = "No captions yet. Add a .vtt or .srt file, and learners can turn captions on in the video player.";
@@ -51,9 +54,30 @@ const ENGLISH_ROW = `English en ${DOT} 812 captions ${DOT} Updated just now`;
 const SPANISH_ROW = `Spanish (Latin America) es-419 ${DOT} 798 captions ${DOT} Updated Dec 3`;
 const NAME_HINT = "Shown in the video player's captions menu.";
 const LONG_NAME = "English (with speaker names and sound effects)";
+// The automatic captions' parts as the status route words them (5.3b), and the automatic-captions mock's words (A1 to A9).
+const AUTO_FAILED: AutoCaptions = { state: "failed", language: "en", canTryAgain: true };
+const AUTO_FINAL: AutoCaptions = { ...AUTO_FAILED, canTryAgain: false };
+const MAKING: AutoCaptions = { state: "making", language: "en", canTryAgain: false };
+const MADE: AutoCaptions = { ...MAKING, state: "made" };
+const NO_SPEECH_JOB: AutoCaptions = { ...MAKING, state: "no_speech" };
+const MAKE_FAILED = "Couldn't make the English captions.";
+const NO_TRIES = "No tries are left for today. Try again tomorrow, or add your own .vtt or .srt file.";
+const MAKING_LINE = "English captions are being made from the video's sound. This can take several minutes.";
+const NO_SPEECH = "No speech was found in the video, so no automatic captions were made.";
+const MOVED = "Captions were moved to match your cuts.";
+const EDITED_LINE = `${MOVED} On an edited video, captions can be removed but not uploaded or edited.`;
+const EDITED_EMPTY = "Captions can't be uploaded to an edited video.";
+const AUTO_BELONGS = "Captions belong to this video. If you replace the video, the new one starts without these captions.";
+const FORM_NOTE = "Automatic English captions are being made. Yours will be used instead.";
+const NUDGE = "Made from the video's sound, so names and terms can be wrong. Check them in the editor.";
+const LOCKED = "Only the video's uploader or a university admin can change these captions.";
 
 const read = (over: Partial<AreaRead> = {}): AreaEvent => ({
-  type: "read", read: { assetId: ASSET, captions: [ENGLISH, SPANISH], canChangeCaptions: true, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, sentAt: T, ...over },
+  type: "read",
+  read: {
+    assetId: ASSET, captions: [ENGLISH, SPANISH], canChangeCaptions: true, autoCaptions: null, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, versionBeingMade: false,
+    sentAt: T, ...over,
+  },
 });
 const SRT = "1\n00:00:01,000 --> 00:00:04,000\nHello and welcome.\n\n2\n00:00:04,500 --> 00:00:07,250\nSee you next week.\n";
 const FILE: ChosenFile = { name: "week-3-supply-chains.srt", sizeBytes: 65_536, text: SRT };
@@ -67,6 +91,8 @@ const saved = (over: Partial<Extract<SaveOutcome, { readonly kind: "saved" }>> =
 const refused = (reason: SaveRefusal): SaveOutcome => ({ kind: "refused", reason });
 const saveAnswered = (outcome: SaveOutcome): AreaEvent => ({ type: "save_answered", id: 1, outcome, at: T });
 const removeAnswered = (outcome: RemoveOutcome): AreaEvent => ({ type: "remove_answered", id: 1, outcome, at: T });
+const TRY_AGAIN: AreaEvent = { type: "try_again" };
+const tryAnswered = (outcome: AutoCaptionsOutcome): AreaEvent => ({ type: "try_again_answered", id: 1, outcome, at: T });
 
 /** Steps from the empty area and gives the last state. */
 const after = (...events: readonly AreaEvent[]): AreaState => events.reduce((state, event) => stepCaptionsArea(state, event).state, emptyCaptionsArea());
@@ -79,6 +105,7 @@ function shown(state: AreaState): Shown {
 }
 const actions = (): CaptionsAreaActions => ({
   pick: jest.fn(), language: jest.fn(), name: jest.fn(), submit: jest.fn(), cancel: jest.fn(), remove: jest.fn(), reload: jest.fn(), edit: jest.fn(),
+  tryAgain: jest.fn(),
 });
 /** The tree the area draws for a view, with stand-in actions, and the page saving only when waiting says so. */
 const drawn = (view: Shown, waiting = false): ReactNode => captionsAreaTree(view, actions(), waiting);
@@ -88,6 +115,7 @@ const treeAfter = (...events: readonly AreaEvent[]): ReactNode => drawn(shown(af
 const LIVE: LiveVideo = {
   status: "ready", source: "file", fileName: "week-3-supply-chains.mp4", durationMs: LENGTH_MS, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
   captions: [{ ...ENGLISH, revision: "0123456789abcdef" }, { ...SPANISH, revision: "fedcba9876543210" }], captionLengthMs: LENGTH_MS, canChangeCaptions: true,
+  autoCaptions: null,
 };
 const areaMarkup = (over: Partial<LessonCaptionsProps> = {}): string => renderToStaticMarkup(createElement(LessonCaptions, {
   lessonId: "intro-course-lesson-1", live: LIVE, readAt: T, now: T + 20_000, waiting: false, confirmRemove: jest.fn(async () => true), onReload: jest.fn(), onEdit: jest.fn(), ...over,
@@ -154,11 +182,9 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
       areaMarkup({ readAt: null }),
       areaMarkup({ live: null }),
       areaMarkup({ live: { ...LIVE, captions: null, captionLengthMs: null, canChangeCaptions: null } }),
-      // An edit is live: a list with no length.
-      areaMarkup({ live: { ...LIVE, captionLengthMs: null } }),
       // A manager who didn't upload the video, and no captions to show.
       areaMarkup({ live: { ...LIVE, captions: [], canChangeCaptions: false } }),
-    ]).toEqual(["", "", "", "", ""]);
+    ]).toEqual(["", "", "", ""]);
     // A server render runs no effect, so the read is stepped while rendering: the first paint already lists both files.
     const markup = areaMarkup();
     expect(markup.split("<li ").length - 1).toBe(2);
@@ -406,7 +432,7 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
   it("names and file names show only as text: one holding markup adds no element", () => {
     const label = "<img src=x onerror=alert(1)>";
     const escaped = "&lt;img src=x onerror=alert(1)&gt;";
-    const list = markupOf(treeAfter(read({ captions: [{ language: "tlh", label, cueCount: 5, updatedAt: new Date(T).toISOString() }] })));
+    const list = markupOf(treeAfter(read({ captions: [{ language: "tlh", label, cueCount: 5, updatedAt: new Date(T).toISOString(), source: "upload" }] })));
     const form = markupOf(treeAfter(read({ captions: [] }), picked(ADD, { name: "<b>notes</b>.srt", sizeBytes: 2048, text: SRT })));
     expect([list.includes("<img"), form.includes("<b>")]).toEqual([false, false]);
     expect([
@@ -455,7 +481,126 @@ describe("what the Captions area draws (plan task 5.1g)", () => {
     expect(textOfNode(treeAfter(read({ captions: [{ ...ENGLISH, updatedAt: "soon" }] })))).toContain(`English en ${DOT} 812 captions Edit Replace Remove`);
     // No rule makes this card: every card with Choose another file has the file's target. Drawn by hand, it has no button.
     const card = { tone: "red", lock: false, lines: ["That file has no captions in it.", "Use a .vtt or .srt subtitle file."], actions: ["choose"], target: null } as const;
-    const [alert] = withRole(drawn({ kind: "empty", card, busy: false }), "alert");
+    const [alert] = withRole(drawn({ kind: "empty", card, auto: null, busy: false }), "alert");
     expect([textOfNode(alert), ofType(alert, Button).length]).toEqual(["That file has no captions in it. Use a .vtt or .srt subtitle file.", 0]);
+  });
+});
+
+describe("what the Captions area draws for automatic captions and an edited video (plan task 5.3d)", () => {
+  it("a failed job's card: A3's title in red with Try again, which presses tryAgain; above the empty line, and under the intro over the rows", () => {
+    const on = actions();
+    const tree = captionsAreaTree(shown(after(read({ captions: [], autoCaptions: AUTO_FAILED }))), on, false);
+    expect(textOfNode(tree)).toBe(`Captions ${MAKE_FAILED} Try again ${EMPTY_LINE} Add captions`);
+    const [card] = withRole(tree, "alert");
+    expect([propsOf(card).className, ofType(card, Button).map(lookOf), holds(card, AlertCircle)]).toEqual([TONES.red, [["Try again", "primary", "sm"]], true]);
+    (propsOf(buttonNamed(card, "Try again")).onClick as () => void)();
+    expect([jest.mocked(on.tryAgain).mock.calls.length, jest.mocked(on.submit).mock.calls.length]).toEqual([1, 0]);
+    expect(textOfNode(treeAfter(read({ captions: [SPANISH], autoCaptions: AUTO_FAILED }))).startsWith(`Captions ${INTRO} ${MAKE_FAILED} Try again ${SPANISH_ROW}`))
+      .toBe(true);
+  });
+
+  it("with no try left the card has the no-tries line and no button", () => {
+    const [card] = withRole(treeAfter(read({ captions: [], autoCaptions: AUTO_FINAL })), "alert");
+    expect([textOfNode(card), ofType(card, Button).length]).toEqual([`${MAKE_FAILED} ${NO_TRIES}`, 0]);
+  });
+
+  it("Try again waits while its call is out, and a press that didn't go through shows its card under the failed card (A3 f)", () => {
+    const failedRead = read({ captions: [], autoCaptions: AUTO_FAILED });
+    expect(ofType(treeAfter(failedRead, TRY_AGAIN), Button).map((button) => [textIn(button), propsOf(button).disabled])).toEqual([["Try again", true], ["Add captions", true]]);
+    const failed = treeAfter(failedRead, TRY_AGAIN, tryAnswered({ kind: "failed" }));
+    expect(withRole(failed, "alert").map(textOfNode)).toEqual([`${MAKE_FAILED} Try again`, "Check your connection and try again."]);
+    expect(textOfNode(failed)).toBe(`Captions ${MAKE_FAILED} Try again Check your connection and try again. ${EMPTY_LINE} Add captions`);
+  });
+
+  it("the making line: a status line with a spinner, between the title and the empty line, and under the intro over the rows; no speech has its own (A1, A4)", () => {
+    const empty = treeAfter(read({ captions: [], autoCaptions: MAKING }));
+    expect(textOfNode(empty)).toBe(`Captions ${MAKING_LINE} ${EMPTY_LINE} Add captions`);
+    const [line] = withRole(empty, "status");
+    expect([textOfNode(line), classesOf(only(line, Loader2)).includes("animate-spin"), holds(line, MicOff)]).toEqual([MAKING_LINE, true, false]);
+    expect(textOfNode(treeAfter(read({ captions: [SPANISH], autoCaptions: MAKING }))).startsWith(`Captions ${INTRO} ${MAKING_LINE} ${SPANISH_ROW}`)).toBe(true);
+    const [quiet] = withRole(treeAfter(read({ captions: [SPANISH], autoCaptions: NO_SPEECH_JOB })), "status");
+    expect([textOfNode(quiet), holds(quiet, MicOff), holds(quiet, Loader2)]).toEqual([NO_SPEECH, true, false]);
+    // A co-tutor sees the news lines too, above the rows (A9 a).
+    expect(textOfNode(treeAfter(read({ captions: [SPANISH], canChangeCaptions: false, autoCaptions: MAKING }))))
+      .toBe(`Captions ${INTRO} ${MAKING_LINE} ${SPANISH_ROW} ${LOCKED} ${AUTO_BELONGS}`);
+  });
+
+  it("an automatic row: the Automatic chip after its name, and the nudge under its buttons; a co-tutor sees the chip alone (A2, A9 b)", () => {
+    const automatic: CaptionRow = { ...ENGLISH, cueCount: 642, source: "transcribe" };
+    const tree = treeAfter(read({ captions: [automatic, SPANISH], autoCaptions: MADE }));
+    const [first, second] = ofType(tree, "li");
+    expect(textOfNode(first)).toBe(`English Automatic en ${DOT} 642 captions ${DOT} Updated just now Edit Replace Remove ${NUDGE}`);
+    expect(textOfNode(second)).toBe(`${SPANISH_ROW} Edit Replace Remove`);
+    const chips = ofType(tree, "span").filter((span) => textIn(span) === "Automatic");
+    expect(chips.map((chip) => [classesOf(chip).includes("rounded-full"), classesOf(chip).includes("bg-zinc-100")])).toEqual([[true, true]]);
+    const nudge = childrenOf(first).slice(-1)[0];
+    expect([nudge.type, textIn(nudge), holds(nudge, Info), classesOf(nudge).includes("basis-full")]).toEqual(["p", NUDGE, true, true]);
+    const locked = textOfNode(treeAfter(read({ captions: [automatic, SPANISH], canChangeCaptions: false, autoCaptions: MADE })));
+    expect([locked.includes("English Automatic"), locked.includes(NUDGE)]).toEqual([true, false]);
+  });
+
+  it("an edited video: E4's line with A7's limit, the rows with Remove only, then the belongs line; no Add, Replace or Edit", () => {
+    const tree = treeAfter(read({ captionLengthMs: null }));
+    expect(textOfNode(tree)).toBe(`Captions ${INTRO} ${EDITED_LINE} ${ENGLISH_ROW} Remove ${SPANISH_ROW} Remove ${BELONGS}`);
+    expect(ofType(tree, Button).map((button) => propsOf(button)["aria-label"])).toEqual(["Remove the English captions", "Remove the Spanish (Latin America) captions"]);
+    expect(ofType(tree, "p").filter((line) => textIn(line) === EDITED_LINE).map((line) => propsOf(line).className)).toEqual(["mt-3 text-xs text-zinc-600"]);
+    expect(textOf(areaMarkup({ live: { ...LIVE, captionLengthMs: null } }))).toContain(`${ENGLISH_ROW} Remove ${SPANISH_ROW} Remove`);
+    // Remove hands on the view's own row, whose question has C5 a's first sentence only (R2).
+    const on = actions();
+    (propsOf(buttonLabelled(captionsAreaTree(shown(after(read({ captionLengthMs: null }))), on, false), "Remove the English captions")).onClick as () => void)();
+    expect(jest.mocked(on.remove).mock.calls.map(([row]) => row.question.message)).toEqual(["Learners who open the lesson from now on won't see them."]);
+    // The failed card and the removed note stand above E4's line, as they stand above a list's rows.
+    expect(textOfNode(treeAfter(read({ captions: [SPANISH], captionLengthMs: null, autoCaptions: AUTO_FAILED }))))
+      .toBe(`Captions ${INTRO} ${MAKE_FAILED} Try again ${EDITED_LINE} ${SPANISH_ROW} Remove ${AUTO_BELONGS}`);
+    expect(textOfNode(treeAfter(read({ captionLengthMs: null }), REMOVE_EN, removeAnswered({ kind: "removed" }))))
+      .toBe(`Captions ${INTRO} English captions removed. ${EDITED_LINE} ${SPANISH_ROW} Remove ${BELONGS}`);
+  });
+
+  it("an edited video with no rows: the failed card with Try again, or the making line, then A7 c's line (the owner's Q6 a)", () => {
+    const failedEdit = read({ captions: [], captionLengthMs: null, autoCaptions: AUTO_FAILED });
+    const tree = treeAfter(failedEdit);
+    expect(textOfNode(tree)).toBe(`Captions ${MAKE_FAILED} Try again ${EDITED_EMPTY}`);
+    expect(ofType(tree, "p").filter((line) => textIn(line) === EDITED_EMPTY).map((line) => propsOf(line).className)).toEqual(["mt-2 text-sm text-zinc-600"]);
+    expect(withRole(treeAfter(failedEdit, TRY_AGAIN, tryAnswered({ kind: "failed" })), "alert").map(textOfNode))
+      .toEqual([`${MAKE_FAILED} Try again`, "Check your connection and try again."]);
+    expect(textOfNode(treeAfter(read({ captions: [], captionLengthMs: null, autoCaptions: MAKING })))).toBe(`Captions ${MAKING_LINE} ${EDITED_EMPTY}`);
+  });
+
+  it("the failed card comes before the card its press left, in the list and on an edited video; a co-tutor's making line before E4's line (decision 15)", () => {
+    const failedPress = (over: Partial<AreaRead>): string =>
+      textOfNode(treeAfter(read({ captions: [SPANISH], autoCaptions: AUTO_FAILED, ...over }), TRY_AGAIN, tryAnswered({ kind: "failed" })));
+    const cards = `${MAKE_FAILED} Try again Check your connection and try again.`;
+    expect(failedPress({})).toBe(`Captions ${INTRO} ${cards} ${SPANISH_ROW} Edit Replace Remove Add another language 1 of 10 languages ${AUTO_BELONGS}`);
+    expect(failedPress({ captionLengthMs: null })).toBe(`Captions ${INTRO} ${cards} ${EDITED_LINE} ${SPANISH_ROW} Remove ${AUTO_BELONGS}`);
+    expect(textOfNode(treeAfter(read({ captions: [SPANISH], captionLengthMs: null, canChangeCaptions: false, autoCaptions: MAKING }))))
+      .toBe(`Captions ${INTRO} ${MAKING_LINE} ${MOVED} ${SPANISH_ROW} ${LOCKED} ${AUTO_BELONGS}`);
+  });
+
+  it("an edited video's buttons wait as the list's do: while the page saves, and while a call of the area's own is out", () => {
+    const states = (tree: ReactNode): readonly unknown[] => ofType(tree, Button).map((button) => [textIn(button), propsOf(button).disabled]);
+    const edited = read({ captionLengthMs: null });
+    expect([states(treeAfter(edited)), states(drawn(shown(after(edited)), true)), states(treeAfter(edited, REMOVE_EN))])
+      .toEqual([[["Remove", false], ["Remove", false]], [["Remove", true], ["Remove", true]], [["Remove", true], ["Remove", true]]]);
+    const failedEdit = read({ captions: [], captionLengthMs: null, autoCaptions: AUTO_FAILED });
+    expect([states(treeAfter(failedEdit)), states(drawn(shown(after(failedEdit)), true)), states(treeAfter(failedEdit, TRY_AGAIN))])
+      .toEqual([[["Try again", false]], [["Try again", true]], [["Try again", true]]]);
+  });
+
+  it("auto mode's belongs line says a new video starts without these captions (A8 b)", () => {
+    const tree = treeAfter(read({ autoCaptions: MADE }));
+    expect(textOfNode(tree).endsWith(`2 of 10 languages ${AUTO_BELONGS}`)).toBe(true);
+    expect(ofType(tree, "p").filter((line) => textIn(line) === AUTO_BELONGS).map((line) => propsOf(line).className)).toEqual(["mt-3 text-xs text-zinc-500"]);
+  });
+
+  it("a co-tutor's view of an edited video: E4's line above the rows, then the lock line (A9 c)", () => {
+    const tree = treeAfter(read({ captionLengthMs: null, canChangeCaptions: false }));
+    expect(textOfNode(tree)).toBe(`Captions ${INTRO} ${MOVED} ${ENGLISH_ROW} ${SPANISH_ROW} ${LOCKED} ${BELONGS}`);
+    expect(ofType(tree, Button)).toEqual([]);
+  });
+
+  it("English being made stays on the Add form's list, chosen from the browser's language, with the form's note (R1)", () => {
+    const tree = treeAfter(read({ captions: [SPANISH], autoCaptions: MAKING }), picked(ADD));
+    expect([propsOf(only(tree, "select")).value, optionsIn(tree).find(([code]) => code === "en")]).toEqual(["en", ["en", `English ${DOT} en`, false]]);
+    expect(ofType(tree, "p").filter((line) => textIn(line) === FORM_NOTE).map((line) => propsOf(line).className)).toEqual(["text-sm text-zinc-700"]);
   });
 });

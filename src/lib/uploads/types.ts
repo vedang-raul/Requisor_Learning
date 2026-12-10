@@ -11,7 +11,15 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // 3.2d2 adds Try again, which asks the renders route to process a failed video again, and the renders
 // the store follows until a read shows them settled. 5.1g adds the live video's id and its caption
 // part, which the captions area reads. E2d adds the live video's new version, edited and canEdit, the
-// length a video had before a new version this tab saw go live, and Make the new version.
+// length a video had before a new version this tab saw go live, and Make the new version. 5.3d adds each
+// caption file's source and the automatic captions' part.
+
+/** Where a caption file came from: a tutor's upload or save, or Amazon Transcribe (the status route's CaptionEntry.source, 5.3b). */
+export type CaptionSource = "upload" | "transcribe";
+/** An automatic caption job's state as the status route words it (5.3b). */
+export type AutoCaptionState = "none" | "making" | "made" | "no_speech" | "held" | "failed";
+/** The status route's autoCaptions (5.3b's AutoCaptionsBody). canTryAgain is the server's rule: shown only, the route decides. */
+export type AutoCaptions = { readonly state: AutoCaptionState; readonly language: string; readonly canTryAgain: boolean };
 
 /** One caption file of the lesson's live video, as the lesson status route lists it (its CaptionEntry). */
 export type CaptionFile = {
@@ -26,10 +34,12 @@ export type CaptionFile = {
    * from a status read (5.2c).
    */
   readonly revision: string;
+  /** Read and kept: the captions area marks an automatic row and words its Remove question by it (5.3d). */
+  readonly source: CaptionSource;
 };
 
 /**
- * The live video's caption part, as the status route answers it (its CaptionPart). All three are null while
+ * The live video's caption part, as the status route answers it (its CaptionPart). All four are null while
  * captions are off, for a video that isn't ready, when the server couldn't list them, and when the list
  * doesn't read (lesson-status.ts): the Upload video tab never depends on it.
  */
@@ -40,6 +50,8 @@ export type CaptionPart = {
   readonly captionLengthMs: number | null;
   /** Whether this person may change the captions: the caption route's own rule. Shown only: the route decides. */
   readonly canChangeCaptions: boolean | null;
+  /** Null unless captions are automatic, and always with the list. A value that doesn't read is null on its own (lesson-status.ts). */
+  readonly autoCaptions: AutoCaptions | null;
 };
 
 /**

@@ -1,30 +1,37 @@
-// What the tutor's Captions area shows and does, picked from the last status read and the area's
-// own state, with no screen (plan task 5.1e; the approved captions mock, frames C1 to C5). Jest
-// renders no page, so the rules live here and the screen only draws captionsAreaView's answer. A
-// step never calls the server: it hands back the one call to make, and the screen makes it and
-// steps again with the answer. Not an effect keyed on the state, which would run again when a
-// component mounts again: a save sent twice is two saves. No step changes what it was given.
-import { CAPTION_LANGUAGES_MAX, languageChoices, languageName, startLanguage } from "@/lib/captions/caption-languages";
-import { CAPTION_NAME_MAX, captionNameLength, captionNameProblem, cleanCaptionName } from "@/lib/captions/caption-name";
+// What the tutor's Captions area does, step by step from the last status read and the area's own
+// state, with no screen (plan task 5.1e; the approved captions mock, frames C1 to C5). Jest renders
+// no page, so the rules live here, captions-area-view.ts turns their state into what shows, and the
+// screen only draws that answer. A step never calls the server: it hands back the one call to make,
+// and the screen makes it and steps again with the answer. Not an effect keyed on the state, which
+// would run again when a component mounts again: a save sent twice is two saves. No step changes
+// what it was given. 5.3d: the automatic captions' states, Try again, an edited video's list, and
+// waiting while a new version is made (the automatic-captions mock, frames A1 to A9). The view moved
+// to its own file in 5.3d-f, under the 800-line cap: this file exports the reads of its state that
+// the view shares, and never imports the view, so the two make no cycle.
+import { CAPTION_LANGUAGES_MAX, languageName, startLanguage } from "@/lib/captions/caption-languages";
+import { captionNameProblem, cleanCaptionName } from "@/lib/captions/caption-name";
 import {
-  CAPTION_BODY_MAX_BYTES, bodyBytes, captionBody, type RemoveOutcome, type RemoveRefusal, type SaveOutcome, type SaveRefusal,
+  CAPTION_BODY_MAX_BYTES, bodyBytes, captionBody,
+  type AutoCaptionsOutcome, type AutoCaptionsRefusal, type RemoveOutcome, type RemoveRefusal, type SaveOutcome, type SaveRefusal,
 } from "@/lib/captions/caption-requests";
-import {
-  CAPTIONS_AREA, CAPTION_FORM, captionCard, captionCountText, captionSizeText, languagesText, nameCountText, nameTooLongText, optionLabel,
-  removeQuestion, removedText, replaceHeading, replacesAllText, rowLabels, savedLines, sentenceName, updatedText,
-  type CaptionCardKey, type CardAction, type CardTone, type RemoveQuestion,
-} from "@/lib/captions/caption-words";
+import { sentenceName, type CaptionCardKey } from "@/lib/captions/caption-words";
+import type { AutoCaptions, CaptionSource } from "@/lib/uploads/types";
 
-/** One caption file as the lesson's status lists it. */
-export type CaptionRow = { readonly language: string; readonly label: string; readonly cueCount: number; readonly updatedAt: string };
+/** One caption file as the lesson's status lists it. source marks an automatic row and words Remove's question. */
+export type CaptionRow = { readonly language: string; readonly label: string; readonly cueCount: number; readonly updatedAt: string; readonly source: CaptionSource };
 
-/** What a status read says of the lesson's live video. sentAt is when the read was sent. */
+/**
+ * What a status read says of the lesson's live video. sentAt is when the read was sent. While a new version is being made
+ * (uploads-store.ts) the area waits until it is live (the 5.R review's ruling), so no change races the switch to it.
+ */
 export type AreaRead = {
   readonly assetId: string | null;
   readonly captions: readonly CaptionRow[] | null;
   readonly canChangeCaptions: boolean | null;
+  readonly autoCaptions: AutoCaptions | null;
   readonly captionLengthMs: number | null;
   readonly durationMs: number | null;
+  readonly versionBeingMade: boolean;
   readonly sentAt: number;
 };
 
@@ -41,17 +48,26 @@ export type AreaEvent =
   | { readonly type: "cancel" }
   | { readonly type: "remove"; readonly language: string }
   | { readonly type: "save_answered"; readonly id: number; readonly outcome: SaveOutcome; readonly at: number }
-  | { readonly type: "remove_answered"; readonly id: number; readonly outcome: RemoveOutcome; readonly at: number };
+  | { readonly type: "remove_answered"; readonly id: number; readonly outcome: RemoveOutcome; readonly at: number }
+  | { readonly type: "try_again" }
+  | { readonly type: "try_again_answered"; readonly id: number; readonly outcome: AutoCaptionsOutcome; readonly at: number };
 
-/** The one call a step asks the screen to make. A save's body is the string whose bytes were checked. */
+/** The one call a step asks the screen to make. A save's body is the string whose bytes were checked. auto is Try again's POST. */
 export type CaptionCall =
   | { readonly id: number; readonly kind: "save"; readonly language: string; readonly body: string }
-  | { readonly id: number; readonly kind: "remove"; readonly language: string };
+  | { readonly id: number; readonly kind: "remove"; readonly language: string }
+  | { readonly id: number; readonly kind: "auto" };
 
 export type AreaStep = { readonly state: AreaState; readonly call: CaptionCall | null };
 
-/** The last list a read gave, with its lock flag and the length captions are cut at; that length is null while an edit is live. */
-type Listed = { readonly rows: readonly CaptionRow[]; readonly canChange: boolean; readonly captionLengthMs: number | null };
+/** The last list a read gave, with its lock flag, the length captions are cut at (null while an edit is live), and the same read's automatic captions. */
+type Listed = { readonly rows: readonly CaptionRow[]; readonly canChange: boolean; readonly captionLengthMs: number | null; readonly autoCaptions: AutoCaptions | null };
+/**
+ * Try again's answer, shown in place of the list's automatic captions until a read sent after it lists the captions: started is
+ * the job being made, a refusal the failed job with no button. noTries: the caps refused it, so the card says no try is left (A3 c).
+ */
+type AutoOverride = { readonly autoCaptions: AutoCaptions; readonly at: number; readonly noTries: boolean };
+export type ShownAuto = Omit<AutoOverride, "at">;
 /** A row saved or removed by a call's answer, shown until a read sent after the answer lists the captions. */
 type Change =
   | { readonly kind: "saved"; readonly row: CaptionRow; readonly at: number }
@@ -63,21 +79,24 @@ type Change =
  * overwrites the tutor's own file on purpose. Choosing another language forgets it, and so does an
  * answer that says the save wrote nothing: the form then claims no row, like one that never sent.
  */
-type AddFields = {
+export type AddFields = {
   readonly mode: "add"; readonly language: string | null; readonly browserCode: string | null; readonly name: string; readonly nameTouched: boolean;
   readonly sentFor: string | null;
 };
 /** A Replace form's fields: the row's language, and its name and count as they were when the form opened. */
-type ReplaceFields = { readonly mode: "replace"; readonly language: string; readonly rowName: string; readonly cueCount: number; readonly name: string };
+export type ReplaceFields = { readonly mode: "replace"; readonly language: string; readonly rowName: string; readonly cueCount: number; readonly name: string };
 type Fields = AddFields | ReplaceFields;
-type Form = { readonly fields: Fields; readonly file: ChosenFile; readonly nameAsked: boolean; readonly nameRefused: boolean; readonly focus: number };
-type Notice =
+export type Form = { readonly fields: Fields; readonly file: ChosenFile; readonly nameAsked: boolean; readonly nameRefused: boolean; readonly focus: number };
+/** instead: the file was saved in the language being made, so it is used in place of the automatic captions (A5 a). made is the result note (A2 a). */
+export type Notice =
   | { readonly kind: "card"; readonly card: CaptionCardKey; readonly target: PickTarget | null; readonly again: Fields | null }
-  | { readonly kind: "saved"; readonly name: string; readonly cueCount: number; readonly afterEnd: number; readonly noLength: number }
-  | { readonly kind: "removed"; readonly name: string };
+  | { readonly kind: "saved"; readonly name: string; readonly cueCount: number; readonly afterEnd: number; readonly noLength: number; readonly instead: boolean }
+  | { readonly kind: "removed"; readonly name: string }
+  | { readonly kind: "made"; readonly cueCount: number };
 type Out =
   | { readonly id: number; readonly kind: "save"; readonly language: string }
-  | { readonly id: number; readonly kind: "remove"; readonly language: string; readonly name: string };
+  | { readonly id: number; readonly kind: "remove"; readonly language: string; readonly name: string }
+  | { readonly id: number; readonly kind: "auto" };
 
 export type AreaState = {
   readonly assetId: string | null;
@@ -88,60 +107,15 @@ export type AreaState = {
   readonly form: Form | null;
   readonly notice: Notice | null;
   readonly out: Out | null;
+  readonly auto: AutoOverride | null;
+  readonly versionBeingMade: boolean;
   readonly nextId: number;
 };
 
-export type CardView = {
-  readonly tone: CardTone; readonly lock: boolean; readonly lines: readonly string[];
-  readonly actions: readonly CardAction[]; readonly target: PickTarget | null;
-};
-export type NoticeView =
-  | { readonly kind: "card"; readonly card: CardView }
-  | { readonly kind: "saved"; readonly lines: readonly string[] }
-  | { readonly kind: "removed"; readonly line: string };
-export type RowView = {
-  readonly language: string;
-  /** The name learners see, drawn bold. */
-  readonly name: string;
-  readonly count: string;
-  readonly updated: string | null;
-  readonly labels: { readonly edit: string; readonly replace: string; readonly remove: string };
-  /** The Edit button's word and its accessible name, for the caption editor's entry (5.2c); null on a locked row. */
-  readonly edit: { readonly label: string; readonly name: string } | null;
-  /** C5 a's question for this row, ready for the confirm box. */
-  readonly question: RemoveQuestion;
-};
-export type LanguageOption = { readonly code: string; readonly label: string; readonly disabled: boolean };
-export type FormView = {
-  readonly mode: "add" | "replace";
-  readonly heading: string;
-  readonly target: PickTarget;
-  readonly fileName: string;
-  readonly sizeText: string;
-  readonly sending: boolean;
-  readonly fileHint: string | null;
-  readonly language:
-    | { readonly kind: "choice"; readonly value: string; readonly options: readonly LanguageOption[]; readonly hint: string | null }
-    | { readonly kind: "fixed"; readonly name: string; readonly code: string };
-  readonly name: {
-    readonly value: string; readonly count: string | null; readonly over: boolean; readonly error: string | null;
-    readonly hint: string | null; readonly focus: number;
-  };
-  readonly note: string | null;
-  readonly submit: { readonly label: string; readonly disabled: boolean };
-  readonly status: string | null;
-};
-export type AreaView =
-  | { readonly kind: "none" }
-  | { readonly kind: "empty"; readonly card: CardView | null; readonly busy: boolean }
-  | { readonly kind: "list"; readonly notice: NoticeView | null; readonly rows: readonly RowView[]; readonly canAdd: boolean; readonly countLine: string; readonly busy: boolean }
-  | { readonly kind: "locked"; readonly rows: readonly RowView[] }
-  | { readonly kind: "form"; readonly card: CardView | null; readonly form: FormView };
-
 const EMPTY: AreaState = Object.freeze({
-  assetId: null, listed: null, durationMs: null, sentAt: null, changes: Object.freeze([]), form: null, notice: null, out: null, nextId: 1,
+  assetId: null, listed: null, durationMs: null, sentAt: null, changes: Object.freeze([]), form: null, notice: null, out: null, auto: null,
+  versionBeingMade: false, nextId: 1,
 });
-const NONE: AreaView = Object.freeze({ kind: "none" });
 const ADD: PickTarget = Object.freeze({ mode: "add" });
 
 /** The area before any read: nothing listed, nothing open, nothing out. */
@@ -159,7 +133,7 @@ const withoutChange = (changes: readonly Change[], language: string): readonly C
  * goes before the first other row whose code is greater, by plain comparison, or last. Nothing is
  * sorted, so the other rows keep the server's order. A removed row goes.
  */
-function shownRows(listed: Listed, changes: readonly Change[]): readonly CaptionRow[] {
+export function shownRows(listed: Listed, changes: readonly Change[]): readonly CaptionRow[] {
   return changes.reduce<readonly CaptionRow[]>((rows, change) => {
     const others = rows.filter((row) => row.language !== languageOf(change));
     if (change.kind === "removed") return others;
@@ -168,18 +142,45 @@ function shownRows(listed: Listed, changes: readonly Change[]): readonly Caption
   }, listed.rows);
 }
 
+export const hasLanguage = (rows: readonly CaptionRow[], language: string): boolean => rows.some((row) => row.language === language);
+export const isEdited = (listed: Listed): boolean => listed.captionLengthMs === null;
+
 /**
- * The shown rows when the area may act, else null: there is a list, this person may change it, the
- * video takes captions (no edit is live) and no call is out. The lock flag only hides buttons;
- * the server refuses either way.
+ * The shown rows when this person may press anything, else null: there is a list, they may change it, no call is out and no new
+ * version is being made. The lock flag only hides buttons; the server refuses either way.
  */
-function actable(state: AreaState): readonly CaptionRow[] | null {
+function changeable(state: AreaState): readonly CaptionRow[] | null {
   const { listed } = state;
-  if (listed === null || !listed.canChange || listed.captionLengthMs === null || state.out !== null) return null;
+  if (listed === null || !listed.canChange || state.out !== null || state.versionBeingMade) return null;
   return shownRows(listed, state.changes);
 }
 
-const targetOf = (fields: Fields): PickTarget => (fields.mode === "add" ? ADD : { mode: "replace", language: fields.language });
+/** The shown rows when a file may go out: changeable, and the video takes captions (no edit is live). */
+function actable(state: AreaState): readonly CaptionRow[] | null {
+  return state.listed !== null && isEdited(state.listed) ? null : changeable(state);
+}
+
+/**
+ * The shown rows when a row's Remove or the failed card's Try again may be pressed: changeable, with no form drawn over the list.
+ * An edited video draws no form: one kept from before the edit went live sends nothing (submitted asks actable) and blocks nothing.
+ */
+function pressable(state: AreaState): readonly CaptionRow[] | null {
+  const rows = changeable(state);
+  if (rows === null || state.listed === null) return null;
+  return state.form === null || isEdited(state.listed) ? rows : null;
+}
+
+/** The automatic captions the area shows: Try again's answer while it stands, else the list's. A read's failed job with no try left says so. */
+export function shownAuto({ auto, listed }: AreaState): ShownAuto | null {
+  if (auto !== null) return auto;
+  const autoCaptions = listed === null ? null : listed.autoCaptions;
+  return autoCaptions === null ? null : { autoCaptions, noTries: !autoCaptions.canTryAgain };
+}
+
+/** The language being made, when the automatic captions shown are a job making one. */
+export const makingOf = (auto: ShownAuto | null): string | null => (auto !== null && auto.autoCaptions.state === "making" ? auto.autoCaptions.language : null);
+
+export const targetOf = (fields: Fields): PickTarget => (fields.mode === "add" ? ADD : { mode: "replace", language: fields.language });
 const sameTarget = (one: PickTarget, other: PickTarget): boolean =>
   one.mode === "add" ? other.mode === "add" : other.mode === "replace" && other.language === one.language;
 
@@ -188,7 +189,7 @@ const sameTarget = (one: PickTarget, other: PickTarget): boolean =>
  * another tab added it and the route can't tell an add from a replace: sending would overwrite
  * that file with no line like Replace's. Its own save's language (sentFor) stays.
  */
-function chosenLanguage(fields: Fields, rows: readonly CaptionRow[]): string | null {
+export function chosenLanguage(fields: Fields, rows: readonly CaptionRow[]): string | null {
   if (fields.mode === "replace") return fields.language;
   const { language, sentFor } = fields;
   const taken = language !== sentFor && rows.some((row) => row.language === language);
@@ -243,8 +244,8 @@ const SAVE_PLACES: Readonly<Record<SaveRefusal, Place>> = {
   caption_not_uploader: { closes: "caption_not_uploader" },
   lesson_gone: { closes: "lesson_gone" },
   wrong_state: { closes: "wrong_state" },
-  // An edit went live in between: card k is the stopgap until that state has a frame.
-  caption_edited_video: { closes: "wrong_state" },
+  // An edit went live in between: its own card, k's title and the edited video's limit (the 5.R review's ruling).
+  caption_edited_video: { closes: "caption_edited_video" },
 };
 
 // A refused Remove's card; null for a video that changed, which the next status read shows as it is.
@@ -254,6 +255,16 @@ const REMOVE_CARDS: Readonly<Record<RemoveRefusal, CaptionCardKey | null>> = {
   lesson_gone: "remove_lesson_gone",
   captions_off: "remove_off",
   wrong_state: null,
+};
+
+// A refused Try again's card under the failed card (A3 f); null where the refusal says the job
+// can't start now, which takes the card's button away (A3's notes).
+const TRY_AGAIN_CARDS: Readonly<Record<AutoCaptionsRefusal, CaptionCardKey | null>> = {
+  signed_out: "auto_signed_out",
+  caption_not_uploader: "remove_not_uploader",
+  lesson_gone: "remove_lesson_gone",
+  captions_off: "remove_off",
+  auto_captions_off: null, auto_captions_active: null, auto_captions_limit: null, auto_captions_exists: null, wrong_state: null,
 };
 
 /** The form once an answer has said that its save wrote nothing: it no longer claims a row in its language. */
@@ -269,23 +280,45 @@ function placed(state: AreaState, form: Form, place: Place): AreaState {
 }
 
 const listedOf = (rows: readonly CaptionRow[], read: AreaRead): Listed =>
-  // A list that comes without the flag is locked: the browser fails closed.
-  ({ rows, canChange: read.canChangeCaptions === true, captionLengthMs: read.captionLengthMs });
+  // A list that comes without the flag is locked, and one without autoCaptions takes no job state: the browser fails closed.
+  ({ rows, canChange: read.canChangeCaptions === true, captionLengthMs: read.captionLengthMs, autoCaptions: read.autoCaptions ?? null });
+
+/**
+ * The result note (A2 a, the owner's Q3 a): a job was making a language before this read, and this read says it ended made, with an
+ * automatic row in that language. Only Transcribe's row is the job's: the tutor's own file, saved over it as the job ended, is
+ * never announced as made. Not over an open form, where it couldn't be drawn. A tutor who opens the area after the job ended sees no note.
+ * Nor in place of a card that stands, which the tutor may still need, such as a refusal (R5): the new row shows in the list all the same.
+ */
+function withMadeNote(before: AreaState, after: AreaState, listed: Listed): AreaState {
+  const making = makingOf(shownAuto(before));
+  const shown = shownAuto(after);
+  if (making === null || (after.form !== null && !isEdited(listed)) || shown === null || shown.autoCaptions.state !== "made") return after;
+  // An open form and a card the view draws hold the note back (R5). What an edited video never draws doesn't: a form kept from
+  // before the edit went live, its card (it has a target) or C4 n's; editedNotice in captions-area-view.ts hides the same
+  // cards (5.3d-f S1).
+  const { notice } = after;
+  if (notice !== null && notice.kind === "card" && !(isEdited(listed) && (notice.target !== null || notice.card === "signed_out"))) return after;
+  const made = shownRows(listed, after.changes).find((row) => row.language === making && row.source === "transcribe");
+  return made === undefined ? after : { ...after, notice: { kind: "made", cueCount: made.cueCount } };
+}
 
 /**
  * A status read. Captions stay with their video, so another video, or none, starts afresh. A read
  * no newer than the last one applied changes nothing. A read that can't list the captions keeps
- * the last list. A read that lists them drops each answered change it was sent after: strictly
- * after, since a read sent in the answer's own millisecond may have left before the server committed.
+ * the last list, its automatic captions too. A read that lists them drops each answered change and
+ * Try again's answer it was sent after: strictly after, since a read sent in the answer's own
+ * millisecond may have left before the server committed. Each newer read says if a version is being made.
  */
 function afterRead(state: AreaState, read: AreaRead): AreaState {
-  const { assetId, captions, durationMs, sentAt } = read;
+  const { assetId, captions, durationMs, versionBeingMade, sentAt } = read;
   if (assetId === null) return state.assetId === null ? state : { ...EMPTY, nextId: state.nextId };
   const listed = captions === null ? null : listedOf(captions, read);
-  if (assetId !== state.assetId) return { ...EMPTY, nextId: state.nextId, assetId, durationMs, sentAt, listed };
+  if (assetId !== state.assetId) return { ...EMPTY, nextId: state.nextId, assetId, durationMs, versionBeingMade, sentAt, listed };
   if (state.sentAt !== null && sentAt <= state.sentAt) return state;
-  if (listed === null) return { ...state, durationMs, sentAt };
-  return { ...state, durationMs, sentAt, listed, changes: state.changes.filter((change) => change.at >= sentAt) };
+  if (listed === null) return { ...state, durationMs, versionBeingMade, sentAt };
+  const kept = (answer: { readonly at: number }): boolean => answer.at >= sentAt;
+  const auto = state.auto !== null && kept(state.auto) ? state.auto : null;
+  return withMadeNote(state, { ...state, durationMs, versionBeingMade, sentAt, listed, changes: state.changes.filter(kept), auto }, listed);
 }
 
 /** A chosen file opens the form, or swaps the open form's file. Any notice goes. */
@@ -353,14 +386,25 @@ function submitted(state: AreaState): AreaStep {
   return { state: { ...state, form: sent, notice: null, out: { id, kind: "save", language }, nextId: id + 1 }, call: { id, kind: "save", language, body } };
 }
 
-/** Remove captions, once the tutor has said yes: the DELETE goes at once, since captions save on their own. */
+/** Remove captions, once the tutor has said yes: the DELETE goes at once, since captions save on their own. An edited video's rows can go too. */
 function removeAsked(state: AreaState, language: string): AreaStep {
-  const rows = state.form === null ? actable(state) : null;
+  const rows = pressable(state);
   const row = rows === null ? undefined : rows.find((one) => one.language === language);
   if (row === undefined) return { state, call: null };
   const id = state.nextId;
   const out: Out = { id, kind: "remove", language: row.language, name: sentenceName(row.language, row.label) };
   return { state: { ...state, notice: null, out, nextId: id + 1 }, call: { id, kind: "remove", language: row.language } };
+}
+
+/** The failed card's Try again (A3), only while the card offers it: the job failed with a try left, and no row has its language. */
+function tryAgainAsked(state: AreaState): AreaStep {
+  const rows = pressable(state);
+  const auto = shownAuto(state);
+  if (rows === null || auto === null) return { state, call: null };
+  const { state: job, canTryAgain, language } = auto.autoCaptions;
+  if (job !== "failed" || !canTryAgain || hasLanguage(rows, language)) return { state, call: null };
+  const id = state.nextId;
+  return { state: { ...state, notice: null, out: { id, kind: "auto" }, nextId: id + 1 }, call: { id, kind: "auto" } };
 }
 
 /** A save's answer. One for a call that is no longer out changes nothing. */
@@ -375,11 +419,13 @@ function afterSave(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { r
   switch (outcome.kind) {
     case "saved": {
       // The 200 carries no time, so the row's "Updated" is the browser's clock at the answer.
-      const row: CaptionRow = { language: out.language, label: outcome.label, cueCount: outcome.cueCount, updatedAt: new Date(at).toISOString() };
+      const updatedAt = new Date(at).toISOString();
+      const row: CaptionRow = { language: out.language, label: outcome.label, cueCount: outcome.cueCount, updatedAt, source: "upload" };
       const name = sentenceName(out.language, outcome.label);
+      const { leftOutAfterEnd: afterEnd, leftOutNoLength: noLength } = outcome;
       return {
         ...cleared, form: null, changes: [...withoutChange(state.changes, out.language), { kind: "saved", row, at }],
-        notice: { kind: "saved", name, cueCount: outcome.cueCount, afterEnd: outcome.leftOutAfterEnd, noLength: outcome.leftOutNoLength },
+        notice: { kind: "saved", name, cueCount: outcome.cueCount, afterEnd, noLength, instead: makingOf(shownAuto(state)) === out.language },
       };
     }
     case "aborted":
@@ -420,7 +466,36 @@ function afterRemoval(state: AreaState, { id, outcome, at }: Extract<AreaEvent, 
   }
 }
 
-function changed(state: AreaState, event: Exclude<AreaEvent, { readonly type: "submit" | "remove" }>): AreaState {
+/**
+ * Try again's answer. Started shows the job being made from the answer (A3 d). A refusal that says the job can't start now leaves the
+ * failed card with no button, the caps' with the no-tries line; any other answer shows its card under the failed card, which keeps Try again.
+ */
+function afterTryAgain(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { readonly type: "try_again_answered" }>): AreaState {
+  const { out } = state;
+  if (out === null || out.kind !== "auto" || out.id !== id) return state;
+  const cleared: AreaState = { ...state, out: null };
+  switch (outcome.kind) {
+    case "started":
+      return { ...cleared, auto: { autoCaptions: outcome.autoCaptions, at, noTries: false } };
+    case "aborted":
+      return cleared;
+    case "limited":
+      return { ...cleared, notice: cardNotice("limited") };
+    case "failed":
+      return { ...cleared, notice: cardNotice("remove_failed") };
+    case "refused": {
+      const card = TRY_AGAIN_CARDS[outcome.reason];
+      if (card !== null) return { ...cleared, notice: cardNotice(card) };
+      const shown = shownAuto(cleared);
+      // A read while the call was out may have taken the automatic captions away: then no card has a button to lose.
+      if (shown === null) return cleared;
+      const autoCaptions: AutoCaptions = { ...shown.autoCaptions, canTryAgain: false };
+      return { ...cleared, auto: { autoCaptions, at, noTries: outcome.reason === "auto_captions_limit" } };
+    }
+  }
+}
+
+function changed(state: AreaState, event: Exclude<AreaEvent, { readonly type: "submit" | "remove" | "try_again" }>): AreaState {
   switch (event.type) {
     case "read":
       return afterRead(state, event.read);
@@ -438,108 +513,22 @@ function changed(state: AreaState, event: Exclude<AreaEvent, { readonly type: "s
       return afterSave(state, event);
     case "remove_answered":
       return afterRemoval(state, event);
+    case "try_again_answered":
+      return afterTryAgain(state, event);
   }
 }
 
 /**
  * The next state for an event and, when the event starts one, the one call to make. An event that
  * changes nothing hands back the very state it was given, so the screen may step with the current
- * read on every render. Only submit and remove ever hand back a call, and only one call is out at
- * a time: each has an id, and an answer whose id is not the one that is out changes nothing.
+ * read on every render. Only submit, remove and try_again ever hand back a call, and only one call
+ * is out at a time: each has an id, and an answer whose id is not the one that is out changes nothing.
  */
 export function stepCaptionsArea(state: AreaState, event: AreaEvent): AreaStep {
   if (event.type === "submit") return submitted(state);
   if (event.type === "remove") return removeAsked(state, event.language);
+  if (event.type === "try_again") return tryAgainAsked(state);
   return { state: changed(state, event), call: null };
-}
-
-function noticeView(notice: Notice | null, durationMs: number | null, mode: "add" | "replace"): NoticeView | null {
-  if (notice === null) return null;
-  if (notice.kind === "saved") return { kind: "saved", lines: savedLines(notice.name, notice.cueCount, notice.afterEnd, notice.noLength) };
-  if (notice.kind === "removed") return { kind: "removed", line: removedText(notice.name) };
-  return { kind: "card", card: { ...captionCard(notice.card, { durationMs, mode }), target: notice.target } };
-}
-
-function rowView(row: CaptionRow, now: number, locked: boolean): RowView {
-  // The bold name is the one learners see; sentences and labels name the language by the list's name.
-  const sentence = sentenceName(row.language, row.label);
-  const labels = rowLabels(sentence);
-  return {
-    language: row.language, name: row.label, count: captionCountText(row.cueCount), updated: updatedText(row.updatedAt, now), labels,
-    edit: locked ? null : { label: CAPTIONS_AREA.edit, name: labels.edit }, question: removeQuestion(sentence),
-  };
-}
-
-/** What differs between the Add form (C2 a) and the Replace form (C2 d). */
-type FormParts = Pick<FormView, "heading" | "fileHint" | "language" | "note" | "submit"> & { readonly nameHint: string | null };
-
-function addParts(fields: AddFields, rows: readonly CaptionRow[], sending: boolean): FormParts {
-  const value = chosenLanguage(fields, rows) ?? "";
-  // The form's own save's language is not another row's: it stays offered, not marked added.
-  const taken = rows.map((row) => row.language).filter((code) => code !== fields.sentFor);
-  const options = languageChoices(taken).map(({ code, name, added }) => ({ code, label: optionLabel(name, code, added), disabled: added }));
-  // The hint is true only while the field holds what the browser's language gave.
-  const hint = !sending && value === fields.browserCode ? CAPTION_FORM.languageHint : null;
-  return {
-    heading: CAPTION_FORM.add, fileHint: sending ? null : CAPTION_FORM.fileHint, language: { kind: "choice", value, options, hint },
-    nameHint: sending ? null : CAPTION_FORM.nameHint, note: null, submit: { label: CAPTION_FORM.upload, disabled: value === "" },
-  };
-}
-
-function replaceParts(fields: ReplaceFields, sending: boolean): FormParts {
-  return {
-    heading: replaceHeading(fields.rowName), fileHint: null, language: { kind: "fixed", name: fields.rowName, code: fields.language },
-    nameHint: null, note: sending ? null : replacesAllText(fields.cueCount, fields.rowName), submit: { label: CAPTION_FORM.replace, disabled: false },
-  };
-}
-
-/** C2 e's line: the server's own refusal until the name changes; else, once a press has asked for the field, what is wrong with the name. */
-function nameError({ fields, nameAsked, nameRefused }: Form, length: number): string | null {
-  if (nameRefused) return CAPTION_FORM.nameEmpty;
-  const problem = nameAsked ? captionNameProblem(fields.name) : null;
-  if (problem === "empty") return CAPTION_FORM.nameEmpty;
-  return problem === "too_long" ? nameTooLongText(length) : null;
-}
-
-/** The form, and while its save is out the same form waiting (C2 c): fields off, no hints, no count. */
-function formView(form: Form, rows: readonly CaptionRow[], sending: boolean): FormView {
-  const { fields, file } = form;
-  const parts = fields.mode === "add" ? addParts(fields, rows, sending) : replaceParts(fields, sending);
-  const length = captionNameLength(fields.name);
-  return {
-    mode: fields.mode, heading: parts.heading, target: targetOf(fields), fileName: file.name, sizeText: captionSizeText(file.sizeBytes), sending,
-    fileHint: parts.fileHint, language: parts.language,
-    name: {
-      value: fields.name, count: sending ? null : nameCountText(length), over: length > CAPTION_NAME_MAX, error: nameError(form, length),
-      hint: parts.nameHint, focus: form.focus,
-    },
-    note: parts.note,
-    submit: sending ? { label: CAPTION_FORM.uploading, disabled: true } : parts.submit,
-    status: sending ? CAPTION_FORM.checking : null,
-  };
-}
-
-/**
- * What the area shows, top to bottom: at most one notice, then one body. Nothing before a read
- * lists captions, for a video whose edit is live (a list with no caption length), or for a
- * co-tutor when there are no rows; a co-tutor otherwise sees the rows alone, with no card and no
- * form. An open form stands in the list's place. A card of C4 a to f, with the form gone, has the
- * list under it, so a tutor with no better file at hand still sees the rows. A saved or removed
- * note is not drawn over the empty area.
- */
-export function captionsAreaView(state: AreaState, now: number): AreaView {
-  const { listed, form, out } = state;
-  if (listed === null || listed.captionLengthMs === null) return NONE;
-  const rows = shownRows(listed, state.changes);
-  if (!listed.canChange) return rows.length === 0 ? NONE : { kind: "locked", rows: rows.map((row) => rowView(row, now, true)) };
-  const notice = noticeView(state.notice, state.durationMs, form === null ? "add" : form.fields.mode);
-  const card = notice !== null && notice.kind === "card" ? notice.card : null;
-  if (form !== null) return { kind: "form", card, form: formView(form, rows, out !== null && out.kind === "save") };
-  const busy = out !== null;
-  if (rows.length === 0) return { kind: "empty", card, busy };
-  const canAdd = rows.length < CAPTION_LANGUAGES_MAX;
-  const countLine = canAdd ? languagesText(rows.length) : CAPTIONS_AREA.full;
-  return { kind: "list", notice, rows: rows.map((row) => rowView(row, now, false)), canAdd, countLine, busy };
 }
 
 /** The part of a File this reads. */

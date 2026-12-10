@@ -63,7 +63,7 @@ import {
 // answer failed.
 //
 // Two type names are also used by the captions area, each with another shape: RowView here is the
-// editor's row, and captions-area.ts has a RowView of its own; the CardWords that ListView and
+// editor's row, and captions-area-view.ts has a RowView of its own; the CardWords that ListView and
 // BarView carry is the words module's card, and caption-words.ts has a CardWords of its own. No
 // file imports both of either pair.
 

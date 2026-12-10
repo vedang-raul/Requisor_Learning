@@ -1,14 +1,14 @@
 // The browser's three calls to the caption route (plan task 5.1e): a save's PUT, a removal's DELETE
-// and the file's GET, and what each answer means, read by its status and, on that status, by the
+// and the file's GET, and Try again's POST to the auto-captions route (5.3d), and what each answer means, read by its status and, on that status, by the
 // route's own code (5.1f). The module takes fetch as an argument, so these tests hand it stand-ins
 // (copies of upload-requests.test.ts's): one that writes down each call, answers as each test says
 // and throws when called on an object, as the window's fetch does; one that never answers and
 // rejects once its signal aborts. The time limit is a setTimeout, so its tests run on Jest's fake
 // timers and count the live ones. caption-answers-contract.test.ts asks the route itself.
 import {
-  CAPTION_BODY_MAX_BYTES, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS, bodyBytes, captionBody, captionPath, removeAnswerOf,
-  requestCaptionRemove, requestCaptionSave, requestCaptionText, saveAnswerOf,
-  type RemoveOutcome, type SaveOutcome, type TextOutcome,
+  CAPTION_BODY_MAX_BYTES, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS, autoCaptionsAnswerOf, bodyBytes, captionBody, captionPath, removeAnswerOf,
+  requestAutoCaptions, requestCaptionRemove, requestCaptionSave, requestCaptionText, saveAnswerOf,
+  type AutoCaptionsOutcome, type RemoveOutcome, type SaveOutcome, type TextOutcome,
 } from "@/lib/captions/caption-requests";
 import type { FetchFn } from "@/lib/media/upload-answers";
 
@@ -21,7 +21,7 @@ const E_ACUTE = String.fromCodePoint(0xe9);
 const CLAPPER = String.fromCodePoint(0x1f3ac);
 
 type FetchCall = readonly [url: string, init: RequestInit];
-type Outcome = SaveOutcome | RemoveOutcome | TextOutcome;
+type Outcome = SaveOutcome | RemoveOutcome | TextOutcome | AutoCaptionsOutcome;
 
 /** A stand-in for fetch that writes down each call and answers with a fresh response; called on an object, it throws, as the window's fetch does. */
 function answering(respond: () => Response): { readonly fetchFn: FetchFn; readonly calls: readonly FetchCall[] } {
@@ -446,5 +446,103 @@ describe("the calls' limits", () => {
 
   it("a save may take 60 seconds and the other calls 20", () => {
     expect([CAPTION_SAVE_LIMIT_MS, CAPTION_CALL_LIMIT_MS]).toEqual([60_000, 20_000]);
+  });
+});
+
+describe("Try again's call", () => {
+  const MAKING = Object.freeze({ state: "making", language: "en", canTryAgain: false });
+  const AUTO_FAILED = Object.freeze({ state: "failed", language: "en", canTryAgain: true });
+  const AUTO_PATH = `/api/media/lessons/${LESSON}/auto-captions/`;
+  /** The auto route's codes, each on the one status it comes with (5.3b's gates and createCaptionJob's refusals). */
+  const AUTO_CODES: readonly (readonly [status: number, code: string])[] = [
+    [403, "caption_not_uploader"], [409, "auto_captions_off"], [409, "auto_captions_active"], [409, "auto_captions_limit"],
+    [409, "auto_captions_exists"], [409, "wrong_state"], [503, "captions_off"],
+  ];
+  const tryAgainWith = (respond: () => Response): Promise<AutoCaptionsOutcome> =>
+    requestAutoCaptions(LESSON, fresh(), answering(respond).fetchFn, CAPTION_CALL_LIMIT_MS);
+
+  it("Try again is one POST of {} as JSON to the auto-captions path with the status reader's options, on a signal of its own, with fetch called as a plain function", async () => {
+    const { fetchFn, calls } = answering(() => json(202, { autoCaptions: MAKING }));
+    const caller = new AbortController();
+    await expect(requestAutoCaptions(LESSON, caller.signal, fetchFn, CAPTION_CALL_LIMIT_MS)).resolves.toEqual({ kind: "started", autoCaptions: MAKING });
+    expect(calls).toEqual([[AUTO_PATH, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store", credentials: "same-origin", redirect: "error",
+      signal: expect.any(AbortSignal),
+    }]]);
+    expect(calls[0][1].signal === caller.signal).toBe(false);
+    for (const lessonId of ["..", "", "."]) {
+      const refusedPath = answering(() => json(202, { autoCaptions: MAKING }));
+      await expect(requestAutoCaptions(lessonId, fresh(), refusedPath.fetchFn, CAPTION_CALL_LIMIT_MS)).resolves.toEqual(FAILED);
+      expect(refusedPath.calls).toHaveLength(0);
+    }
+  });
+
+  it("reads Try again's answer by its status and, on that status, its own code", async () => {
+    expect(AUTO_CODES.map(([status, code]) => autoCaptionsAnswerOf(status, { error: "x", code }, null))).toEqual(AUTO_CODES.map(([, code]) => refused(code)));
+    // Each code on a status it doesn't come with: failed, or the role check's 403.
+    const elsewhere = AUTO_CODES.flatMap(([own, code]) => [400, 403, 409, 500, 503].filter((status) => status !== own).map((status) => [status, code] as const));
+    expect(elsewhere.map(([status, code]) => [status, code, autoCaptionsAnswerOf(status, { code }, null)]))
+      .toEqual(elsewhere.map(([status, code]) => [status, code, status === 403 ? refused("lesson_gone") : FAILED]));
+    expect([401, 404].flatMap((status) => [undefined, {}, { code: "auto_captions_limit" }].map((body) => autoCaptionsAnswerOf(status, body, null))))
+      .toEqual([...Array(3).fill(refused("signed_out")), ...Array(3).fill(refused("lesson_gone"))]);
+    expect([autoCaptionsAnswerOf(429, {}, "42"), autoCaptionsAnswerOf(429, {}, null)])
+      .toEqual([{ kind: "limited", retryAfterMs: 42_000 }, { kind: "limited", retryAfterMs: null }]);
+    expect(autoCaptionsAnswerOf(409, Object.create({ code: "auto_captions_active" }), null)).toEqual(FAILED);
+    expect([403, 200, 204, 500].map((status) => autoCaptionsAnswerOf(status, { error: "Forbidden" }, null))).toEqual([refused("lesson_gone"), FAILED, FAILED, FAILED]);
+    // Through the call: a refusal, and a 202 whose body isn't JSON.
+    await expect(tryAgainWith(() => json(409, { error: "x", code: "auto_captions_limit" }))).resolves.toEqual(refused("auto_captions_limit"));
+    await expect(tryAgainWith(() => new Response("Accepted", { status: 202 }))).resolves.toEqual(FAILED);
+  });
+
+  it("a 202 counts only with an autoCaptions that reads, kept as its three keys", () => {
+    const started = autoCaptionsAnswerOf(202, { autoCaptions: { ...AUTO_FAILED, attemptsToday: 1 } }, null);
+    expect(started).toStrictEqual({ kind: "started", autoCaptions: { ...AUTO_FAILED } });
+    const bodies: readonly unknown[] = [{}, { autoCaptions: { ...MAKING, state: "done" } }, Object.create({ autoCaptions: MAKING }), null];
+    expect(bodies.map((body) => autoCaptionsAnswerOf(202, body, null))).toEqual([FAILED, FAILED, FAILED, FAILED]);
+  });
+
+  it("Try again never throws, gives up as failed after 20 seconds and as aborted when the caller's signal aborts, and leaves no timer", async () => {
+    const rejecting: FetchFn = () => Promise.reject(new TypeError("Failed to fetch"));
+    const throwing: FetchFn = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    for (const fetchFn of [rejecting, throwing, answering(() => brokenBody(202)).fetchFn]) {
+      await expect(requestAutoCaptions(LESSON, fresh(), fetchFn, CAPTION_CALL_LIMIT_MS)).resolves.toEqual(FAILED);
+    }
+    jest.useFakeTimers();
+    const slow = unanswered();
+    const outcomes: AutoCaptionsOutcome[] = [];
+    void requestAutoCaptions(LESSON, fresh(), slow.fetchFn, CAPTION_CALL_LIMIT_MS).then((outcome) => outcomes.push(outcome));
+    await jest.advanceTimersByTimeAsync(19_999);
+    expect([slow.calls[0][1].signal?.aborted, outcomes]).toEqual([false, []]);
+    await jest.advanceTimersByTimeAsync(1);
+    expect([slow.calls[0][1].signal?.aborted, outcomes, jest.getTimerCount()]).toEqual([true, [FAILED], 0]);
+    const caller = new AbortController();
+    const answer = requestAutoCaptions(LESSON, caller.signal, unanswered().fetchFn, CAPTION_CALL_LIMIT_MS);
+    caller.abort();
+    await expect(answer).resolves.toEqual(ABORTED);
+    expect([Object.isFrozen(await answer), jest.getTimerCount()]).toEqual([true, 0]);
+    await expect(tryAgainWith(() => json(202, { autoCaptions: MAKING }))).resolves.toEqual({ kind: "started", autoCaptions: MAKING });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  // The answer's status is in, and its body is still on its way, as for the caption route's calls above.
+  it("a 202 whose body is still arriving is aborted by the caller's abort, and failed at 20 seconds", async () => {
+    jest.useFakeTimers();
+    const caller = new AbortController();
+    const cut = stalledBody(202);
+    const outcomes: AutoCaptionsOutcome[] = [];
+    void requestAutoCaptions(LESSON, caller.signal, cut.fetchFn, CAPTION_CALL_LIMIT_MS).then((outcome) => outcomes.push(outcome));
+    await jest.advanceTimersByTimeAsync(1000);
+    expect([cut.calls.length, outcomes]).toEqual([1, []]);
+    caller.abort();
+    await jest.advanceTimersByTimeAsync(0);
+    expect([outcomes, jest.getTimerCount()]).toEqual([[ABORTED], 0]);
+    const late: AutoCaptionsOutcome[] = [];
+    void requestAutoCaptions(LESSON, fresh(), stalledBody(202).fetchFn, CAPTION_CALL_LIMIT_MS).then((outcome) => late.push(outcome));
+    await jest.advanceTimersByTimeAsync(CAPTION_CALL_LIMIT_MS - 1);
+    expect(late).toEqual([]);
+    await jest.advanceTimersByTimeAsync(1);
+    expect([late, jest.getTimerCount()]).toEqual([[FAILED], 0]);
   });
 });

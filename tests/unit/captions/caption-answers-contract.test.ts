@@ -4,16 +4,18 @@
 // fails here, not in a tutor's browser. If a case fails on a name, the route is right and the table
 // in caption-requests.ts is wrong. The setup is caption-route-codes.test.ts's (5.1f): the real
 // clients.ts gets made-up credentials and a stand-in HTTP handler, so nothing can reach AWS (rule 14).
+// Try again's POST (5.3d) is asked of 5.3b's auto-captions route the same way, with its job records' real SQL.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import { createHash } from "node:crypto";
 import { getServerSession } from "next-auth/next";
+import { POST as postAutoCaptions } from "@/app/api/media/lessons/[lessonId]/auto-captions/route";
 import { DELETE, GET, PUT } from "@/app/api/media/lessons/[lessonId]/captions/[language]/route";
 import {
-  CAPTION_BODY_MAX_BYTES, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS, bodyBytes, captionBody, requestCaptionRemove, requestCaptionSave,
-  requestCaptionText, type RemoveOutcome, type SaveOutcome, type TextOutcome,
+  CAPTION_BODY_MAX_BYTES, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS, bodyBytes, captionBody, requestAutoCaptions, requestCaptionRemove,
+  requestCaptionSave, requestCaptionText, type AutoCaptionsOutcome, type RemoveOutcome, type SaveOutcome, type TextOutcome,
 } from "@/lib/captions/caption-requests";
 import { captionVtt } from "@/lib/media/caption-cues";
 import type { StaticCredentials } from "@/lib/media/client-options";
@@ -30,6 +32,7 @@ import {
   TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, s3ErrorReply, type CannedResponse, type CapturedRequest, type CapturingHandler,
 } from "../media/fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "../media/fixtures/settings";
+import { CAPTION_JOB_SQL, JOB } from "../media/fixtures/transcribe";
 
 // Rule 14: the real clients.ts, with both AWS client factories given made-up credentials and a
 // stand-in handler, so nothing can reach AWS and any request that tried would be recorded.
@@ -43,6 +46,13 @@ jest.mock("@/lib/media/jobs", () => {
   return {
     ...actual,
     createMediaConvertClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createMediaConvertClient(cfg, mockClientOptions.current)),
+  };
+});
+jest.mock("@/lib/media/transcribe", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/transcribe")>("@/lib/media/transcribe");
+  return {
+    ...actual,
+    createTranscribeClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createTranscribeClient(cfg, mockClientOptions.current)),
   };
 });
 
@@ -108,6 +118,10 @@ type DbSetup = {
   readonly held?: readonly Row[];
   /** removeCaption's RETURNING row; null when the language had no file. */
   readonly removed?: Row | null;
+  /** latestCaptionJob's row: the video's newest automatic-captions job; null for a video with none. */
+  readonly job?: Row | null;
+  /** createCaptionJob's count of the video's jobs: those running, and the attempts in the last 24 hours. */
+  readonly attempts?: Row;
 };
 
 const rowsOf = (row: Row | null): readonly Row[] => (row === null ? [] : [row]);
@@ -116,6 +130,7 @@ const rowsOf = (row: Row | null): readonly Row[] => (row === null ? [] : [row]);
 function answersFor(db: DbSetup): Answers {
   const { watch = watchRow(), course = courseRow(), limited = false, live = liveRow(), owned = assetRow(), asset = storedAsset() } = db;
   const { caption = captionRow(), locked = READY, held = [], removed = { file_id: CAPTION_FILE } } = db;
+  const { job = null, attempts = { active: "0", today: "1", retry_ms: 1 } } = db;
   return [
     [SQL.watch, rowsOf(watch)],
     ["SELECT c.owner_user_id, c.university_id FROM course_lessons", rowsOf(course)],
@@ -129,6 +144,13 @@ function answersFor(db: DbSetup): Answers {
     [CAPTION_SQL.held, held],
     [CAPTION_SQL.save, []],
     [CAPTION_SQL.remove, rowsOf(removed)],
+    // Try again's: the newest job, then createCaptionJob's full-length copy, its counts, the app's lock and count, and its row.
+    [CAPTION_JOB_SQL.latest, rowsOf(job)],
+    [CAPTION_JOB_SQL.copy, [{ id: RENDER_ID, duration_ms: 600_000 }]],
+    [CAPTION_JOB_SQL.assetCounts, [attempts]],
+    [CAPTION_JOB_SQL.jobsLock, [{}]],
+    [CAPTION_JOB_SQL.appCounts, [{ today: "0", retry_ms: 1 }]],
+    [CAPTION_JOB_SQL.insert, [{ created_at: CREATED }]],
   ];
 }
 
@@ -333,5 +355,66 @@ describe("the file's read, asked of the route itself", () => {
     const { requests } = arrange(world);
     expect(await text()).toEqual(world.outcome);
     expect(requests.map((request) => request.method)).toEqual(world.asked ?? []);
+  });
+});
+
+describe("Try again, asked of the route itself", () => {
+  /**
+   * The stand-in fetch for Try again: the browser's POST handed to 5.3b's handler, with the lesson id read from where
+   * the route's folders put it. Any other path or method throws, which the call reads as failed.
+   */
+  const autoRouteFetch: FetchFn = (url, init) => {
+    const parts = url.split("/");
+    const [start, api, media, lessons, lessonId, route, end] = parts;
+    if (parts.length !== 7 || [start, api, media, lessons, route, end].join("/") !== "/api/media/lessons/auto-captions/" || init.method !== "POST") {
+      throw new Error(`not the auto-captions route's POST: ${String(init.method)} ${url}`);
+    }
+    const request = new Request(`http://${HOST}${url}`, {
+      method: "POST", headers: { ...(init.headers as Readonly<Record<string, string>> | undefined), host: HOST }, body: init.body, signal: init.signal,
+    });
+    return postAutoCaptions(request, { params: Promise.resolve({ lessonId: decodeURIComponent(lessonId) }) });
+  };
+  const tryAgain = (lessonId: string = LESSON): Promise<AutoCaptionsOutcome> => requestAutoCaptions(lessonId, fresh(), autoRouteFetch, CAPTION_CALL_LIMIT_MS);
+  /** The newest job as latestCaptionJob reads it: Transcribe failed it, with one attempt in the last 24 hours. */
+  const jobRow = (changes: Row = {}): Row => ({
+    id: JOB, asset_id: ASSET_ID, render_id: RENDER_ID, language: "en", status: "failed", error_code: "transcribe_failed", started_by: null,
+    created_at: CREATED, claimable: false, starting_too_long: false, submitted_too_long: false, attempts_today: "1", copy_duration_ms: 600_000, ...changes,
+  });
+  /** 5.3b's world for Try again: a failed job, no English file, and room under both caps; captions automatic unless a row says. */
+  const autoWorld = (world: Omit<Case, "db"> & { readonly db?: DbSetup; readonly settings?: Readonly<Record<string, string>> }): Case => ({
+    ...world, db: { job: jobRow(), caption: null, ...world.db },
+    then: () => {
+      useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto", ...world.settings });
+      world.then?.();
+    },
+  });
+
+  it("a Try again the route takes reads as started, with the route's own autoCaptions", async () => {
+    const { requests } = arrange(autoWorld({ outcome: null }));
+    expect(await tryAgain()).toEqual({ kind: "started", autoCaptions: { state: "making", language: "en", canTryAgain: false } });
+    expect(requests).toEqual([]);
+  });
+
+  it.each<readonly [label: string, lessonId: string, world: Case]>([
+    ["no session", LESSON, autoWorld({ who: null, outcome: refused("signed_out") })],
+    ["captions off", LESSON, autoWorld({ settings: { MEDIA_CAPTIONS: "off" }, outcome: refused("captions_off") })],
+    ["captions upload", LESSON, autoWorld({ settings: { MEDIA_CAPTIONS: "upload" }, outcome: refused("auto_captions_off") })],
+    ["lecture video off", LESSON, autoWorld({ settings: { MEDIA_PIPELINE: "off" }, outcome: FAILED })],
+    ["a learner, whom the role check refuses", LESSON, autoWorld({ who: learner, outcome: refused("lesson_gone") })],
+    ["a tutor who doesn't manage the lesson", LESSON, autoWorld({ who: colleague, outcome: refused("lesson_gone") })],
+    ["the limit reached", LESSON, autoWorld({ db: { limited: true }, outcome: LIMITED })],
+    ["no live video", LESSON, autoWorld({ db: { live: null }, outcome: refused("wrong_state") })],
+    ["the course's owner when someone else uploaded the video", LESSON, autoWorld({ who: colleague, db: NOT_THE_UPLOADER, outcome: refused("caption_not_uploader") })],
+    ["a job being made", LESSON, autoWorld({ db: { job: jobRow({ status: "starting", error_code: null, claimable: true }) }, outcome: refused("auto_captions_active") })],
+    ["three jobs in the last 24 hours", LESSON, autoWorld({ db: { attempts: { active: "0", today: "3", retry_ms: 3_600_000 } }, outcome: refused("auto_captions_limit") })],
+    ["English already has a file", LESSON, autoWorld({ db: { caption: captionRow() }, outcome: refused("auto_captions_exists") })],
+    ["a lesson id the route refuses", "ab", autoWorld({ outcome: FAILED })],
+    ["a database fault", LESSON, autoWorld({ then: databaseFault, outcome: FAILED })],
+    // An edit's render live: the route takes Try again there too, since a job reads the original's sound (5.3b).
+    ["an edit's render live", LESSON, autoWorld({ db: { live: editedLiveRow() }, outcome: { kind: "started", autoCaptions: { state: "making", language: "en", canTryAgain: false } } })],
+  ])("each refusal of the route reads as its own outcome, and no request reaches AWS: %s", async (_label, lessonId, world) => {
+    const { requests } = arrange(world);
+    expect(await tryAgain(lessonId)).toEqual(world.outcome);
+    expect(requests).toEqual([]);
   });
 });

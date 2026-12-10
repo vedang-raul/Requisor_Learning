@@ -4,10 +4,10 @@
 // file has its own copies of that file's builders.
 import { captionBody, type RemoveOutcome, type SaveOutcome, type SaveRefusal } from "@/lib/captions/caption-requests";
 import {
-  captionsAreaView, emptyCaptionsArea, stepCaptionsArea,
-  type AreaEvent, type AreaRead, type AreaState, type AreaStep, type AreaView, type CaptionRow, type CardView, type ChosenFile, type FormView,
-  type PickTarget,
+  emptyCaptionsArea, stepCaptionsArea,
+  type AreaEvent, type AreaRead, type AreaState, type AreaStep, type CaptionRow, type ChosenFile, type PickTarget,
 } from "@/lib/captions/captions-area";
+import { captionsAreaView, type AreaView, type CardView, type FormView } from "@/lib/captions/captions-area-view";
 
 const DOT = String.fromCharCode(0xb7);
 /** A local time: 2 pm on 8 Dec 2026. */
@@ -19,7 +19,7 @@ const REPLACE_EN: PickTarget = { mode: "replace", language: "en" };
 const TYPED = "Cours de logistique";
 
 const row = (language: string, label: string, cueCount: number, updatedAt: number): CaptionRow =>
-  ({ language, label, cueCount, updatedAt: new Date(updatedAt).toISOString() });
+  ({ language, label, cueCount, updatedAt: new Date(updatedAt).toISOString(), source: "upload" });
 const EN = row("en", "English", 812, T);
 const ES = row("es-419", "Spanish (Latin America)", 798, new Date(2026, 11, 3, 9, 0, 0).getTime());
 const FR = row("fr", "French", 640, T);
@@ -27,7 +27,11 @@ const FR = row("fr", "French", 640, T);
 const NINE: readonly CaptionRow[] = ["ar", "de", "es", "hi", "it", "ja", "ko", "sv", "zh-Hans"].map((code) => row(code, `Track ${code}`, 10, T));
 
 const read = (over: Partial<AreaRead> = {}): AreaEvent => ({
-  type: "read", read: { assetId: ASSET, captions: [EN, ES], canChangeCaptions: true, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, sentAt: T, ...over },
+  type: "read",
+  read: {
+    assetId: ASSET, captions: [EN, ES], canChangeCaptions: true, autoCaptions: null, captionLengthMs: LENGTH_MS, durationMs: LENGTH_MS, versionBeingMade: false,
+    sentAt: T, ...over,
+  },
 });
 const FILE: ChosenFile = {
   name: "week-3-supply-chains.srt", sizeBytes: 65_536,
@@ -82,6 +86,8 @@ const H = ["This video already has captions in 10 languages.", "That's the most 
 const I = ["You've tried to change captions 10 times in the last minute.", "That's the most for one minute. Try again in a minute."];
 const J = ["Captions are switched off right now.", "This file wasn't saved. Try again later."];
 const K = ["The lesson's video changed, so this file wasn't saved.", "Captions can be added once the lesson's video is ready."];
+// A save refused because an edit went live: k's title, then the edited video's limit (the 5.R review's ruling; mock A7).
+const K_EDITED = ["The lesson's video changed, so this file wasn't saved.", "On an edited video, captions can be removed but not uploaded or edited."];
 const L = ["Only the video's uploader or a university admin can change its captions.", "This file wasn't saved."];
 const M = ["Couldn't save the captions.", "Check your connection and try again."];
 const N = ["You were signed out, so this file wasn't saved.", "Sign in again in a new tab, then come back and press Upload captions."];
@@ -164,7 +170,7 @@ describe("a refused save's cards", () => {
     expect(again.call).toEqual({ id: 2, kind: "save", language: "en", body: captionBody("English", FILE.text) });
     // The same after the caller gave the call up, and with a new file chosen from card m.
     const gaveUp = from(first.state, saveAnswered(1, { kind: "aborted" }, T + 1000), read({ captions: [EN, ES], sentAt: T + 5000 }));
-    expect([valueOf(gaveUp), step(gaveUp, SUBMIT).call?.language]).toEqual(["en", "en"]);
+    expect([valueOf(gaveUp), (step(gaveUp, SUBMIT).call as { readonly language: string } | null)?.language]).toEqual(["en", "en"]);
     expect(valueOf(from(lost, picked(ADD, "fr-FR", OTHER_FILE)))).toBe("en");
     // Once the tutor moves to another language, English is another row's: it reads as added and can't be chosen again.
     const moved = from(lost, language("fr"));
@@ -237,9 +243,9 @@ describe("a refused save's cards", () => {
     expect([valueOf(reopened), formOf(reopened).name.value, shown(reopened, "form").card]).toEqual(["en", "English", null]);
   });
 
-  it("a refusal for an edited video shows card k, and a stale answer shows m", () => {
+  it("a refusal for an edited video shows its own card, k's title and the edited video's limit, and a stale answer shows m", () => {
     const edited = answered(refused("caption_edited_video"));
-    expect([listCard(edited), edited.form]).toEqual([card("amber", K), null]);
+    expect([listCard(edited), edited.form]).toEqual([card("amber", K_EDITED), null]);
     const stale = answered(refused("stale"));
     expect(shown(stale, "form").card).toEqual(card("red", M, ["retry", "choose"], ADD));
     expect(formOf(stale).fileName).toBe(FILE.name);
@@ -314,9 +320,9 @@ describe("a refused Remove's cards", () => {
 describe("where a notice stands, and when it goes", () => {
   it("a card shows above the empty area; a note does not", () => {
     const first = after(read({ captions: [] }), picked(), SUBMIT, saveAnswered(1, refused("caption_no_cues")));
-    expect(view(first)).toEqual({ kind: "empty", card: card("red", A, ["choose"], ADD), busy: false });
+    expect(view(first)).toEqual({ kind: "empty", card: card("red", A, ["choose"], ADD), auto: null, busy: false });
     const last = after(read({ captions: [EN] }), removeOf("en"), removeAnswered(1, { kind: "removed" }));
-    expect(view(last)).toEqual({ kind: "empty", card: null, busy: false });
+    expect(view(last)).toEqual({ kind: "empty", card: null, auto: null, busy: false });
     // The note is kept, not drawn: it shows again if the list comes back before the next action.
     expect(last.notice).toEqual({ kind: "removed", name: "English" });
   });
@@ -357,10 +363,10 @@ describe("where a notice stands, and when it goes", () => {
     const unlocked = read({ canChangeCaptions: true, sentAt: T + 10_000 });
     const withCard = removal({ kind: "failed" });
     expect(view(from(withCard, locked))).toMatchObject({ kind: "locked", rows: [{ name: "English", edit: null }, { name: "Spanish (Latin America)", edit: null }] });
-    expect(Object.keys(view(from(withCard, locked)))).toEqual(["kind", "rows"]);
+    expect(Object.keys(view(from(withCard, locked)))).toEqual(["kind", "auto", "rows", "moved", "belongs"]);
     expect(listCard(from(withCard, locked, unlocked))).toEqual(card("red", ["Check your connection and try again."]));
     const withForm = after(read(), picked(ADD, "fr-FR"), SUBMIT, saveAnswered(1, { kind: "failed" }));
-    expect(Object.keys(view(from(withForm, locked)))).toEqual(["kind", "rows"]);
+    expect(Object.keys(view(from(withForm, locked)))).toEqual(["kind", "auto", "rows", "moved", "belongs"]);
     const back = from(withForm, locked, unlocked);
     expect([shown(back, "form").card, valueOf(back), formOf(back).fileName]).toEqual([card("red", M, ["retry", "choose"], ADD), "fr", FILE.name]);
   });

@@ -13,7 +13,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, isCaptionLanguage } from "@/lib/server/media/fields";
-import { readLessonStatus, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
+import { readAutoCaptions, readLessonStatus, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
 import type { CaptionFile, FetchFn, LessonRead, LessonStatus } from "@/lib/uploads/types";
 
 const LESSON = "intro-course-lesson-1";
@@ -34,10 +34,14 @@ function deepFreeze<V>(value: V): V {
 }
 
 /** Two of the live video's caption files, as the route lists them (its CaptionEntry). */
-const ENGLISH: CaptionFile = deepFreeze({ language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-05T10:00:00.000Z", revision: "0123456789abcdef" });
-const SPANISH: CaptionFile = deepFreeze({
-  language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-03T12:00:00.000Z", revision: "fedcba9876543210",
+const ENGLISH: CaptionFile = deepFreeze({
+  language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-05T10:00:00.000Z", revision: "0123456789abcdef", source: "upload",
 });
+const SPANISH: CaptionFile = deepFreeze({
+  language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-03T12:00:00.000Z", revision: "fedcba9876543210", source: "upload",
+});
+/** The automatic captions' part as the status route answers it in auto mode (5.3b): a failed job with a try left. */
+const AUTO_FAILED = deepFreeze({ state: "failed", language: "en", canTryAgain: true });
 
 /** A new version an edit is making of the live video, as the route answers it (its liveBody's newVersion). */
 const VERSION: Body = deepFreeze({ renderStatus: "submitted", keptMs: 577_000, createdAt: "2026-11-20T09:30:00.000Z" });
@@ -47,7 +51,7 @@ const ANSWER: LessonStatus = deepFreeze({
   lesson: { title: "Week 1", courseTitle: "Intro" },
   live: {
     status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, newVersion: null, edited: false,
-    canEdit: true, captions: [ENGLISH, SPANISH], captionLengthMs: 754_000, canChangeCaptions: true,
+    canEdit: true, captions: [ENGLISH, SPANISH], captionLengthMs: 754_000, canChangeCaptions: true, autoCaptions: null,
   },
   pending: {
     assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -61,10 +65,10 @@ const FIELDS: Readonly<Record<string, readonly string[]>> = {
   live: ["status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit"],
   pending: ["assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine"],
 };
-const CAPTION_FIELDS = ["captions", "captionLengthMs", "canChangeCaptions"];
-const ENTRY_FIELDS = ["language", "label", "cueCount", "updatedAt", "revision"];
+const CAPTION_FIELDS = ["captions", "captionLengthMs", "canChangeCaptions", "autoCaptions"];
+const ENTRY_FIELDS = ["language", "label", "cueCount", "updatedAt", "revision", "source"];
 /** The caption part the reader gives when there is none, or when the route's doesn't read. */
-const NO_PART = { captions: null, captionLengthMs: null, canChangeCaptions: null };
+const NO_PART = { captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null };
 /** The live video's own fields, without its caption part. */
 const VIDEO = {
   status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET_ID, newVersion: null, edited: false, canEdit: true,
@@ -278,17 +282,17 @@ describe("reading the live video's id and its caption part (plan task 5.1g)", ()
     expect([live?.captions === ANSWER.live?.captions, ...(live?.captions ?? []).map((entry, index) => entry === ANSWER.live?.captions?.[index])])
       .toEqual([false, false, false]);
     // A key the route never sends, such as the server's own record fields, is left out.
-    const extra = { ...ENGLISH, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f", source: "upload", uploadedBy: 7 };
+    const extra = { ...ENGLISH, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f", uploadedBy: 7 };
     expect(readLessonStatus(answerWith("live.captions", [extra, SPANISH]))?.live?.captions).toStrictEqual([{ ...ENGLISH }, { ...SPANISH }]);
     expect(readLessonStatus(answerWith("live.canChangeCaptions", false))?.live?.canChangeCaptions).toBe(false);
   });
 
   it("reads a ready video with no caption files as an empty list, captions off as no part, and an edited video's list with no length", () => {
     const parts = [
-      { captions: [], captionLengthMs: 754_000, canChangeCaptions: true },
-      { captions: [], captionLengthMs: 754_000, canChangeCaptions: false },
+      { captions: [], captionLengthMs: 754_000, canChangeCaptions: true, autoCaptions: null },
+      { captions: [], captionLengthMs: 754_000, canChangeCaptions: false, autoCaptions: null },
       // An edit's render: the route sends the list with no length, since the PUT then takes no upload.
-      { captions: [ENGLISH, SPANISH], captionLengthMs: null, canChangeCaptions: true },
+      { captions: [ENGLISH, SPANISH], captionLengthMs: null, canChangeCaptions: true, autoCaptions: null },
     ];
     expect(parts.map((part) => readLessonStatus(withPart(part))?.live)).toStrictEqual(parts.map((part) => ({ ...VIDEO, ...part })));
     // Captions off, a video that isn't ready, or a list the server couldn't read: no part, whatever the other two say.
@@ -309,6 +313,7 @@ describe("reading the live video's id and its caption part (plan task 5.1g)", ()
       ...valued("cueCount", [0, 20_001, 1.5, "812", -1, null]),
       ...valued("updatedAt", ["2026-12-05", "2026-12-05T10:00:00Z", 1_796_464_800_000, null]),
       ...valued("revision", ["0123456789abcde", "0123456789abcdef0", "0123456789ABCDEF", "0123456789abcdeg", null]),
+      ...valued("source", ["Upload", "auto", "", null, 7]),
       eleven, [ENGLISH, { ...SPANISH, language: "en" }],
     ];
     const bodies = [answerWithout("live.captions"), ...lists.map((captions) => answerWith("live.captions", captions))];
@@ -355,6 +360,49 @@ describe("reading the live video's id and its caption part (plan task 5.1g)", ()
       expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, cueCount }]))?.live?.captions).toStrictEqual([{ ...ENGLISH, cueCount }]);
     }
     expect(readLessonStatus(answerWith("live.captions", [{ ...ENGLISH, cueCount: CAPTION_CUES_MAX + 1 }]))).toStrictEqual(DROPPED);
+  });
+
+  // Plan task 5.3d: each file's source and the automatic captions' part (5.3b's CaptionEntry.source and AutoCaptionsBody).
+  it("keeps each file's source and the autoCaptions part, as new objects with only the route's keys, in each of the six states", () => {
+    for (const state of ["none", "making", "made", "no_speech", "held", "failed"]) {
+      const sent = { state, language: "en", canTryAgain: state === "failed", errorCode: "transcribe_failed", attemptsToday: 1 };
+      const live = readLessonStatus(withPart({
+        captions: [{ ...ENGLISH, source: "transcribe" }, SPANISH], captionLengthMs: 754_000, canChangeCaptions: true, autoCaptions: sent,
+      }))?.live;
+      expect(live).toStrictEqual({
+        ...VIDEO, captions: [{ ...ENGLISH, source: "transcribe" }, { ...SPANISH }], captionLengthMs: 754_000, canChangeCaptions: true,
+        autoCaptions: { state, language: "en", canTryAgain: state === "failed" },
+      });
+      expect([live?.autoCaptions === sent, Object.keys(live ?? {}).slice(-1)]).toEqual([false, ["autoCaptions"]]);
+    }
+  });
+
+  it("an autoCaptions that doesn't read is null, and the list, the length and the flag stay", () => {
+    const without = (name: string): Body => Object.fromEntries(Object.entries(AUTO_FAILED).filter(([key]) => key !== name));
+    const values: readonly unknown[] = [
+      "failed", 7, [], {}, { ...AUTO_FAILED, state: "done" }, { ...AUTO_FAILED, state: "FAILED" }, { ...AUTO_FAILED, language: "EN" },
+      { ...AUTO_FAILED, language: "english" }, { ...AUTO_FAILED, language: 7 }, { ...AUTO_FAILED, canTryAgain: "true" }, { ...AUTO_FAILED, canTryAgain: 1 },
+      ...["state", "language", "canTryAgain"].map(without),
+    ];
+    const bodies = [...values.map((value) => answerWith("live.autoCaptions", value)), answerWithout("live.autoCaptions")];
+    expect(bodies.map((body) => readLessonStatus(body)?.live)).toStrictEqual(bodies.map(() => ({ ...ANSWER.live, autoCaptions: null })));
+    expect(readLessonStatus(answerWith("live.autoCaptions", AUTO_FAILED))?.live).toStrictEqual({ ...ANSWER.live, autoCaptions: AUTO_FAILED });
+  });
+
+  it("a list that doesn't read drops its autoCaptions with it", () => {
+    const bodies = [
+      { ...ANSWER, live: { ...ANSWER.live, captions: [entryWithout("source"), SPANISH], autoCaptions: AUTO_FAILED } },
+      { ...ANSWER, live: { ...ANSWER.live, captions: null, autoCaptions: AUTO_FAILED } },
+    ];
+    expect(bodies.map((body) => readLessonStatus(body))).toStrictEqual([{ ...DROPPED }, { ...DROPPED }]);
+    // The reader's own answer ends with autoCaptions, as a list that reads does: toStrictEqual above doesn't weigh key order.
+    expect(bodies.map((body) => Object.keys(readLessonStatus(body)?.live ?? {}).slice(-1))).toEqual([["autoCaptions"], ["autoCaptions"]]);
+  });
+
+  it("readAutoCaptions reads the shape alone, as Try again's answer is read", () => {
+    const read = readAutoCaptions(AUTO_FAILED);
+    expect([read, read === AUTO_FAILED]).toStrictEqual([{ ...AUTO_FAILED }, false]);
+    expect([undefined, null, "failed", { ...AUTO_FAILED, canTryAgain: null }].map((value) => readAutoCaptions(value))).toEqual([null, null, null, null]);
   });
 });
 

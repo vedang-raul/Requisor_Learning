@@ -1,23 +1,30 @@
 "use client";
 
 // The Captions area in the ready video's box (plan task 5.1g; frames C1 to C5 of the approved captions mock). It only
-// draws and carries. What shows is captions-area.ts's view of its state; every word is caption-words.ts's or comes with
-// that view; the two calls are caption-requests.ts's. It keeps what only a browser can: the hidden picker, the call that
-// is out, and whether the area is still on the page. captionsAreaTree is a plain function that calls no hook, so a test
-// reads every handler from the tree it returns; LessonCaptions is the thin component that holds the rules' state.
-// 5.2c adds each row's Edit, which hands the wizard what to open the caption editor on.
+// draws and carries. What shows is captions-area-view.ts's view of captions-area.ts's state; every word is
+// caption-words.ts's or comes with that view; the three calls are caption-requests.ts's. It keeps what only a browser
+// can: the hidden picker, the call that is out, and whether the area is still on the page. captionsAreaTree is a plain
+// function that calls no hook, so a test reads every handler from the tree it returns; LessonCaptions is the thin
+// component that holds the rules' state.
+// 5.2c adds each row's Edit, which hands the wizard what to open the caption editor on. 5.3d draws the automatic
+// captions' line or card with Try again, an automatic row's chip and nudge, and an edited video's list with Remove only,
+// and the area waits while a new version of the video is being made.
 import { useEffect, useReducer, useRef, type ChangeEvent, type ReactNode, type Ref } from "react";
-import { AlertCircle, Captions, CheckCircle2, FileText, Loader2, Lock, Plus, Trash2, Upload } from "lucide-react";
+import { AlertCircle, Captions, CheckCircle2, FileText, Info, Loader2, Lock, MicOff, Plus, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  captionsAreaView, emptyCaptionsArea, readChosenFile, stepCaptionsArea,
-  type AreaEvent, type AreaRead, type AreaState, type AreaView, type CaptionCall, type CardView, type FormView, type NoticeView, type PickTarget,
-  type RowView,
+  emptyCaptionsArea, readChosenFile, stepCaptionsArea, type AreaEvent, type AreaRead, type AreaState, type CaptionCall, type PickTarget,
 } from "@/lib/captions/captions-area";
-import { requestCaptionRemove, requestCaptionSave, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS } from "@/lib/captions/caption-requests";
+import {
+  captionsAreaView, type AreaView, type AutoView, type CardView, type FormView, type NoticeView, type RowView,
+} from "@/lib/captions/captions-area-view";
+import {
+  requestAutoCaptions, requestCaptionRemove, requestCaptionSave, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS,
+} from "@/lib/captions/caption-requests";
 import { CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, type RemoveQuestion } from "@/lib/captions/caption-words";
 import { editTargetOf, type CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
+import { versionBeingMade } from "@/lib/uploads/uploads-store";
 import type { LiveVideo } from "@/lib/uploads/types";
 
 /** What the picker offers: .vtt and .srt by extension, and WebVTT by type, as the old editor's picker does. */
@@ -52,6 +59,8 @@ export type CaptionsAreaActions = {
   readonly remove: (row: RowView) => void;
   readonly reload: () => void;
   readonly edit: (row: RowView) => void;
+  /** The failed automatic captions' Try again (A3). */
+  readonly tryAgain: () => void;
 };
 
 /** A view the area draws: every one but "none", which draws nothing at all. */
@@ -79,8 +88,11 @@ function titleLine(): ReactNode {
 /** The line under the title: C1's empty line, or C3's intro. */
 const introLine = (text: string): ReactNode => <p className="mt-1 text-sm text-zinc-600">{text}</p>;
 
-/** C3's last line (mock:769). */
-const belongsLine = (): ReactNode => <p className="mt-3 text-xs text-zinc-500">{CAPTIONS_AREA.belongs}</p>;
+/** C3's last line (mock:769), whose second sentence the view words for auto mode (A8 b). */
+const belongsLine = (text: string): ReactNode => <p className="mt-3 text-xs text-zinc-500">{text}</p>;
+
+/** E4's line over an edited video's rows, plain small text with no icon (editor.html:567; A7, A9 c). */
+const movedLine = (text: string): ReactNode => <p className="mt-3 text-xs text-zinc-600">{text}</p>;
 
 /** A line under a field. */
 const hintLine = (text: string | null): ReactNode => (text === null ? null : <p className="mt-1 text-xs text-zinc-500">{text}</p>);
@@ -103,6 +115,8 @@ function addButton(label: string, on: CaptionsAreaActions, off: boolean): ReactN
 /** A card's buttons, in the order its view gives them. Choose another file picks for the card's target, so it needs one. */
 function cardButtons({ actions, target }: CardView, on: CaptionsAreaActions, off: boolean): readonly ReactNode[] {
   return actions.flatMap((action): ReactNode[] => {
+    // The failed automatic captions' Try again asks for a new job; card m's below sends the open form again.
+    if (action === "try_again") return [<Button key={action} type="button" size="sm" disabled={off} onClick={on.tryAgain}>{CARD_BUTTONS.retry}</Button>];
     if (action === "retry") return [<Button key={action} type="button" size="sm" disabled={off} onClick={on.submit}>{CARD_BUTTONS.retry}</Button>];
     // Reload course starts nothing that a call or the page's save could clash with, so it never waits.
     if (action === "reload") return [<Button key={action} type="button" size="sm" onClick={on.reload}>{CARD_BUTTONS.reload}</Button>];
@@ -152,21 +166,47 @@ function noticeView(notice: NoticeView, on: CaptionsAreaActions, off: boolean): 
   );
 }
 
-/** A row's Edit, Replace and Remove, each named for its language (mock:758, :762, :852). Edit shows only where the view gives its words. */
-function rowButtons(row: RowView, on: CaptionsAreaActions, off: boolean): ReactNode {
+/**
+ * The automatic captions' line or card (A1, A3, A4): the making line with a spinner in the primary tint, the no-speech
+ * line in grey, or the failed card. Both lines are status lines, so a screen reader reads them out as they come.
+ */
+function autoLine(auto: AutoView | null, on: CaptionsAreaActions, off: boolean): ReactNode {
+  if (auto === null) return null;
+  if (auto.kind === "card") return cardView(auto.card, on, off);
+  const making = auto.kind === "making";
+  const look = making ? "border-primary/20 bg-primary/5 text-zinc-800" : "border-zinc-200 bg-zinc-50 text-zinc-700";
+  return (
+    <div role="status" className={`mt-3 rounded-xl border px-3.5 py-3 text-sm ${look}`}>
+      <div className="flex items-start gap-2">
+        {making
+          ? <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
+          : <MicOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
+        <p>{auto.line}</p>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A row's Edit, Replace and Remove, each named for its language (mock:758, :762, :852). Edit shows only where the view
+ * gives its words. An edited video's row has Remove alone (A7).
+ */
+function rowButtons(row: RowView, on: CaptionsAreaActions, off: boolean, removeOnly: boolean): ReactNode {
   return (
     <div className="flex flex-wrap gap-1.5">
-      {row.edit !== null && (
+      {!removeOnly && row.edit !== null && (
         <Button type="button" size="sm" variant="outline" disabled={off} aria-label={row.edit.name} onClick={() => on.edit(row)}>
           {row.edit.label}
         </Button>
       )}
-      <Button
-        type="button" size="sm" variant="outline" disabled={off} aria-label={row.labels.replace}
-        onClick={() => on.pick({ mode: "replace", language: row.language })}
-      >
-        {CAPTIONS_AREA.replace}
-      </Button>
+      {!removeOnly && (
+        <Button
+          type="button" size="sm" variant="outline" disabled={off} aria-label={row.labels.replace}
+          onClick={() => on.pick({ mode: "replace", language: row.language })}
+        >
+          {CAPTIONS_AREA.replace}
+        </Button>
+      )}
       <Button type="button" size="sm" variant="ghost" disabled={off} aria-label={row.labels.remove} onClick={() => on.remove(row)}>
         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
         {CAPTIONS_AREA.remove}
@@ -175,14 +215,23 @@ function rowButtons(row: RowView, on: CaptionsAreaActions, off: boolean): ReactN
   );
 }
 
-/** The rows (mock:755-764): the name learners see in bold, then the code, the count and the last update. A locked list's rows have no buttons (Q7). */
-function rowsView(rows: readonly RowView[], on: CaptionsAreaActions | null, off: boolean): ReactNode {
+/**
+ * The rows (mock:755-764): the name learners see in bold, with an automatic row's grey chip after it (A2), then the code,
+ * the count and the last update. The nudge, where the view gives one, takes its own line under the buttons. A locked
+ * list's rows have no buttons (Q7).
+ */
+function rowsView(rows: readonly RowView[], on: CaptionsAreaActions | null, off: boolean, removeOnly = false): ReactNode {
   return (
     <ul className="mt-3 divide-y divide-border rounded-xl border border-border bg-white">
       {rows.map((row) => (
         <li key={row.language} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-zinc-900">{row.name}</p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <p className="text-sm font-semibold text-zinc-900">{row.name}</p>
+              {row.chip !== null && (
+                <span className="whitespace-nowrap rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-semibold text-zinc-600">{row.chip}</span>
+              )}
+            </div>
             <p className="mt-1 text-xs text-zinc-500">
               {codeChip(row.language)}
               {CAPTION_DOT}
@@ -190,7 +239,13 @@ function rowsView(rows: readonly RowView[], on: CaptionsAreaActions | null, off:
               {row.updated !== null && <>{CAPTION_DOT}{row.updated}</>}
             </p>
           </div>
-          {on !== null && rowButtons(row, on, off)}
+          {on !== null && rowButtons(row, on, off, removeOnly)}
+          {row.nudge !== null && (
+            <p className="flex basis-full items-start gap-1.5 text-xs text-zinc-600">
+              <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{row.nudge}</span>
+            </p>
+          )}
         </li>
       ))}
     </ul>
@@ -293,71 +348,150 @@ function formView(form: FormView, on: CaptionsAreaActions, off: boolean, nameRef
   );
 }
 
+type ViewOf<K extends DrawnView["kind"]> = Extract<DrawnView, { readonly kind: K }>;
+
+/** C1: the title, the automatic captions' line or card, a card, the empty line and Add captions. */
+function emptyTree(view: ViewOf<"empty">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
+  const off = waiting || view.busy;
+  return (
+    <>
+      {titleLine()}
+      {autoLine(view.auto, on, off)}
+      {view.card !== null && cardView(view.card, on, off)}
+      {introLine(CAPTIONS_AREA.empty)}
+      <div className="mt-3 flex flex-wrap gap-2">{addButton(CAPTIONS_AREA.add, on, off)}</div>
+    </>
+  );
+}
+
+/** C3: the intro, the automatic captions' line or card, the notice, the rows, the foot and the belongs line. */
+function listTree(view: ViewOf<"list">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
+  const off = waiting || view.busy;
+  return (
+    <>
+      {titleLine()}
+      {introLine(CAPTIONS_AREA.intro)}
+      {autoLine(view.auto, on, off)}
+      {view.notice !== null && noticeView(view.notice, on, off)}
+      {rowsView(view.rows, on, off)}
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        {view.canAdd && addButton(CAPTIONS_AREA.addAnother, on, off)}
+        <span className="text-xs text-zinc-500">{view.countLine}</span>
+      </div>
+      {belongsLine(view.belongs)}
+    </>
+  );
+}
+
+/** An edited video (A7): E4's line with the edited video's limit over the rows, each with Remove alone; no Add and no count. */
+function editedTree(view: ViewOf<"edited">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
+  const off = waiting || view.busy;
+  return (
+    <>
+      {titleLine()}
+      {introLine(CAPTIONS_AREA.intro)}
+      {autoLine(view.auto, on, off)}
+      {view.notice !== null && noticeView(view.notice, on, off)}
+      {movedLine(view.moved)}
+      {rowsView(view.rows, on, off, true)}
+      {belongsLine(view.belongs)}
+    </>
+  );
+}
+
+/** An edited video with no rows (A7 c): the making line or the failed card, a card under it, then why nothing can be uploaded. */
+function editedEmptyTree(view: ViewOf<"edited_empty">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
+  const off = waiting || view.busy;
+  return (
+    <>
+      {titleLine()}
+      {autoLine(view.auto, on, off)}
+      {view.card !== null && cardView(view.card, on, off)}
+      <p className="mt-2 text-sm text-zinc-600">{view.line}</p>
+    </>
+  );
+}
+
+/** A co-tutor's list (Q7; A9): the news lines and E4's line above the rows, which have no buttons, then the lock line. */
+function lockedTree(view: ViewOf<"locked">, on: CaptionsAreaActions): ReactNode {
+  return (
+    <>
+      {titleLine()}
+      {introLine(CAPTIONS_AREA.intro)}
+      {autoLine(view.auto, on, true)}
+      {view.moved !== null && movedLine(view.moved)}
+      {rowsView(view.rows, null, true)}
+      <p className="mt-3 flex items-start gap-2 text-xs text-zinc-600">
+        <Lock className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{CAPTIONS_AREA.locked}</span>
+      </p>
+      {belongsLine(view.belongs)}
+    </>
+  );
+}
+
+function formTree(view: ViewOf<"form">, on: CaptionsAreaActions, waiting: boolean, nameRef: Ref<HTMLInputElement> | undefined): ReactNode {
+  return (
+    <>
+      {titleLine()}
+      {view.card !== null && cardView(view.card, on, waiting)}
+      {formView(view.form, on, waiting, nameRef)}
+    </>
+  );
+}
+
 /**
  * What the area draws for a view, top to bottom. Every button that starts something waits while waiting is true and,
- * in the list and the empty area, while the view says a call is out; Cancel and Reload course start nothing and stay
- * on. The fields stay on while the page saves. nameRef is the Name field's, for the focus a refused name asks for.
+ * in the list, the empty area and an edited video's, while the view says a call is out; Cancel and Reload course start
+ * nothing and stay on. The fields stay on while the page saves. nameRef is the Name field's, for the focus a refused
+ * name asks for.
  */
 export function captionsAreaTree(view: DrawnView, on: CaptionsAreaActions, waiting: boolean, nameRef?: Ref<HTMLInputElement>): ReactNode {
   switch (view.kind) {
-    case "empty": {
-      const off = waiting || view.busy;
-      return (
-        <>
-          {titleLine()}
-          {view.card !== null && cardView(view.card, on, off)}
-          {introLine(CAPTIONS_AREA.empty)}
-          <div className="mt-3 flex flex-wrap gap-2">{addButton(CAPTIONS_AREA.add, on, off)}</div>
-        </>
-      );
-    }
-    case "list": {
-      const off = waiting || view.busy;
-      return (
-        <>
-          {titleLine()}
-          {introLine(CAPTIONS_AREA.intro)}
-          {view.notice !== null && noticeView(view.notice, on, off)}
-          {rowsView(view.rows, on, off)}
-          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-            {view.canAdd && addButton(CAPTIONS_AREA.addAnother, on, off)}
-            <span className="text-xs text-zinc-500">{view.countLine}</span>
-          </div>
-          {belongsLine()}
-        </>
-      );
-    }
+    case "empty":
+      return emptyTree(view, on, waiting);
+    case "list":
+      return listTree(view, on, waiting);
+    case "edited":
+      return editedTree(view, on, waiting);
+    case "edited_empty":
+      return editedEmptyTree(view, on, waiting);
     case "locked":
-      return (
-        <>
-          {titleLine()}
-          {introLine(CAPTIONS_AREA.intro)}
-          {rowsView(view.rows, null, true)}
-          <p className="mt-3 flex items-start gap-2 text-xs text-zinc-600">
-            <Lock className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{CAPTIONS_AREA.locked}</span>
-          </p>
-          {belongsLine()}
-        </>
-      );
+      return lockedTree(view, on);
     case "form":
-      return (
-        <>
-          {titleLine()}
-          {view.card !== null && cardView(view.card, on, waiting)}
-          {formView(view.form, on, waiting, nameRef)}
-        </>
-      );
+      return formTree(view, on, waiting, nameRef);
   }
 }
 
-/** The read the rules take from the wizard's props: null before any status read has answered. The one place the lock flag is read. */
+/**
+ * The read the rules take from the wizard's props: null before any status read has answered. The one place the lock
+ * flag is read, and whether a new version is being made, by the uploads store's own rule.
+ */
 function readOf({ live, readAt }: LessonCaptionsProps): AreaRead | null {
   if (readAt === null) return null;
   return {
     assetId: live?.assetId ?? null, captions: live?.captions ?? null, canChangeCaptions: live?.canChangeCaptions ?? null,
-    captionLengthMs: live?.captionLengthMs ?? null, durationMs: live?.durationMs ?? null, sentAt: readAt,
+    autoCaptions: live?.autoCaptions ?? null, captionLengthMs: live?.captionLengthMs ?? null, durationMs: live?.durationMs ?? null,
+    versionBeingMade: versionBeingMade(live), sentAt: readAt,
   };
+}
+
+/** Makes a step's call, and gives the event that hands its answer to the rules, stamped with the time it came. */
+async function answerOf(call: CaptionCall, lessonId: string, signal: AbortSignal): Promise<AreaEvent> {
+  switch (call.kind) {
+    case "save": {
+      const outcome = await requestCaptionSave(lessonId, call.language, call.body, signal, fetch, CAPTION_SAVE_LIMIT_MS);
+      return { type: "save_answered", id: call.id, outcome, at: Date.now() };
+    }
+    case "remove": {
+      const outcome = await requestCaptionRemove(lessonId, call.language, signal, fetch, CAPTION_CALL_LIMIT_MS);
+      return { type: "remove_answered", id: call.id, outcome, at: Date.now() };
+    }
+    case "auto": {
+      const outcome = await requestAutoCaptions(lessonId, signal, fetch, CAPTION_CALL_LIMIT_MS);
+      return { type: "try_again_answered", id: call.id, outcome, at: Date.now() };
+    }
+  }
 }
 
 /** The browser's language for the Language field's start (mock:719), or null where there is none. Read at a pick, never while rendering. */
@@ -412,13 +546,8 @@ export function LessonCaptions(props: LessonCaptionsProps) {
     const control = new AbortController();
     callRef.current = control;
     try {
-      if (call.kind === "save") {
-        const outcome = await requestCaptionSave(props.lessonId, call.language, call.body, control.signal, fetch, CAPTION_SAVE_LIMIT_MS);
-        if (openRef.current) step({ type: "save_answered", id: call.id, outcome, at: Date.now() });
-      } else {
-        const outcome = await requestCaptionRemove(props.lessonId, call.language, control.signal, fetch, CAPTION_CALL_LIMIT_MS);
-        if (openRef.current) step({ type: "remove_answered", id: call.id, outcome, at: Date.now() });
-      }
+      const answer = await answerOf(call, props.lessonId, control.signal);
+      if (openRef.current) step(answer);
     } finally {
       // Another video starts the rules afresh, and a call made for it since is the one the cleanup must abort.
       if (callRef.current === control) callRef.current = null;
@@ -462,11 +591,14 @@ export function LessonCaptions(props: LessonCaptionsProps) {
   const on: CaptionsAreaActions = {
     pick, language: (code) => step({ type: "language", code }), name: (value) => step({ type: "name", value }),
     submit: () => step({ type: "submit" }), cancel: () => step({ type: "cancel" }), remove: (row) => void remove(row), reload: props.onReload, edit,
+    tryAgain: () => step({ type: "try_again" }),
   };
+  // While a new version is being made the rules refuse every press (the 5.R review's ruling), and the buttons say so.
+  const waiting = props.waiting || area.current.versionBeingMade;
   return (
     <div className="mt-4 border-t border-border pt-3.5">
       <input ref={inputRef} type="file" accept={CAPTION_ACCEPT} className="hidden" onChange={(event) => void onPicked(event)} />
-      {captionsAreaTree(view, on, props.waiting, nameRef)}
+      {captionsAreaTree(view, on, waiting, nameRef)}
     </div>
   );
 }

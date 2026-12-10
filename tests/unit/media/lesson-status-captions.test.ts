@@ -78,7 +78,7 @@ const revisionOf = (fileId: string, renderId: string): string =>
 const entryFor = (renderId: string, fileId: string = CAPTION_FILE): Readonly<Record<string, unknown>> => ({
   language: "en", label: "English", cueCount: 2, updatedAt: CAPTION_UPDATED.toISOString(), revision: revisionOf(fileId, renderId),
 });
-/** The same entry as the route answers it, with its source (task 5.3b), which the uploads provider doesn't keep yet. */
+/** The same entry as the route answers it, with its source (task 5.3b), which the uploads provider keeps since 5.3d. */
 const routeEntryFor = (renderId: string, fileId: string = CAPTION_FILE): Readonly<Record<string, unknown>> => ({
   ...entryFor(renderId, fileId), source: "upload",
 });
@@ -233,7 +233,9 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       lesson: { title: "Week 1", courseTitle: "Intro" },
       live: {
         status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null, edited: false,
-        canEdit: expect.any(Boolean), captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000, canChangeCaptions: true,
+        canEdit: expect.any(Boolean), captions: [routeEntryFor(OTHER_RENDER)], captionLengthMs: 754_000, canChangeCaptions: true,
+        // The test settings use captions "upload", so there is no automatic part.
+        autoCaptions: null,
       },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
@@ -253,7 +255,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       lesson: { title: "Week 1", courseTitle: "Intro" },
       live: {
         status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null, edited: false,
-        canEdit: expect.any(Boolean), captions: null, captionLengthMs: null, canChangeCaptions: null,
+        canEdit: expect.any(Boolean), captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
       },
       pending: expect.objectContaining({ assetId: ASSET_ID, status: "processing", mine: true }),
     });
@@ -341,7 +343,7 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
     expect(readLessonStatus(body)?.live).toEqual({
       status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 600_000, assetId: ASSET_ID,
       newVersion: { renderStatus: "submitted", keptMs: KEPT_MS, createdAt: EDITED.toISOString() }, edited: false, canEdit: expect.any(Boolean),
-      captions: [entryFor(OTHER_RENDER_ID)], captionLengthMs: 600_000, canChangeCaptions: true,
+      captions: [routeEntryFor(OTHER_RENDER_ID)], captionLengthMs: 600_000, canChangeCaptions: true, autoCaptions: null,
     });
   });
 });

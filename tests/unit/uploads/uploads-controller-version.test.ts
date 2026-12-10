@@ -15,14 +15,14 @@ import { ASSET, LESSON, LESSON_PATH, T, settle, setUp, type Answer } from "./fix
 const RENDERS_PATH = `/api/media/assets/${ASSET}/renders/`;
 const STARTED = (): Response => Response.json({ status: "processing" });
 const COULD_NOT_START = (): Response => Response.json({ status: "failed", error: "The video couldn't be sent for processing. Try again." });
-const ENGLISH: CaptionFile = { language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-04T11:00:00.000Z", revision: "0123456789abcdef" };
+const ENGLISH: CaptionFile = { language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-04T11:00:00.000Z", revision: "0123456789abcdef", source: "upload" };
 /** An edit's kept parts: three spans of the 10:02 video. */
 const BODY: EditRequestBody = { kept: [{ startMs: 4_000, endMs: 192_000 }, { startMs: 245_000, endMs: 520_000 }, { startMs: 545_000, endMs: 751_000 }] };
 
 /** The lesson's live video, ready with no new version: 10:02, the frame's own length. */
 const LIVE: LiveVideo = {
   status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 602_000, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
-  captions: null, captionLengthMs: null, canChangeCaptions: null,
+  captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
 };
 /** A new version keeping 9:37, asked for a second after noon. */
 const version = (renderStatus: NewVersion["renderStatus"]): NewVersion => ({ renderStatus, keptMs: 577_000, createdAt: "2026-12-04T12:00:01.000Z" });

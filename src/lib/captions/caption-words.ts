@@ -4,7 +4,8 @@
 // owner's veto: the singulars and plurals of the counts, a comma in the thousands (as the mock
 // writes 20,000), the two middle forms of "Updated", sizes in KB and MB, and the line for a Replace
 // in card n. A refused Remove has no approved frame yet: its cards are stopgaps that hold approved
-// sentences and nothing else, until that frame is drawn.
+// sentences and nothing else, until that frame is drawn. 5.3d adds the automatic captions' words, from
+// the automatic-captions mock (frames A1 to A9), approved by the product owner on 9 Dec.
 import { CAPTION_LANGUAGES_MAX, languageName } from "@/lib/captions/caption-languages";
 import { CAPTION_NAME_MAX } from "@/lib/captions/caption-name";
 import { formatClock } from "@/lib/courses/transcript";
@@ -33,6 +34,12 @@ export function languagesText(count: number): string {
   return `${count} of ${CAPTION_LANGUAGES_MAX} languages`;
 }
 
+// The belongs line's first sentence, which upload mode's line and auto mode's (A8 b) share.
+const BELONGS = "Captions belong to this video.";
+// E4's line (editor.html:567, approved in the captions mock), and why an edited video's rows have Remove alone (A7).
+const MOVED = "Captions were moved to match your cuts.";
+const EDITED_LIMIT = "On an edited video, captions can be removed but not uploaded or edited.";
+
 /** The area around the list (C1, C3 and the co-tutor's lock line). */
 export const CAPTIONS_AREA = Object.freeze({
   title: "Captions",
@@ -44,7 +51,7 @@ export const CAPTIONS_AREA = Object.freeze({
   remove: "Remove",
   addAnother: "Add another language",
   full: `${languagesText(CAPTION_LANGUAGES_MAX)}. Remove one to add another.`,
-  belongs: "Captions belong to this video. If you replace the video, the new one starts with no captions.",
+  belongs: `${BELONGS} If you replace the video, the new one starts with no captions.`,
   locked: "Only the video's uploader or a university admin can change these captions.",
 });
 
@@ -134,10 +141,30 @@ export const removedText = (name: string): string => `${name} captions removed.`
 /** C5 a's question, in the shape the app's confirm box takes: Cancel first, in the danger style. */
 export type RemoveQuestion = { readonly title: string; readonly message: string; readonly confirm: string; readonly cancel: string; readonly danger: true };
 
-export function removeQuestion(name: string): RemoveQuestion {
+/**
+ * What Remove's message says after its first sentence. uploadAgain is C5 a's second sentence, untrue on an edited
+ * video, which takes no upload (A7 b), and for an automatic file, which has none (A8 c). auto is the automatic
+ * captions' sentence: A8 c's for an automatic file, and A8 d's or, while English is being made, A8 e's for the
+ * tutor's own English in auto mode.
+ */
+export type RemoveTail = { readonly uploadAgain: boolean; readonly auto: "not_again" | "not_replaced" | "used_instead" | null };
+
+const UPLOAD_TAIL: RemoveTail = Object.freeze({ uploadAgain: true, auto: null });
+const AUTO_REMOVE_LINES: Readonly<Record<"not_again" | "not_replaced" | "used_instead", string>> = Object.freeze({
+  not_again: "Automatic captions won't be made for this video again.",
+  not_replaced: "Automatic captions won't take their place.",
+  used_instead: "The automatic captions being made will be used instead.",
+});
+
+export function removeQuestion(name: string, tail: RemoveTail = UPLOAD_TAIL): RemoveQuestion {
+  const sentences = [
+    "Learners who open the lesson from now on won't see them.",
+    ...(tail.uploadAgain ? ["To bring them back, upload the file again."] : []),
+    ...(tail.auto === null ? [] : [AUTO_REMOVE_LINES[tail.auto]]),
+  ];
   return Object.freeze({
     title: `Remove the ${name} captions?`,
-    message: "Learners who open the lesson from now on won't see them. To bring them back, upload the file again.",
+    message: sentences.join(" "),
     confirm: "Remove captions",
     cancel: "Keep the captions",
     danger: true,
@@ -148,7 +175,8 @@ export function removeQuestion(name: string): RemoveQuestion {
 export const optionLabel = (name: string, code: string, added: boolean): string => `${name}${CAPTION_DOT}${added ? CAPTION_FORM.added : code}`;
 
 export type CardTone = "red" | "amber";
-export type CardAction = "choose" | "retry" | "reload";
+// try_again is a failed automatic job's Try again (5.3d); retry sends the open form again.
+export type CardAction = "choose" | "retry" | "reload" | "try_again";
 /** A card's words. lock: the card draws a lock where the others draw the alert circle (C4 l, mock:997). */
 export type CardWords = { readonly tone: CardTone; readonly lock: boolean; readonly lines: readonly string[]; readonly actions: readonly CardAction[] };
 /** Every card the area shows: C4's, under the reason that brings each, and the stopgaps for a refused Remove. */
@@ -156,7 +184,8 @@ export type CaptionCardKey =
   | "caption_no_cues" | "caption_not_utf8" | "caption_too_large" | "file_too_big" | "caption_too_many_cues" | "caption_long_text"
   | "caption_none_inside" | "caption_too_many_languages" | "limited" | "captions_off" | "wrong_state" | "caption_not_uploader" | "failed"
   | "signed_out" | "lesson_gone"
-  | "remove_not_uploader" | "remove_off" | "remove_lesson_gone" | "remove_failed" | "remove_signed_out";
+  | "remove_not_uploader" | "remove_off" | "remove_lesson_gone" | "remove_failed" | "remove_signed_out"
+  | "auto_signed_out" | "caption_edited_video";
 
 const NO_ACTIONS: readonly CardAction[] = [];
 const CHOOSE: readonly CardAction[] = ["choose"];
@@ -170,6 +199,7 @@ const SWITCHED_OFF = "Captions are switched off right now.";
 const LESSON_GONE = "This lesson is gone, or you can no longer change it.";
 const UPLOADER_ONLY = "Only the video's uploader or a university admin can change its captions.";
 const CHECK_CONNECTION = "Check your connection and try again.";
+const VIDEO_CHANGED = "The lesson's video changed, so this file wasn't saved.";
 const signInAndPress = (button: string): string => `Sign in again in a new tab, then come back and press ${button}.`;
 
 // The cards whose words never change. A record over every key but f's and n's, so the compiler
@@ -204,7 +234,7 @@ const FIXED_CARDS: Readonly<Record<Exclude<CaptionCardKey, "caption_none_inside"
   // C4 j
   captions_off: card("amber", [SWITCHED_OFF, "This file wasn't saved. Try again later."]),
   // C4 k
-  wrong_state: card("amber", ["The lesson's video changed, so this file wasn't saved.", "Captions can be added once the lesson's video is ready."]),
+  wrong_state: card("amber", [VIDEO_CHANGED, "Captions can be added once the lesson's video is ready."]),
   // C4 l
   caption_not_uploader: card("red", [UPLOADER_ONLY, "This file wasn't saved."], NO_ACTIONS, true),
   // C4 m
@@ -218,7 +248,43 @@ const FIXED_CARDS: Readonly<Record<Exclude<CaptionCardKey, "caption_none_inside"
   remove_lesson_gone: card("red", [LESSON_GONE, "Reload the course to see it as it is now."], ["reload"]),
   remove_failed: card("red", [CHECK_CONNECTION]),
   remove_signed_out: card("amber", [signInAndPress(CAPTIONS_AREA.remove)]),
+  // Try again's: n's second line with the button it names (mock:1060's rule), as Remove's above (A3 f).
+  auto_signed_out: card("amber", [signInAndPress(CARD_BUTTONS.retry)]),
+  // A save refused because an edit went live in between: k's title, then why (the 5.R review's ruling, A7's limit).
+  caption_edited_video: card("amber", [VIDEO_CHANGED, EDITED_LIMIT]),
 });
+
+const MAKE_FAILED = "Couldn't make the English captions.";
+// A3 c's no-tries line up to its own-file clause, where an edited video's line ends (S3).
+const NO_TRIES = "No tries are left for today. Try again tomorrow";
+
+/**
+ * The automatic captions' words (5.3d; the automatic-captions mock, A1 to A9). The making line and the no-speech
+ * line are news a co-tutor sees too; the failed card is the uploader's, with Try again while one is left (A3).
+ * Its no-tries line shows only when a read says no try is left or the caps refused Try again; the other
+ * refusals take the button away with no second line (A3's notes). An edited video takes no upload, so its
+ * no-tries line leaves out the own-file clause (S3). In auto mode the belongs line's second sentence changes
+ * (A8 b), since a new video gets automatic captions.
+ */
+export const AUTO_CAPTIONS = Object.freeze({
+  making: "English captions are being made from the video's sound. This can take several minutes.",
+  formNote: "Automatic English captions are being made. Yours will be used instead.",
+  noSpeech: "No speech was found in the video, so no automatic captions were made.",
+  chip: "Automatic",
+  nudge: "Made from the video's sound, so names and terms can be wrong. Check them in the editor.",
+  instead: "These are used instead of the automatic captions being made.",
+  belongs: `${BELONGS} If you replace the video, the new one starts without these captions.`,
+  moved: MOVED,
+  edited: `${MOVED} ${EDITED_LIMIT}`,
+  editedEmpty: "Captions can't be uploaded to an edited video.",
+  failed: card("red", [MAKE_FAILED], ["try_again"]),
+  failedFinal: card("red", [MAKE_FAILED, `${NO_TRIES}, or add your own .vtt or .srt file.`]),
+  failedFinalEdited: card("red", [MAKE_FAILED, `${NO_TRIES}.`]),
+  failedRefused: card("red", [MAKE_FAILED]),
+});
+
+/** The result when the area sees a job end with captions (A2 a, the owner's Q3 a), counted as C3's result counts a file's. */
+export const madeText = (cueCount: number): string => `English captions made automatically: ${captionCountText(cueCount)}.`;
 
 /**
  * A card's words. Two depend on where they show. C4 f names the video's length, and leaves it out

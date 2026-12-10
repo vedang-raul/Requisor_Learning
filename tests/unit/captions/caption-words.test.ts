@@ -1,13 +1,14 @@
 // The captions area's words (plan task 5.1e), each written out here as the approved captions mock
 // writes it (frames C1 to C5), never read from the module under test, so a changed word fails. The
 // middle dot and the ellipsis are built from their code points, so this file is plain ASCII. Times
-// are built in local time, since the area shows them in the tutor's own.
+// are built in local time, since the area shows them in the tutor's own. The automatic captions' words
+// (5.3d) are the automatic-captions mock's (frames A1 to A9), approved by the product owner on 9 Dec.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, captionCard, captionCountText, captionSizeText, languagesText, nameCountText,
-  nameTooLongText, optionLabel, removeQuestion, removedText, replaceHeading, replacesAllText, rowLabels, savedLines, sentenceName, updatedText,
-  type CaptionCardKey,
+  AUTO_CAPTIONS, CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, captionCard, captionCountText, captionSizeText, languagesText, madeText,
+  nameCountText, nameTooLongText, optionLabel, removeQuestion, removedText, replaceHeading, replacesAllText, rowLabels, savedLines, sentenceName,
+  updatedText, type CaptionCardKey, type RemoveTail,
 } from "@/lib/captions/caption-words";
 import { MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CUE_CHARACTERS } from "@/lib/media/caption-cues";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX } from "@/lib/server/media/fields";
@@ -61,9 +62,21 @@ const REMOVE_CARDS: readonly CardRow[] = [
   ["remove_signed_out", "amber", false, ["Sign in again in a new tab, then come back and press Remove."], []],
 ];
 
+/** Try again's own card (5.3d): n's second line with the button it names, as Remove's above (mock A3 f, approved). */
+const TRY_AGAIN_CARDS: readonly CardRow[] = [
+  ["auto_signed_out", "amber", false, ["Sign in again in a new tab, then come back and press Try again."], []],
+];
+/** A save refused because an edit went live (the 5.R review's ruling): k's title, then the edited video's limit (mock A7). */
+const EDITED_CARDS: readonly CardRow[] = [
+  ["caption_edited_video", "amber", false, ["The lesson's video changed, so this file wasn't saved.", "On an edited video, captions can be removed but not uploaded or edited."], []],
+];
+
 const NONE_INSIDE_TITLE = "None of this file's captions fall inside the video.";
 const SIGNED_OUT_TITLE = "You were signed out, so this file wasn't saved.";
-const ALL_KEYS: readonly CaptionCardKey[] = [...FIXED_CARDS.map(([key]) => key), "caption_none_inside", "signed_out", ...REMOVE_CARDS.map(([key]) => key)];
+const ALL_KEYS: readonly CaptionCardKey[] = [
+  ...FIXED_CARDS.map(([key]) => key), "caption_none_inside", "signed_out", ...REMOVE_CARDS.map(([key]) => key), ...TRY_AGAIN_CARDS.map(([key]) => key),
+  ...EDITED_CARDS.map(([key]) => key),
+];
 
 /** A line's sentences, each with its full stop. */
 const sentencesOf = (line: string): readonly string[] => line.split(". ").map((part, index, parts) => (index < parts.length - 1 ? `${part}.` : part));
@@ -221,6 +234,25 @@ describe("the words that are made", () => {
     expect(removedText("English")).toBe("English captions removed.");
   });
 
+  it("Remove's message drops the upload sentence where it is untrue and adds the automatic captions' sentence (A7 b, A8 c to e)", () => {
+    const tails: ReadonlyArray<readonly [tail: RemoveTail, message: string]> = [
+      [{ uploadAgain: true, auto: null }, "Learners who open the lesson from now on won't see them. To bring them back, upload the file again."],
+      // A7 b: an edited video takes no upload.
+      [{ uploadAgain: false, auto: null }, "Learners who open the lesson from now on won't see them."],
+      // A8 c: an automatic caption.
+      [{ uploadAgain: false, auto: "not_again" }, "Learners who open the lesson from now on won't see them. Automatic captions won't be made for this video again."],
+      // A8 d: the tutor's own English in auto mode, and A8 e, the same while English is being made.
+      [{ uploadAgain: true, auto: "not_replaced" }, "Learners who open the lesson from now on won't see them. To bring them back, upload the file again. Automatic captions won't take their place."],
+      [{ uploadAgain: true, auto: "used_instead" }, "Learners who open the lesson from now on won't see them. To bring them back, upload the file again. The automatic captions being made will be used instead."],
+      // R2: the same two on an edited video.
+      [{ uploadAgain: false, auto: "not_replaced" }, "Learners who open the lesson from now on won't see them. Automatic captions won't take their place."],
+    ];
+    expect(tails.map(([tail]) => removeQuestion("English", tail))).toEqual(tails.map(([, message]) => ({
+      title: "Remove the English captions?", message, confirm: "Remove captions", cancel: "Keep the captions", danger: true,
+    })));
+    expect(tails.map(([tail]) => Object.isFrozen(removeQuestion("English", tail)))).toEqual(tails.map(() => true));
+  });
+
   it("an option reads its name and code, or its name and added", () => {
     expect(optionLabel("Arabic", "ar", false)).toBe(`Arabic ${DOT} ar`);
     expect(optionLabel("English", "en", true)).toBe(`English ${DOT} added`);
@@ -258,6 +290,16 @@ describe("the cards", () => {
     });
   });
 
+  it.each(TRY_AGAIN_CARDS)("Try again's signed-out card is C4 n's second line naming Try again: %s", (key, tone, lock, lines, actions) => {
+    expect(captionCard(key, ADD)).toEqual({ tone, lock, lines, actions });
+    expect(captionCard(key, { durationMs: null, mode: "replace" })).toEqual({ tone, lock, lines, actions });
+  });
+
+  it.each(EDITED_CARDS)("a save refused for an edited video has its own card: k's title and the edited video's limit: %s", (key, tone, lock, lines, actions) => {
+    expect(captionCard(key, ADD)).toEqual({ tone, lock, lines, actions });
+    expect(captionCard(key, { durationMs: null, mode: "replace" })).toEqual({ tone, lock, lines, actions });
+  });
+
   it.each(REMOVE_CARDS)("a refused Remove's cards hold approved sentences only: %s", (key, tone, lock, lines, actions) => {
     expect(captionCard(key, ADD)).toEqual({ tone, lock, lines, actions });
     // Every sentence is one a C4 card holds, or n's second line with Remove as the button (mock:1060).
@@ -282,10 +324,12 @@ describe("the cards", () => {
 
   it("no caller can change the words", () => {
     const cards = ALL_KEYS.flatMap((key) => [captionCard(key, ADD), captionCard(key, { durationMs: null, mode: "replace" })]);
-    expect(cards).toHaveLength(40);
+    expect(cards).toHaveLength(44);
     expect(cards.filter((card) => !Object.isFrozen(card) || !Object.isFrozen(card.lines) || !Object.isFrozen(card.actions))).toEqual([]);
-    expect([CAPTIONS_AREA, CAPTION_FORM, CARD_BUTTONS, rowLabels("English"), removeQuestion("English")].map((table) => Object.isFrozen(table)))
-      .toEqual([true, true, true, true, true]);
+    expect([CAPTIONS_AREA, CAPTION_FORM, CARD_BUTTONS, rowLabels("English"), removeQuestion("English"), AUTO_CAPTIONS].map((table) => Object.isFrozen(table)))
+      .toEqual([true, true, true, true, true, true]);
+    const autoCards = [AUTO_CAPTIONS.failed, AUTO_CAPTIONS.failedFinal, AUTO_CAPTIONS.failedFinalEdited, AUTO_CAPTIONS.failedRefused];
+    expect(autoCards.map((card) => [Object.isFrozen(card), Object.isFrozen(card.lines), Object.isFrozen(card.actions)])).toEqual(autoCards.map(() => [true, true, true]));
     expect([savedLines("English", 812, 3, 1), savedLines("English", 1, 0, 0)].map((lines) => Object.isFrozen(lines))).toEqual([true, true]);
   });
 
@@ -300,11 +344,65 @@ describe("the cards", () => {
       ...savedLines("English", 812, 3, 1), ...savedLines("English", 812, 1, 2), removedText("English"),
       removeQuestion("English").title, removeQuestion("English").message, removeQuestion("English").confirm, removeQuestion("English").cancel,
       optionLabel("English", "en", true), optionLabel("English", "en", false),
+      ...Object.values(AUTO_CAPTIONS).flatMap((word) => (typeof word === "string" ? [word] : word.lines)), madeText(642),
+      removeQuestion("English", { uploadAgain: false, auto: "not_again" }).message, removeQuestion("English", { uploadAgain: true, auto: "not_replaced" }).message,
+      removeQuestion("English", { uploadAgain: true, auto: "used_instead" }).message,
     ];
     expect(words.length).toBeGreaterThan(100);
     expect(words.filter((word) => word === "")).toEqual([]);
     expect(words.filter((word) => CURLY_QUOTES.some((quote) => word.includes(quote)))).toEqual([]);
     // Apostrophes are straight, as the mock writes them.
     expect(words.filter((word) => word.includes("'")).length).toBeGreaterThan(10);
+  });
+});
+
+describe("the automatic captions' words (plan task 5.3d)", () => {
+  // Each sentence as the approved automatic-captions mock writes it, under the frame that draws it.
+  it("the automatic captions' words are the approved mock's, character for character", () => {
+    expect(AUTO_CAPTIONS).toEqual({
+      // A1: the making line, and the Add form's note while English is being made (ruling R1).
+      making: "English captions are being made from the video's sound. This can take several minutes.",
+      formNote: "Automatic English captions are being made. Yours will be used instead.",
+      // A4, the owner's Q5 a.
+      noSpeech: "No speech was found in the video, so no automatic captions were made.",
+      // A2, the owner's Q1 a and Q2 a.
+      chip: "Automatic",
+      nudge: "Made from the video's sound, so names and terms can be wrong. Check them in the editor.",
+      // A5 a: the upload's result while English is being made.
+      instead: "These are used instead of the automatic captions being made.",
+      // A8 b: auto mode's belongs line.
+      belongs: "Captions belong to this video. If you replace the video, the new one starts without these captions.",
+      // A9 c, A7 and A7 c (the owner's Q6 a).
+      moved: "Captions were moved to match your cuts.",
+      edited: "Captions were moved to match your cuts. On an edited video, captions can be removed but not uploaded or edited.",
+      editedEmpty: "Captions can't be uploaded to an edited video.",
+      // A3 a, c (the owner's Q4 a), and a refusal that takes the button away with no second line (A3's notes).
+      failed: { tone: "red", lock: false, lines: ["Couldn't make the English captions."], actions: ["try_again"] },
+      failedFinal: {
+        tone: "red", lock: false, actions: [],
+        lines: ["Couldn't make the English captions.", "No tries are left for today. Try again tomorrow, or add your own .vtt or .srt file."],
+      },
+      // S3: an edited video takes no upload, so its no-tries line ends before the own-file clause; Try again works there, so tomorrow stays.
+      failedFinalEdited: { tone: "red", lock: false, actions: [], lines: ["Couldn't make the English captions.", "No tries are left for today. Try again tomorrow."] },
+      failedRefused: { tone: "red", lock: false, lines: ["Couldn't make the English captions."], actions: [] },
+    });
+    expect(Object.keys(AUTO_CAPTIONS)).toHaveLength(14);
+    // Both belongs lines start with the same first sentence, held in one place.
+    expect(sentencesOf(AUTO_CAPTIONS.belongs)[0]).toBe(sentencesOf(CAPTIONS_AREA.belongs)[0]);
+    // Try again's button reads card m's words.
+    expect(CARD_BUTTONS.retry).toBe("Try again");
+  });
+
+  // A3 c's line is built from a part it shares with the edited video's line (S3), so the approved line is pinned as bytes too.
+  it("A3 c's no-tries line is the approved one, byte for byte", () => {
+    const approved = Buffer.from("No tries are left for today. Try again tomorrow, or add your own .vtt or .srt file.", "utf8");
+    expect(Buffer.from(AUTO_CAPTIONS.failedFinal.lines[1], "utf8")).toEqual(approved);
+    expect(AUTO_CAPTIONS.failedFinal.lines).toHaveLength(2);
+  });
+
+  it("the result note counts the captions made, as C3's result counts a file's (A2 a, the owner's Q3 a)", () => {
+    expect([madeText(642), madeText(1), madeText(1204)]).toEqual([
+      "English captions made automatically: 642 captions.", "English captions made automatically: 1 caption.", "English captions made automatically: 1,204 captions.",
+    ]);
   });
 });

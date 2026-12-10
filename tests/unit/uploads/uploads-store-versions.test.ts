@@ -56,13 +56,13 @@ const PENDING: PendingUpload = {
 };
 // U6 g: the lesson's pending upload, failed to process.
 const FAILED_PENDING: PendingUpload = { ...PENDING, status: "failed", renderStatus: "error", error: "The video couldn't be sent for processing. Try again." };
-const ENGLISH: CaptionFile = { language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-04T11:00:00.000Z", revision: "0123456789abcdef" };
-const SPANISH: CaptionFile = { language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-04T11:30:00.000Z", revision: "fedcba9876543210" };
+const ENGLISH: CaptionFile = { language: "en", label: "English", cueCount: 812, updatedAt: "2026-12-04T11:00:00.000Z", revision: "0123456789abcdef", source: "upload" };
+const SPANISH: CaptionFile = { language: "es-419", label: "Spanish (Latin America)", cueCount: 798, updatedAt: "2026-12-04T11:30:00.000Z", revision: "fedcba9876543210", source: "upload" };
 
 /** The lesson's live video, ready with no new version: 10:02, the frame's own length. */
 const LIVE: LiveVideo = {
   status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 602_000, assetId: ASSET, newVersion: null, edited: false, canEdit: true,
-  captions: null, captionLengthMs: null, canChangeCaptions: null,
+  captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
 };
 /** A new version keeping 9:37, asked for a second after noon. */
 const version = (renderStatus: NewVersion["renderStatus"]): NewVersion => ({ renderStatus, keptMs: 577_000, createdAt: "2026-12-04T12:00:01.000Z" });

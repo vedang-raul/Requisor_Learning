@@ -2,7 +2,9 @@ import { isUuid } from "@/lib/media/keys";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
 import type { UploadSource } from "@/lib/media/types";
 import { retryAfterMsOf } from "@/lib/media/upload-answers";
-import type { CaptionFile, CaptionPart, FetchFn, LessonRead, LessonStatus, LiveVideo, NewVersion, PendingUpload } from "@/lib/uploads/types";
+import type {
+  AutoCaptions, AutoCaptionState, CaptionFile, CaptionPart, CaptionSource, FetchFn, LessonRead, LessonStatus, LiveVideo, NewVersion, PendingUpload,
+} from "@/lib/uploads/types";
 
 // Reads a lesson's status for the uploads provider (plan task 3.2a, decision 7): the route
 // GET /api/media/lessons/<lessonId>/ (build 2.6b). It mirrors src/lib/player/playback-session.ts:
@@ -10,6 +12,7 @@ import type { CaptionFile, CaptionPart, FetchFn, LessonRead, LessonStatus, LiveV
 // an argument. The route's fields are its liveBody's and pendingBody's; its test pins their keys. The
 // live part keeps the video's id and its caption part (plan task 5.1g), and its new version, edited
 // and canEdit (plan task E2d). A caption part that doesn't read is dropped alone, never the status.
+// 5.3d adds each caption file's source and the automatic captions' part.
 // Beside the status path, the renders route's, for Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
@@ -50,7 +53,7 @@ const CAPTION_CUES_MAX = 20_000;
 // captionVersion's form: the start of a SHA-256 hex digest, which Node writes in lowercase.
 const REVISION = /^[0-9a-f]{16}$/;
 
-const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null });
+const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null });
 
 const isCaptionLanguage = (value: unknown): value is string => typeof value === "string" && CAPTION_LANGUAGE.test(value);
 // 1 to 40 characters, counted by code point as media_captions.label's VARCHAR(40) counts them: a character outside
@@ -63,13 +66,24 @@ const isCaptionLabel = (value: unknown): value is string => {
 const isCueCount = (value: unknown): value is number => isCount(value) && value >= 1 && value <= CAPTION_CUES_MAX;
 const isRevision = (value: unknown): value is string => typeof value === "string" && REVISION.test(value);
 const isCaptionLength = (value: unknown): value is number => isCount(value) && value > 0;
+const isCaptionSource = (value: unknown): value is CaptionSource => value === "upload" || value === "transcribe";
+const AUTO_CAPTION_STATES: ReadonlySet<string> = new Set(["none", "making", "made", "no_speech", "held", "failed"]);
+const isAutoCaptionState = (value: unknown): value is AutoCaptionState => typeof value === "string" && AUTO_CAPTION_STATES.has(value);
 
-/** One entry of the route's list as a new object with only its five keys, or null when the route wouldn't write it. */
+/** The status route's autoCaptions, or Try again's answer's (caption-requests.ts): a new object with its three keys, or null. */
+export function readAutoCaptions(value: unknown): AutoCaptions | null {
+  if (!isFields(value)) return null;
+  const { state, language, canTryAgain } = value;
+  if (!isAutoCaptionState(state) || !isCaptionLanguage(language) || !isFlag(canTryAgain)) return null;
+  return { state, language, canTryAgain };
+}
+
+/** One entry of the route's list as a new object with only its six keys, or null when the route wouldn't write it. */
 function captionFileOf(entry: unknown): CaptionFile | null {
   if (!isFields(entry)) return null;
-  const { language, label, cueCount, updatedAt, revision } = entry;
+  const { language, label, cueCount, updatedAt, revision, source } = entry;
   if (!isCaptionLanguage(language) || !isCaptionLabel(label) || !isCueCount(cueCount) || !isIsoTime(updatedAt) || !isRevision(revision)) return null;
-  return { language, label, cueCount, updatedAt, revision };
+  return isCaptionSource(source) ? { language, label, cueCount, updatedAt, revision, source } : null;
 }
 
 /**
@@ -79,9 +93,11 @@ function captionFileOf(entry: unknown): CaptionFile | null {
  * Beside a list, a length that isn't above 0 and a flag that isn't true or false are null, which the
  * captions area takes as the safe side: nothing shown without a length, no buttons without the flag. A
  * drift between the route and this reader then costs the captions area, never the Upload video tab.
+ * autoCaptions is read on its own: one that doesn't read is null and never drops the list; a list that doesn't
+ * read drops it with the rest.
  */
 function captionPartOf(live: Fields): CaptionPart {
-  const { captions, captionLengthMs, canChangeCaptions } = live;
+  const { captions, captionLengthMs, canChangeCaptions, autoCaptions } = live;
   if (!Array.isArray(captions) || captions.length > CAPTION_LANGUAGES_MAX) return NO_CAPTION_PART;
   const read = captions.map(captionFileOf).filter((file): file is CaptionFile => file !== null);
   const languages = new Set(read.map((file) => file.language));
@@ -90,6 +106,7 @@ function captionPartOf(live: Fields): CaptionPart {
     captions: read,
     captionLengthMs: isCaptionLength(captionLengthMs) ? captionLengthMs : null,
     canChangeCaptions: isFlag(canChangeCaptions) ? canChangeCaptions : null,
+    autoCaptions: readAutoCaptions(autoCaptions),
   };
 }
 
