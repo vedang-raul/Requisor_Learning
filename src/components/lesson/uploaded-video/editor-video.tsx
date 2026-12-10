@@ -30,8 +30,10 @@ import {
 import { PlayerErrorBoundary } from "./player-error-boundary";
 import { VideoOverlay } from "./video-overlay";
 
+/** The video element as the parent may read it: what the editor reads and moves, never src or currentSrc, which hold the bearer link. */
+export type PreviewMedia = Pick<HTMLMediaElement, "currentTime" | "paused" | "ended" | "seeking" | "readyState" | "play" | "pause">;
 /** What the preview hands its parent, once: the video element while it stands where it reads, else null. */
-export type EditorVideoHandle = { readonly media: () => HTMLMediaElement | null };
+export type EditorVideoHandle = { readonly media: () => PreviewMedia | null };
 
 export type EditorVideoProps = {
   /** The video the editor is open on: its editing sessions are asked for by this id. */

@@ -11,7 +11,7 @@ import type { Who } from "@/lib/server/media/authorization";
 import { issuePlaybackToken, type IssuedPlaybackToken, type PlaybackGrant } from "@/lib/server/media/playback-token";
 import { getMediaSettings, resetMediaSettingsForTests, type MediaSettings } from "@/lib/server/media/settings";
 import { learner, watchRow } from "./authorization";
-import { CAPTION_SQL } from "./captions";
+import { CAPTION_SQL, EDIT_KEPT } from "./captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, readPlaylist } from "./hls-playlists";
 import { LESSON, poolAnswers, type Answers, type FakeClient, type Row } from "./repository";
 import { TEST_WRAP_SECRET, useSettingsInProcessEnv } from "./settings";
@@ -37,7 +37,7 @@ export const MEDIA_PLAYLISTS: Readonly<Record<string, string>> = Object.freeze(
 
 /**
  * A row of getLiveMedia's query for the lesson's live asset and its current render: a first
- * transcode unless a test makes it an edit's render (render_kind "edit").
+ * transcode, whose edit column is NULL, unless a test makes it an edit's render (editedLiveRow).
  */
 export const liveRow = (changes: Row = {}): Row => ({
   asset_id: ASSET_ID,
@@ -48,8 +48,15 @@ export const liveRow = (changes: Row = {}): Row => ({
   content_key_wrapped: WRAPPED_KEY,
   poster_key: POSTER_KEY,
   render_kind: "transcode",
+  render_edit: null,
   ...changes,
 });
+
+/**
+ * An edit's render live, its cut list stored as render-edit.ts stores it ({ kept }). It keeps
+ * render_id RENDER_ID, which WRAPPED_KEY is wrapped for, unless a test gives EDIT_RENDER_ID.
+ */
+export const editedLiveRow = (changes: Row = {}): Row => liveRow({ render_kind: "edit", render_edit: { kept: EDIT_KEPT }, ...changes });
 
 /** A substring of each statement the routes run, as the fake pool matches them. */
 export const SQL = Object.freeze({

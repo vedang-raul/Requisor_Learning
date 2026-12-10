@@ -41,7 +41,7 @@ const STATE = "SELECT l.title, c.title AS course_title, "
   + "ORDER BY created_at DESC, id DESC LIMIT 1) lr ON TRUE "
   + "WHERE l.id = $1";
 const LIVE = "SELECT a.id AS asset_id, r.id AS render_id, r.master_playlist, r.media_playlists, r.renditions, r.content_key_wrapped, r.poster_key, "
-  + "r.kind AS render_kind "
+  + "r.kind AS render_kind, r.edit AS render_edit "
   + "FROM course_lessons l JOIN courses c ON c.slug = l.course_slug "
   + "JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug "
   + "JOIN media_assets a ON a.id = lm.asset_id "
@@ -202,8 +202,11 @@ describe("getLiveMedia", () => {
   const PLAYLISTS = { "master_1080p.m3u8": "#EXTM3U\n#EXT-X-ENDLIST\n" };
   const liveRow = (changes: Row = {}): Row => ({
     asset_id: LIVE_ASSET, render_id: RENDER, master_playlist: "#EXTM3U\nmaster_1080p.m3u8\n", media_playlists: PLAYLISTS,
-    renditions: ["master_1080p.m3u8"], content_key_wrapped: KEY, poster_key: "dev-name/poster.jpg", render_kind: "transcode", ...changes,
+    renditions: ["master_1080p.m3u8"], content_key_wrapped: KEY, poster_key: "dev-name/poster.jpg", render_kind: "transcode", render_edit: null,
+    ...changes,
   });
+  // A cut list as the edit route stores it: lesson-media-edit.test.ts's spans, off whole frames.
+  const KEPT = [{ startMs: 1_050, endMs: 61_500 }, { startMs: 120_000, endMs: 180_250 }];
 
   it("gives the live asset and its current render: playlists, a copy of the wrapped key and the poster", async () => {
     const fake = client([[LIVE, [liveRow()]]]);
@@ -211,6 +214,7 @@ describe("getLiveMedia", () => {
     expect(live).toEqual({
       assetId: LIVE_ASSET, renderId: RENDER, masterPlaylist: "#EXTM3U\nmaster_1080p.m3u8\n", mediaPlaylists: PLAYLISTS,
       renditions: ["master_1080p.m3u8"], contentKeyWrapped: new Uint8Array(45).fill(7), posterKey: "dev-name/poster.jpg", edited: false,
+      kept: null,
     });
     expect(live?.contentKeyWrapped).not.toBe(KEY);
     expect(Object.isFrozen(live?.mediaPlaylists) && Object.isFrozen(live?.renditions)).toBe(true);
@@ -238,14 +242,58 @@ describe("getLiveMedia", () => {
     expect(await getLiveMedia(LESSON, asClient(client([[LIVE, [liveRow({ poster_key: null })]]])))).toMatchObject({ posterKey: null });
   });
 
-  // E1 lets an edit's render go live, and caption files stay in the original's time, which nothing
-  // re-times yet, so the caption routes must know (task 5.1c). The kind is the render's, under its
-  // alias: media_assets has a kind column of its own (video or audio).
-  it("marks a live edit's render as edited, by the current render's kind", async () => {
-    const fake = client([[LIVE, [liveRow({ render_id: OTHER_RENDER, render_kind: "edit" })]]]);
-    expect(await getLiveMedia(LESSON, asClient(fake))).toMatchObject({ renderId: OTHER_RENDER, edited: true });
-    expect(fake.calls[0].sql).toContain("r.kind AS render_kind");
+  // E1 lets an edit's render go live, and caption files stay in the original's time, so the edit's
+  // kept spans are read for re-timing them (task 5.3c), and PUT takes none for an edit (5.1c). The
+  // kind is the render's, under its alias: media_assets has a kind column of its own (video or audio).
+  it("marks a live edit's render as edited and gives its stored kept spans, as a frozen copy", async () => {
+    const edit = { kept: KEPT.map((span) => ({ ...span })) };
+    const fake = client([[LIVE, [liveRow({ render_id: OTHER_RENDER, render_kind: "edit", render_edit: edit })]]]);
+    const live = await getLiveMedia(LESSON, asClient(fake));
+    expect(live).toMatchObject({ renderId: OTHER_RENDER, edited: true, kept: KEPT });
+    expect(live?.kept).not.toBe(edit.kept);
+    expect([live?.kept, ...(live?.kept ?? [])].map((value) => Object.isFrozen(value))).toEqual([true, true, true]);
+    expect(fake.calls[0].sql).toContain("r.kind AS render_kind, r.edit AS render_edit");
     expect(fake.calls[0].sql).not.toContain("a.kind");
+  });
+
+  // The kind decides, never the column: a transcode's edit is NULL when inserted, and reading it
+  // would let a column no render uses cost the captions. A damaged list on an edit's render costs
+  // the captions, never the video (task 5.3c): kept is null, and the refusal is logged by the
+  // error's name alone, never the list, its message or an id.
+  describe("the stored cut list", () => {
+    let logged: jest.SpyInstance;
+    beforeEach(() => {
+      logged = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    });
+    afterEach(() => logged.mockRestore());
+
+    it.each<readonly [string, unknown]>([["none", null], ["a cut list", { kept: KEPT }], ["a damaged one", "kept"]])(
+      "gives a transcode no kept spans, whatever its edit column holds: %s",
+      async (_label, edit) => {
+        const live = await getLiveMedia(LESSON, asClient(client([[LIVE, [liveRow({ render_edit: edit })]]])));
+        expect(live).toMatchObject({ edited: false, kept: null });
+        expect(logged).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each<readonly [string, unknown]>([
+      ["no cut list", null],
+      ["a bare list", [{ startMs: 0, endMs: 1_000 }]],
+      ["no spans", { kept: [] }],
+      ["a span under 200 ms", { kept: [{ startMs: 0, endMs: 199 }] }],
+      ["spans out of order", { kept: [{ startMs: 5_000, endMs: 6_000 }, { startMs: 0, endMs: 1_000 }] }],
+    ])("reads a damaged cut list on an edit's render as no kept spans, logged by the error's name alone: %s", async (_label, edit) => {
+      const live = await getLiveMedia(LESSON, asClient(client([[LIVE, [liveRow({ render_kind: "edit", render_edit: edit })]]])));
+      expect(live).toMatchObject({ edited: true, kept: null });
+      expect(logged.mock.calls).toEqual([[JSON.stringify({ event: "media_cut_list_refused", error: "TypeError" })]]);
+    });
+
+    // The poster is the last column checked, so the cut list is read after every other one.
+    it("refuses a row damaged elsewhere before reading its cut list, so it logs nothing", async () => {
+      const row = liveRow({ poster_key: 7, render_kind: "edit", render_edit: { kept: [] } });
+      const refused = await rejectionOf(() => getLiveMedia(LESSON, asClient(client([[LIVE, [row]]]))));
+      expect([isRefusalOf(refused, "poster_key"), logged.mock.calls]).toEqual([true, []]);
+    });
   });
 
   it("uses the shared pool's query when given no client", async () => {

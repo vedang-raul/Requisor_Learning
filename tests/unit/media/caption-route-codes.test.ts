@@ -16,9 +16,9 @@ import { GET, PUT } from "@/app/api/media/lessons/[lessonId]/captions/[language]
 import type { Who } from "@/lib/server/media/authorization";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { assetRow, courseRow, learner, owner, watchRow } from "./fixtures/authorization";
-import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, captionRow, fileIdOf } from "./fixtures/captions";
+import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, EDIT_KEPT, captionRow, fileIdOf } from "./fixtures/captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID } from "./fixtures/hls-playlists";
-import { LESSON, SQL, captureConsole, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
+import { LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
   CREATED, UNI, UPDATED, connectTo, poolAnswers, resetPool, statementsOf, type Answers, type FakeClient, type Row,
 } from "./fixtures/repository";
@@ -45,8 +45,9 @@ jest.mock("@/lib/media/jobs", () => {
 isolateAwsEnvironment();
 restoreSettingsVariables();
 useRouteEnvironment();
-// Keeps the console quiet: a read that finds no object at the file's key, and one S3 refuses, each log a line.
-captureConsole();
+// Keeps the console quiet: a read that finds no object at the file's key, and one S3 refuses, each log a line,
+// as does a damaged cut list, whose line one test reads.
+const output = captureConsole();
 
 beforeEach(() => {
   resetPool();
@@ -55,6 +56,8 @@ beforeEach(() => {
 });
 
 const NO_STORE = "private, no-store";
+const NO_CAPTIONS = { error: "No captions are available for this lesson." };
+const EDITED = { error: "Captions can't be added to an edited video yet.", code: "caption_edited_video" };
 const STALE = { error: "These captions were changed somewhere else. Reload them, then make your changes again.", code: "stale" };
 /** The asset's row as saveCaption locks it: ready and not deleted. */
 const READY: Row = Object.freeze({ status: "ready", deleted_at: null });
@@ -217,7 +220,6 @@ describe("GET /api/media/lessons/<lessonId>/captions/<language>/: the served fil
   // Only the served file carries one: a refusal names no file, so it has no revision to give.
   it.each<readonly [string, Who | null, DbSetup, readonly CannedResponse[], number]>([
     ["no file in that language", owner, { caption: null }, [], 404],
-    ["an edit's render live", owner, { live: liveRow({ render_kind: "edit" }) }, [], 404],
     ["no object at the file's key", owner, {}, [s3ErrorReply(404, "NoSuchKey")], 404],
     ["S3 refusing the read", owner, {}, [s3ErrorReply(403, "AccessDenied")], 502],
     ["the limit reached", owner, { limited: true }, [], 429],
@@ -239,5 +241,96 @@ describe("GET /api/media/lessons/<lessonId>/captions/<language>/: the served fil
     const later = setUp({ caption: captionRow({ file_id: fileIdOf(5) }) });
     expect(await answerOf(await putCaption(editorBody))).toEqual([409, NO_STORE, STALE]);
     expect(later.requests).toEqual([]);
+  });
+});
+
+describe("GET on an edited video: the file re-timed to its kept parts (5.3c)", () => {
+  // The revision is built from the edit's own render, so the player's ?v= changes when it goes live.
+  it("answers the re-timed file with the edit render's revision, to a learner", async () => {
+    signIn(learner);
+    setUp({ live: editedLiveRow({ render_id: OTHER_RENDER_ID }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getCaption();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/vtt; charset=utf-8");
+    expect(response.headers.get("Cache-Control")).toBe(NO_STORE);
+    expect(await response.text()).toBe(EDITED_CAPTION_VTT);
+    expect(response.headers.get("X-Caption-Revision")).toBe(revisionOf(CAPTION_FILE, OTHER_RENDER_ID));
+    expect(response.headers.get("X-Caption-Revision")).toBe("0b7415d67eb0cf4d");
+  });
+
+  // The render's kind decides, never the edit column: a transcode's is NULL when inserted, and one
+  // that held a list anyway still plays the whole original.
+  it("serves a transcode's file as stored, byte for byte, whatever its edit column holds", async () => {
+    setUp({ live: liveRow({ render_edit: { kept: EDIT_KEPT } }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getCaption();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(CAPTION_VTT);
+  });
+
+  it("answers the one 404, with no revision, when every cue is in a cut part, after its one read", async () => {
+    const { requests } = setUp({ live: editedLiveRow({ render_edit: { kept: [{ startMs: 8_000, endMs: 600_000 }] } }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getCaption();
+    expect(response.headers.get("X-Caption-Revision")).toBeNull();
+    expect(await answerOf(response)).toEqual([404, NO_STORE, NO_CAPTIONS]);
+    expect(requests.map((request) => request.method)).toEqual(["GET"]);
+  });
+
+  // A damaged list costs the captions, never the video: getLiveMedia reads it as no kept spans and
+  // logs the refusal by the error's name alone, so the GET answers the one 404 and reads nothing.
+  it("a damaged stored cut list answers the one 404, reads no file and logs only the error's name", async () => {
+    const { requests } = setUp({ live: liveRow({ render_kind: "edit", render_edit: { kept: [] } }) });
+    const response = await getCaption();
+    expect(response.headers.get("X-Caption-Revision")).toBeNull();
+    expect(await answerOf(response)).toEqual([404, NO_STORE, NO_CAPTIONS]);
+    const lines = output.lines();
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "media_cut_list_refused", error: "TypeError" }]);
+    expect(lines.join("\n")).not.toMatch(/render_edit|kept/);
+    expect(requests).toEqual([]);
+  });
+
+  // PUT answers the edit 409 before its revision check, so the GET's revision opens no way to save.
+  it("an editor sending back the re-timed file's revision is refused as an edited video, and nothing is put", async () => {
+    setUp({ live: editedLiveRow() }, [fileReply(CAPTION_VTT)]);
+    const revision = (await getCaption()).headers.get("X-Caption-Revision");
+    expect(revision).toBe(revisionOf(CAPTION_FILE));
+    const later = setUp({ live: editedLiveRow() });
+    expect(await answerOf(await putCaption({ label: "English", text: FILE, revision }))).toEqual([409, NO_STORE, EDITED]);
+    expect(later.requests).toEqual([]);
+  });
+
+  // A learner's track carries its session's render in ?v= (the revision), and the session stays on that render until it
+  // renews, up to 15 minutes, while this GET re-times to whatever is live. So while an edit is live, a track whose ?v= is
+  // another render's gets the one 404 before any read, and no file timed for one render shows over another (review R1).
+  const getWith = (v: string): Promise<Response> => GET(new Request(`${ROUTE}?v=${v}`, { headers: { host: HOST } }), context());
+
+  it.each<readonly [string, string]>([
+    ["the original's, from a session opened before the edit went live", revisionOf(CAPTION_FILE, RENDER_ID)],
+    ["one that names no render", "0000000000000000"],
+  ])("while an edit is live, a track whose ?v= is another render's gets the one 404 and reads no file: %s", async (_label, v) => {
+    signIn(learner);
+    const { requests } = setUp({ live: editedLiveRow({ render_id: OTHER_RENDER_ID }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getWith(v);
+    expect(response.headers.get("X-Caption-Revision")).toBeNull();
+    expect(await answerOf(response)).toEqual([404, NO_STORE, NO_CAPTIONS]);
+    expect(requests).toEqual([]);
+  });
+
+  it("while an edit is live, a track whose ?v= is the edit's own gets the re-timed file", async () => {
+    signIn(learner);
+    setUp({ live: editedLiveRow({ render_id: OTHER_RENDER_ID }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getWith(revisionOf(CAPTION_FILE, OTHER_RENDER_ID));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(EDITED_CAPTION_VTT);
+  });
+
+  // A tutor's save on a transcode changes the file, never the video's times, so a session from before the save keeps
+  // getting the file as it is now (a refusal there would cost correct captions until the renewal).
+  it("on a transcode, a track whose ?v= is from before a tutor's save still gets the file as it is now", async () => {
+    signIn(learner);
+    setUp({ caption: captionRow({ file_id: fileIdOf(5) }) }, [fileReply(CAPTION_VTT)]);
+    const response = await getWith(revisionOf(CAPTION_FILE));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(CAPTION_VTT);
+    expect(response.headers.get("X-Caption-Revision")).toBe(revisionOf(fileIdOf(5)));
   });
 });

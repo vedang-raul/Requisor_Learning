@@ -21,9 +21,9 @@ import { getServerSession } from "next-auth/next";
 import { DELETE, GET, PUT, runtime } from "@/app/api/media/lessons/[lessonId]/captions/[language]/route";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { DRAFT, assetRow, colleague, courseRow, learner, owner, uniAdmin, watchRow } from "./fixtures/authorization";
-import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, OLD_CAPTION_FILE, captionRow, fileIdOf } from "./fixtures/captions";
+import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, OLD_CAPTION_FILE, captionRow, fileIdOf } from "./fixtures/captions";
 import { ASSET_ID, RENDER_ID } from "./fixtures/hls-playlists";
-import { EDIT_RENDER_ID, LESSON, SQL, captureConsole, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
+import { EDIT_RENDER_ID, LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
   CREATED, UNI, UPDATED, callWith, fakeClient, fold, poolConnect, poolQuery, resetPool, type Answers, type FakeClient, type Row,
 } from "./fixtures/repository";
@@ -279,14 +279,23 @@ describe("GET /api/media/lessons/<lessonId>/captions/<language>/", () => {
     expect(await response.text()).toBe(CAPTION_VTT);
   });
 
+  it("serves an edited video's file re-timed to its kept parts, after the same one GET", async () => {
+    const world = setUp({ live: editedLiveRow() }, [fileReply(CAPTION_VTT)]);
+    const response = await getCaption();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toBe("text/vtt; charset=utf-8");
+    expect(response.headers.get("Cache-Control")).toBe(NO_STORE);
+    expect(await response.text()).toBe(EDITED_CAPTION_VTT);
+    expect(steps(world)).toEqual(["watch", "limit", "live", "find", `s3:GET test-delivery ${keyOf(CAPTION_FILE)}`]);
+    expect(output.lines()).toEqual([]);
+  });
+
   // The same words for every 404, so none tells a learner why.
   it.each<readonly [string, DbSetup, Target, () => void, readonly string[]]>([
     ["a language in another case", {}, { language: "en-us" }, () => undefined, []],
     ["captions switched off", {}, {}, () => useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" }), []],
     ["a learner on a draft lesson", { watch: watchRow(DRAFT) }, {}, () => undefined, ["watch"]],
     ["no live video", { live: null }, {}, () => undefined, ["watch", "limit", "live"]],
-    ["an edit's render live, whose time the files aren't in", { live: liveRow({ render_kind: "edit" }) }, {}, () => undefined,
-      ["watch", "limit", "live"]],
     ["no file in that language", { caption: null }, {}, () => undefined, ["watch", "limit", "live", "find"]],
   ])("answers the one 404 for %s, with no S3 request", async (_label, db, target, before, ran) => {
     const world = setUp(db);
@@ -525,7 +534,7 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
   });
 
   it("refuses an edited video with 409 once canManageAsset passes, before the bound, the put and any transaction", async () => {
-    const world = setUp({ live: liveRow({ render_kind: "edit" }) });
+    const world = setUp({ live: editedLiveRow() });
     expect(await answerOf(await putCaption())).toEqual([409, NO_STORE, EDITED]);
     expect(steps(world)).toEqual(["manageLesson", "limit", "live", "manageAsset"]);
     expect(world.requests).toEqual([]);
@@ -533,7 +542,7 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
 
   it("answers 403, not 409, to a course owner who didn't upload an edited video", async () => {
     signIn(colleague);
-    setUp({ course: courseRow({ owner_user_id: colleague.userId }), live: liveRow({ render_kind: "edit" }) });
+    setUp({ course: courseRow({ owner_user_id: colleague.userId }), live: editedLiveRow() });
     expect(await answerOf(await putCaption())).toEqual([403, NO_STORE, NOT_THE_UPLOADER]);
   });
 
@@ -702,7 +711,7 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
   });
 
   it("answers the edit 409 to an edited video, even with a stale revision, before any revision read", async () => {
-    const world = setUp({ live: liveRow({ render_kind: "edit" }), caption: captionRow({ file_id: fileIdOf(5) }) });
+    const world = setUp({ live: editedLiveRow(), caption: captionRow({ file_id: fileIdOf(5) }) });
     expect(await answerOf(await putCaption(editorBody(revisionOf(CAPTION_FILE))))).toEqual([409, NO_STORE, EDITED]);
     expect(steps(world)).toEqual(["manageLesson", "limit", "live", "manageAsset"]);
   });
@@ -755,9 +764,9 @@ describe("DELETE /api/media/lessons/<lessonId>/captions/<language>/", () => {
     expect(world.requests).toEqual([]);
   });
 
-  // An edit's render plays no original-time file, so removing one does no harm.
+  // An edit's render serves its files re-timed; removing one works the same.
   it("removes an edited video's file too", async () => {
-    const world = setUp({ live: liveRow({ render_kind: "edit" }) }, [DELETE_DONE]);
+    const world = setUp({ live: editedLiveRow() }, [DELETE_DONE]);
     expect(await answerOf(await deleteCaption())).toEqual([200, NO_STORE, { removed: true }]);
     expect(world.requests.map((request) => request.method)).toEqual(["DELETE"]);
   });

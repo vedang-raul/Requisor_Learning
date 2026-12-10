@@ -4,6 +4,7 @@
 // routes and the transaction modules can all load it. MediaConvert counts FF in the input's own
 // frames, which the app can't read before a job (no Probe), so every frame here is at one fixed
 // rate; the known gaps for other rates are the spike's (AWS_SETUP step 7.7, board 2.13d).
+// The same clips in seconds are the windows an edit's captions are re-timed to (task 5.3c).
 
 /** The frame rate the clips assume: the output's (D8) and the usual rate of browser recordings. */
 export const CLIP_FRAMES_PER_SECOND = 30;
@@ -173,5 +174,20 @@ export function inputClippingsOf(spans: readonly KeptSpan[]): readonly ClipTimec
   return Object.freeze(checkedSpans(spans).map((span) => Object.freeze({
     StartTimecode: frameTimecode(startFrame(span.startMs)),
     EndTimecode: frameTimecode(endFrame(span.endMs) - 1),
+  })));
+}
+
+/** One kept span's clip in seconds of original time: from its first frame to the first frame it doesn't keep. */
+export type ClipWindow = { readonly start: number; readonly end: number };
+
+/**
+ * Each span's clip as inputClippingsOf makes it, in seconds, frozen. An edit plays these back to
+ * back, so they are its own timeline at CLIP_FRAMES_PER_SECOND (task 5.3c re-times captions to
+ * them). Spans of a normalized list share no frame.
+ */
+export function keptClipWindows(spans: readonly KeptSpan[]): readonly ClipWindow[] {
+  return Object.freeze(checkedSpans(spans).map((span) => Object.freeze({
+    start: startFrame(span.startMs) / CLIP_FRAMES_PER_SECOND,
+    end: endFrame(span.endMs) / CLIP_FRAMES_PER_SECOND,
   })));
 }

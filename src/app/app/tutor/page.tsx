@@ -48,6 +48,7 @@ import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { recordTabVideo } from "@/components/tutor/record-tab-video";
 import { UploadVideoTab } from "@/components/tutor/upload-video-tab";
+import { LessonVideoEditor } from "@/components/tutor/lesson-video-editor";
 import { LessonCaptions } from "@/components/tutor/lesson-captions";
 import { LazyCaptionEditor } from "@/components/tutor/lazy-caption-editor";
 import type { CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
@@ -1579,6 +1580,9 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   // The day's limit a Try again on a failed new version met, for the video it was for: E4's Daily limit card takes
   // the Failed card's place until its time comes (plan task E2e).
   const [versionLimit, setVersionLimit] = useState<VersionLimit | null>(null);
+  // The live video the editor is open on, by its asset id (plan task E2f); null while it is closed. A second Edit
+  // video while it is open changes nothing, so the editor's cuts are never sent for another video.
+  const [editingAsset, setEditingAsset] = useState<string | null>(null);
   const [uploadCard, setUploadCard] = useState<UploadCard | null>(null);
   // The Record tab's card (plan task 3.3b): what a draft save that failed as the recorder opened left. Only the opener
   // sets it; the tab's frame drops it once the lesson is saved.
@@ -2435,6 +2439,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onCancelUpload={(assetId) => void cancelUpload(assetId)}
                     onDismiss={dismissUpload}
                     discarding={discarding}
+                    onEditVideo={(assetId) => setEditingAsset((open) => open ?? assetId)}
                     removing={removal === "remove" ? removingLines(uploadedVideo) : null}
                     onRemoveVideo={() => void askRemove()}
                     onKeepVideo={keepVideo}
@@ -2796,6 +2801,16 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
           lessonTitle={savedLesson?.title ?? title}
           target={captionEdit}
           onClose={() => setCaptionEdit(null)}
+        />
+      )}
+      {editingAsset !== null && uploads !== null && lectureVideo !== null && (
+        <LessonVideoEditor
+          assetId={editingAsset}
+          lessonId={wizardLessonId}
+          title={title}
+          maxDurationSeconds={lectureVideo.maxDurationSeconds}
+          makeVersion={uploads.makeVersion}
+          onClose={() => setEditingAsset(null)}
         />
       )}
 

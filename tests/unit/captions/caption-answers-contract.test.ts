@@ -22,9 +22,9 @@ import type { FetchFn } from "@/lib/media/upload-answers";
 import type { Who } from "@/lib/server/media/authorization";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { assetRow, colleague, courseRow, learner, owner, watchRow } from "../media/fixtures/authorization";
-import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, captionRow, fileIdOf } from "../media/fixtures/captions";
-import { ASSET_ID, RENDER_ID } from "../media/fixtures/hls-playlists";
-import { LESSON, SQL, captureConsole, liveRow, signIn, useRouteEnvironment } from "../media/fixtures/playback";
+import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, captionRow, fileIdOf } from "../media/fixtures/captions";
+import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID } from "../media/fixtures/hls-playlists";
+import { LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "../media/fixtures/playback";
 import { CREATED, UNI, UPDATED, connectTo, poolAnswers, poolQuery, resetPool, type Answers, type Row } from "../media/fixtures/repository";
 import {
   TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, s3ErrorReply, type CannedResponse, type CapturedRequest, type CapturingHandler,
@@ -247,7 +247,7 @@ describe("a save, asked of the route itself", () => {
     ["the course's owner when someone else uploaded the video", GOOD_BODY, LESSON, { who: colleague, db: NOT_THE_UPLOADER, outcome: refused("caption_not_uploader") }],
     ["a tutor who doesn't manage the lesson", GOOD_BODY, LESSON, { who: colleague, outcome: refused("lesson_gone") }],
     ["no live video", GOOD_BODY, LESSON, { db: { live: null }, outcome: refused("wrong_state") }],
-    ["an edit's render live", GOOD_BODY, LESSON, { db: { live: liveRow({ render_kind: "edit" }) }, outcome: refused("caption_edited_video") }],
+    ["an edit's render live", GOOD_BODY, LESSON, { db: { live: editedLiveRow() }, outcome: refused("caption_edited_video") }],
     ["captions in 10 other languages", GOOD_BODY, LESSON, {
       db: { held: ["ar", "de", "es", "fr", "hi", "it", "ja", "ko", "pt-BR", "zh-Hans"].map((language, index) => ({ language, file_id: fileIdOf(index + 1) })) },
       replies: [PUT_DONE, DELETE_DONE], outcome: refused("caption_too_many_languages"), asked: ["PUT", "DELETE"],
@@ -311,11 +311,20 @@ describe("the file's read, asked of the route itself", () => {
     expect(await text()).toStrictEqual({ kind: "ok", text: CAPTION_VTT, revision: revisionOf(CAPTION_FILE) });
   });
 
+  // Task 5.3c: the stored file re-timed to the edit's kept parts, with the edit's own render's revision.
+  it("an edited video's file answers its text re-timed, with the edit render's revision", async () => {
+    arrange({ who: learner, db: { live: editedLiveRow({ render_id: OTHER_RENDER_ID }) }, replies: [fileReply(CAPTION_VTT)], outcome: null });
+    expect(await text()).toStrictEqual({ kind: "ok", text: EDITED_CAPTION_VTT, revision: revisionOf(CAPTION_FILE, OTHER_RENDER_ID) });
+  });
+
   it.each<readonly [label: string, world: Case]>([
     ["no file in that language", { db: { caption: null }, outcome: { kind: "gone" } }],
     ["captions off", { then: () => useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" }), outcome: { kind: "gone" } }],
     ["no object at the file's key", { replies: [s3ErrorReply(404, "NoSuchKey")], outcome: { kind: "gone" }, asked: ["GET"] }],
-    ["an edit's render live, whose time the files aren't in", { db: { live: liveRow({ render_kind: "edit" }) }, outcome: { kind: "gone" } }],
+    ["every caption in a cut part of an edit", {
+      db: { live: editedLiveRow({ render_edit: { kept: [{ startMs: 8_000, endMs: 600_000 }] } }) }, replies: [fileReply(CAPTION_VTT)], outcome: { kind: "gone" },
+      asked: ["GET"],
+    }],
     ["signed out", { who: null, outcome: { kind: "signed_out" } }],
     ["the limit reached", { db: { limited: true }, outcome: LIMITED }],
     ["S3 refusing the read", { replies: [s3ErrorReply(403, "AccessDenied")], outcome: FAILED, asked: ["GET"] }],

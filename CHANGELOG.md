@@ -23,10 +23,25 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   Change the words and times, add a caption where the video stands, delete one, and play from any
   caption; the video shows your changes before you save. Nothing changes for learners until Save
   captions. No database change.
+- **Video editor** (tutors, only while `MEDIA_PIPELINE` is on, and in no production build for
+  now): in step 2 of the lesson wizard, Edit video on a lesson's ready uploaded video opens it full
+  screen, for someone who may edit the video. Trim the start and end with two sliders; mark a
+  start and an end and cut the part between them; bring an earlier cut back, or undo a new one;
+  and Play the edit, which skips the cut parts, or Play the original. The preview plays at a lower
+  quality than learners see. Make the new version makes a new version from the original video
+  with the cuts, and Go back to the original makes one from the whole original. Learners keep
+  seeing the current version until the new one is ready; meanwhile the video's box says a new
+  version is being made, then that it is live, or that it couldn't be made, with Try again. A
+  video can have 10 new versions in any 24 hours. Only versions someone asked for count, so
+  preparing a new upload no longer uses them up. At the limit, the editor and the video's box say
+  when the next one can be made. Close and Escape ask first when cuts would be lost. No database
+  change.
 - **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
   browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
   video is replaced while someone watches, it starts again from the beginning with the note "This
-  video was updated, so it starts from the beginning."; if it can't play, a plain message says
+  video was updated, so it starts from the beginning."; if the tutor edits the video while someone
+  watches, it carries on at the same moment with the note "The tutor edited this video, so some
+  parts may have moved."; if it can't play, a plain message says
   why, with one button to try again or sign in, and when the video waits for fresh playback links
   that don't come within 20 seconds, it shows that message instead of spinning for ever; if it
   can no longer play because the lesson itself changed, it shows what the lesson is now, with the
@@ -68,7 +83,8 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   recorder for a new lesson saves the lesson as a draft. While a take isn't uploaded, closing or
   reloading the recorder's tab brings up the browser's own "Leave site?" warning. The Record tab
   no longer lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to
-  tidy up or trim; trimming a take comes back with the editor. The Record tab then shows the
+  tidy up or trim; a take is trimmed with Edit video on the Upload video tab once it is the
+  lesson's ready video. The Record tab then shows the
   lesson's recording as the Upload video tab shows a file: while it uploads from the recorder's
   tab, how much the server has, then its processing and the ready video, each with Record again.
   In a course that is still an unsaved AI draft, the recorder is off until the course is saved.
@@ -161,6 +177,10 @@ creates it too). Only automatic captions write to it. Nothing existing changes. 
 captions call it.
 
 ### Fixed
+- **Captions on an edited lecture video** (learners and tutors): once an edit of a lesson's
+  uploaded video goes live, its captions now move to match the cuts instead of disappearing.
+  Captions wholly inside a cut part are left out, and one that runs into a cut stops where the
+  cut starts. Adding or editing captions on an edited video still waits. No database change.
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording, no open tab signs you out for inactivity and your sign-in is renewed
   every 10 minutes, for up to 4 hours 30 minutes after you last used the recorder's tab or its

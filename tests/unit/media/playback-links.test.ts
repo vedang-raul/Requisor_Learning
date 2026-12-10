@@ -27,6 +27,7 @@ const live = (changes: Partial<LiveMedia> = {}): LiveMedia => ({
   contentKeyWrapped: new Uint8Array(45),
   posterKey: `${RENDER_PREFIX}posters/poster.0000000.jpg`,
   edited: false,
+  kept: null,
   ...changes,
 });
 

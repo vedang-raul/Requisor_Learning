@@ -282,6 +282,7 @@ const PANEL_PROPS = [
   "onCancelUpload=(assetId) => void cancelUpload(assetId)",
   "onDismiss=dismissUpload",
   "discarding=discarding",
+  "onEditVideo=(assetId) => setEditingAsset((open) => open ?? assetId)",
   "removing=removal === \"remove\" ? removingLines(uploadedVideo) : null",
   "onRemoveVideo=() => void askRemove()",
   "onKeepVideo=keepVideo",

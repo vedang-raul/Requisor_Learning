@@ -27,7 +27,7 @@ import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { OWNER, assetRow, colleague, courseRow, learner, owner } from "./fixtures/authorization";
 import { jobRecord } from "./fixtures/caption-job";
 import { ASSET_ID } from "./fixtures/hls-playlists";
-import { LESSON, SQL, captureConsole, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
+import { LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { callWith, fakeClient, fold, poolConnect, poolQuery, resetPool, type Answers, type FakeClient, type Row } from "./fixtures/repository";
 import { TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, type CapturedRequest, type CapturingHandler } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
@@ -261,9 +261,11 @@ describe("POST /api/media/lessons/<lessonId>/auto-captions/", () => {
   // The job reads the full-length copy, so its captions are in the original's time and are re-timed
   // on read like any other file (5.3c): an edit is no reason to refuse Try again.
   it("starts a job on an edited live video too, with the same 202", async () => {
-    const world = setUp({ live: liveRow({ render_kind: "edit" }) });
+    const world = setUp({ live: editedLiveRow() });
     expect(await answerOf(await post())).toEqual([202, NO_STORE, MAKING]);
     expect(steps(world)).toEqual([...GATES_PASSED, "latestCaptionJob", "createCaptionJob"]);
+    // A well-formed edit, so its cut list reads without a refusal line (review S1, R2).
+    expect(output.lines()).toEqual([]);
   });
 
   it.each<readonly [CaptionJobStatus, Readonly<Record<string, unknown>>]>([

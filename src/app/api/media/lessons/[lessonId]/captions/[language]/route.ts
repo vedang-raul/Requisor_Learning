@@ -6,16 +6,19 @@
 // the track. Both are for the lesson's managers who may also manage the video: its uploader, an
 // admin of its university or a super admin. A save puts the new object first, lists it in one
 // transaction, and deletes the object it replaced once that has committed (P15); an object that no
-// row names is deleted again at once. The files are in the original video's time, and nothing
-// re-times them yet, so an edit's live render serves none and takes none; removing one still works.
+// row names is deleted again at once. The files are in the original video's time: for an edit's
+// live render the GET re-times the file to the edit's kept parts on each read (task 5.3c), and PUT
+// still takes none; removing one still works.
 // The caption editor's PUT also sends the revision it read (task 5.2s), and a save made since gets
 // 409 stale instead of being overwritten; every saved PUT answers the new file's revision. GET
 // answers the served file's revision in X-Caption-Revision, read from the row the file is read by,
-// so the editor takes the text and its revision from one answer (task 5.1f). A refusal that a
+// so the editor takes the text and its revision from one answer (task 5.1f). While an edit is live, a
+// learner's track whose ?v= names another render gets the 404 (review R1). A refusal that a
 // caption screen has a card for carries a code beside its words, so no screen reads the words.
 // PUT takes JSON only, which no cross-site form can send, and DELETE reads no body and is no form
 // method; the session cookie's SameSite=Lax keeps a cross-site fetch from carrying it.
 import { randomUUID } from "node:crypto";
+import { retimeCaptionVtt } from "@/lib/media/caption-retime";
 import { deleteCaptionFile, putCaptionFile, readCaptionFile } from "@/lib/media/captions";
 import type { DeliveryText } from "@/lib/media/delivery";
 import { MIB } from "@/lib/media/rules";
@@ -130,17 +133,34 @@ async function serveCaption(request: Request, params: Params): Promise<Response>
   const limited = await rateLimitRefusal(readLimiter, access.userId);
   if (limited !== null) return limited;
   const live = await getLiveMedia(lessonId);
-  if (live === null || live.edited) return refusal(404, NO_CAPTIONS);
+  // An edit whose stored cut list can't be read has no time to re-time its file to (getLiveMedia
+  // logged it), so it serves none; its video still plays.
+  if (live === null || (live.edited && live.kept === null)) return refusal(404, NO_CAPTIONS);
   const caption = await captionFor(live.assetId, language);
   if (caption === null) return refusal(404, NO_CAPTIONS);
+  // A learner's track carries this revision as ?v=, for the render its session was opened on, and a session stays on
+  // that render until it renews. While an edit is live, a track from another render's session gets the 404, so no file
+  // timed for one render plays over another (review R1). A transcode serves whatever ?v= says: a tutor's save there
+  // changes the file, never the video's times. A session on an edit after Go back to the original is a known limit
+  // until its renewal.
+  const revision = captionVersion(caption.fileId, live.renderId);
+  if (live.edited && askedOtherRevision(request, revision)) return refusal(404, NO_CAPTIONS);
   const text = await captionTextOrRefusal(settings.media, live.assetId, caption.fileId);
   if (text instanceof Response) return text;
+  // An edit's render plays only its kept parts, so its file is re-timed to them on each read
+  // (task 5.3c), and a file with every cue cut is no file at all.
+  const served = live.kept === null ? text : retimeCaptionVtt(text, live.kept);
+  if (served === null) return refusal(404, NO_CAPTIONS);
   // The revision of the file just read, from the row it was read by, so the caption editor takes
   // the text and its revision from one answer (task 5.1f). It is the value a learner's track
   // already carries as ?v=, so it tells no one anything new.
-  return new Response(text, {
-    headers: { "Content-Type": VTT_TYPE, "Cache-Control": NO_STORE, [REVISION_HEADER]: captionVersion(caption.fileId, live.renderId) },
-  });
+  return new Response(served, { headers: { "Content-Type": VTT_TYPE, "Cache-Control": NO_STORE, [REVISION_HEADER]: revision } });
+}
+
+/** Whether the request's ?v= names a revision other than the given one; a request with none, as the caption editor's, never does. */
+function askedOtherRevision(request: Request, revision: string): boolean {
+  const asked = new URL(request.url).searchParams.get("v");
+  return asked !== null && asked !== revision;
 }
 
 /**
@@ -293,8 +313,9 @@ async function savedOrDeleted(cfg: MediaConfig, caption: NewCaption): Promise<Ca
 }
 
 // The shared checks and the live video the caller may manage, then the removal in its transaction
-// and the object's delete once that has committed. There is no edit check: removing a file that no
-// one is served does no harm.
+// and the object's delete once that has committed. There is no edit check: the stored file is in
+// the original's time for every render, so removing it works the same on an edited video, whose
+// GET re-times it.
 async function removeCaptionFile(request: Request, params: Params): Promise<Response> {
   const gate = await writeGate(request, params, REMOVE);
   if (gate instanceof Response) return gate;

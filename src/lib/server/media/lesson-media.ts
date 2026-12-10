@@ -96,10 +96,15 @@ export type LiveMedia = {
   readonly contentKeyWrapped: Uint8Array;
   readonly posterKey: string | null;
   /**
-   * Whether the current render is an edit's (E1). Caption files are in the original's time and
-   * nothing re-times them yet, so the caption routes serve and take none for an edit (task 5.1c).
+   * Whether the current render is an edit's (E1). Caption files stay in the original's time, so the
+   * caption GET re-times them to kept, and PUT takes none for an edit (tasks 5.1c, 5.3c).
    */
   readonly edited: boolean;
+  /**
+   * The edit's stored kept spans, the list its job clipped (lecture-v1.ts), for re-timing captions;
+   * null for a transcode, and for an edit whose list can't be read, which then serves no captions.
+   */
+  readonly kept: readonly KeptSpan[] | null;
 };
 
 /** A lesson_media row a course save removed, with the live video it held. */
@@ -139,8 +144,9 @@ const STATE_SQL = `SELECT l.title, c.title AS course_title,
 // Only a ready, undeleted asset that belongs where the course does, on its current complete render.
 // The pending asset is never joined: a video still rendering plays for no one.
 // The render's kind under an alias, since media_assets has a kind column of its own (video or audio).
+// Its edit column is read for an edit's render only: a transcode's is NULL when inserted.
 const LIVE_SQL = `SELECT a.id AS asset_id, r.id AS render_id, r.master_playlist, r.media_playlists, r.renditions,
-    r.content_key_wrapped, r.poster_key, r.kind AS render_kind
+    r.content_key_wrapped, r.poster_key, r.kind AS render_kind, r.edit AS render_edit
   FROM course_lessons l JOIN courses c ON c.slug = l.course_slug
   JOIN lesson_media lm ON lm.lesson_id = l.id AND lm.course_slug = l.course_slug
   JOIN media_assets a ON a.id = lm.asset_id
@@ -159,11 +165,25 @@ const SOURCE_RULE = "must be file or recording";
 const isRenderKind = (value: unknown): value is "transcode" | "edit" => value === "transcode" || value === "edit";
 
 // The edit's stored cut list, { kept: [...] }, as the core reads a request's spans. A list the
-// core refuses is a damaged row: the edit route stores only lists that pass.
-function storedKept(edit: unknown): readonly KeptSpan[] {
+// core refuses is a damaged row, refused with a TypeError naming the field it came from: the edit
+// route stores only lists that pass. The status read and the live read both use it.
+function storedKept(field: string, edit: unknown): readonly KeptSpan[] {
   const kept = typeof edit === "object" && edit !== null && !Array.isArray(edit) ? readKeptSpans((edit as Row).kept) : null;
-  if (kept === null) throw new TypeError("live_render_edit must be a cut list of kept spans that readKeptSpans takes");
+  if (kept === null) throw new TypeError(`${field} must be a cut list of kept spans that readKeptSpans takes`);
   return kept;
+}
+
+// A live edit's kept spans, for re-timing its captions (task 5.3c). A damaged list costs the
+// captions, never the video, as the session drops a caption list it can't read: kept is null, so
+// the caption routes serve none, and the refusal is logged by the error's name alone, never the
+// list, its message or an id.
+function liveKept(edit: unknown): readonly KeptSpan[] | null {
+  try {
+    return storedKept("render_edit", edit);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_cut_list_refused", error: error instanceof Error ? error.name : "unknown" }));
+    return null;
+  }
 }
 
 // An edit render that isn't the current one is the new version until it is complete (E3).
@@ -172,7 +192,7 @@ function readNewVersion(row: Row): NewVersionState | null {
   if (renderStatus === "complete") return null;
   return Object.freeze({
     renderStatus,
-    keptMs: keptMsOf(storedKept(row.live_render_edit)),
+    keptMs: keptMsOf(storedKept("live_render_edit", row.live_render_edit)),
     createdAt: isoOf("live_render_created_at", row.live_render_created_at),
   });
 }
@@ -266,6 +286,8 @@ export async function getLiveMedia(lessonId: string, client: QueryClient = db): 
   const { rows } = await client.query(LIVE_SQL, [lessonIdOf("lessonId", lessonId)]);
   if (rows.length === 0) return null;
   const row: Row = rows[0];
+  // A damaged kind is refused rather than read as a transcode, which would serve original-time cues.
+  const edited = checked("render_kind", row.render_kind, isRenderKind, RENDER_KIND_RULE) === "edit";
   return Object.freeze({
     assetId: uuidOf("asset_id", row.asset_id),
     renderId: uuidOf("render_id", row.render_id),
@@ -274,8 +296,9 @@ export async function getLiveMedia(lessonId: string, client: QueryClient = db): 
     renditions: readRenditions(row.renditions),
     contentKeyWrapped: readWrappedKey(row.content_key_wrapped),
     posterKey: textOrNull("poster_key", row.poster_key),
-    // A damaged kind is refused rather than read as a transcode, which would serve original-time cues.
-    edited: checked("render_kind", row.render_kind, isRenderKind, RENDER_KIND_RULE) === "edit",
+    edited,
+    // Last, so a row damaged elsewhere is refused before its cut list is read or logged.
+    kept: edited ? liveKept(row.render_edit) : null,
   });
 }
 

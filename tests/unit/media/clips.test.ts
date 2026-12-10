@@ -12,6 +12,7 @@ import {
   MIN_KEPT_SPAN_MS,
   frameTimecode,
   inputClippingsOf,
+  keptClipWindows,
   keptFrameCount,
   keptMsOf,
   normalizeKeptSpans,
@@ -84,6 +85,24 @@ const MS_NOT_FRAMES = withFillers([span(0, 1000), span(1100, 2001), span(2111, 3
 // A 60 ms gap whose frames touch (1,001 ms ends inside frame 30, and 1,061 ms starts in frame 31),
 // and a 40 ms gap whose frames don't (frame 60 is cut).
 const TOUCHING_FIRST = withFillers([span(0, 1001), span(1061, 2000), span(2040, 3000)]);
+
+/** A timecode's frame, counted from 0: HH:MM:SS:FF at 30 frames a second. */
+const frameOf = (code: string): number => {
+  const [hours, minutes, seconds, frames] = code.split(":").map(Number);
+  return ((hours * 60 + minutes) * 60 + seconds) * 30 + frames;
+};
+
+// The lists the merge tests use, and 1,001 spans, which only the exports below take.
+const WINDOW_LISTS: readonly Named[] = [
+  ...C3_INPUTS,
+  ["101 spans with a tie", TIE_101],
+  ["150 spans", SPANS_150],
+  ["1,500 spans", SPANS_1500],
+  ["spans of unequal lengths", UNEQUAL],
+  ["gaps whose milliseconds and frames disagree", MS_NOT_FRAMES],
+  ["a gap whose frames touch and a smaller one whose frames don't", TOUCHING_FIRST],
+  ["1,001 spans", spaced(1001)],
+];
 
 it("frame timecodes at 30 fps: a start rounds down, an end rounds up and is included", () => {
   expect(CLIP_FRAMES_PER_SECOND).toBe(30);
@@ -213,13 +232,43 @@ it("counts kept frames and milliseconds", () => {
   expect([keptFrameCount(sliver), keptMsOf(sliver)]).toEqual([7, 200]);
 });
 
+// Task 5.3c re-times an edit's captions to these windows, so they must be the job's own clips.
+it("keptClipWindows rounds as inputClippingsOf does: a start down to its frame, an end up to the first frame not kept", () => {
+  expect([[span(1050, 2000)], [span(0, 200)], [span(1, 201)]].map((spans) => keptClipWindows(spans))).toEqual([
+    [{ start: 31 / 30, end: 60 / 30 }],
+    [{ start: 0, end: 6 / 30 }],
+    [{ start: 0, end: 7 / 30 }],
+  ]);
+});
+
+it("keptClipWindows matches inputClippingsOf frame for frame", () => {
+  for (const [label, given] of WINDOW_LISTS) {
+    for (const spans of [given, normalizeKeptSpans(given)]) {
+      const windows = keptClipWindows(spans).map(({ start, end }) => [start, end]);
+      const clips = inputClippingsOf(spans).map((clip) => [frameOf(clip.StartTimecode) / 30, (frameOf(clip.EndTimecode) + 1) / 30]);
+      expect([label, windows]).toEqual([label, clips]);
+    }
+  }
+});
+
+it("a normalized list's windows are in order, share no frame and hold keptFrameCount's frames", () => {
+  for (const [label, given] of WINDOW_LISTS) {
+    const spans = normalizeKeptSpans(given);
+    const windows = keptClipWindows(spans);
+    const touching = windows.slice(1).filter((next, index) => !(windows[index].end < next.start));
+    const frames = windows.reduce((total, { start, end }) => total + Math.round((end - start) * 30), 0);
+    expect([label, touching, frames]).toEqual([label, [], keptFrameCount(spans)]);
+  }
+});
+
 // These take spans of any number, held to every rule of readKeptSpans but the count.
-describe("normalizeKeptSpans, keptFrameCount, keptMsOf and inputClippingsOf", () => {
+describe("normalizeKeptSpans, keptFrameCount, keptMsOf, inputClippingsOf and keptClipWindows", () => {
   const CALLS = [
     ["normalizeKeptSpans", normalizeKeptSpans],
     ["keptFrameCount", keptFrameCount],
     ["keptMsOf", keptMsOf],
     ["inputClippingsOf", inputClippingsOf],
+    ["keptClipWindows", keptClipWindows],
   ] as const;
 
   // By the rule's own words: V8's "spans is not iterable" starts with the name too.
@@ -234,18 +283,20 @@ describe("normalizeKeptSpans, keptFrameCount, keptMsOf and inputClippingsOf", ()
   });
 
   it("take an empty list, or more than 1,000 spans", () => {
-    expect([normalizeKeptSpans([]), keptFrameCount([]), keptMsOf([]), inputClippingsOf([])]).toEqual([[], 0, 0, []]);
+    expect([normalizeKeptSpans([]), keptFrameCount([]), keptMsOf([]), inputClippingsOf([]), keptClipWindows([])]).toEqual([[], 0, 0, [], []]);
     // 1,001 spans of 500 ms, each 15 frames: normalizeKeptSpans's longer list is C4's 1,500 row.
     expect([keptFrameCount(spaced(1001)), keptMsOf(spaced(1001))]).toEqual([15_015, 500_500]);
     expect(inputClippingsOf(spaced(1001))).toHaveLength(1001);
+    expect(keptClipWindows(spaced(1001))).toHaveLength(1001);
   });
 
   it("give frozen lists and leave their argument as it was", () => {
     const spans = [span(0, 1000), span(1000, 2000)];
     const normalized = normalizeKeptSpans(spans);
     const clips = inputClippingsOf(spans);
-    const frozen = [normalized, ...normalized, clips, ...clips].map((value) => Object.isFrozen(value));
-    expect(frozen).toEqual([true, true, true, true, true]);
+    const windows = keptClipWindows(spans);
+    const frozen = [normalized, ...normalized, clips, ...clips, windows, ...windows].map((value) => Object.isFrozen(value));
+    expect(frozen).toEqual([true, true, true, true, true, true, true, true]);
     expect(spans).toEqual([span(0, 1000), span(1000, 2000)]);
   });
 });

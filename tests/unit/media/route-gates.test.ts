@@ -217,7 +217,7 @@ describe("posterKeyOrWarn", () => {
   const POSTER_KEY = `${RENDER_PREFIX}posters/poster.0000000.jpg`;
   const live = (posterKey: string | null): LiveMedia => ({
     assetId: ASSET_ID, renderId: RENDER_ID, masterPlaylist: "#EXTM3U\n", mediaPlaylists: {}, renditions: [],
-    contentKeyWrapped: new Uint8Array(45), posterKey, edited: false,
+    contentKeyWrapped: new Uint8Array(45), posterKey, edited: false, kept: null,
   });
 
   it("gives the live render's poster key, one file in its posters/ folder, and logs nothing", () => {

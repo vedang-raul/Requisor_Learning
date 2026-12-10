@@ -20,7 +20,7 @@ import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watch
 import { CAPTION_FILE, OLD_CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { ASSET_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
 import {
-  EDIT_RENDER_ID, LESSON, POSTER_KEY, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, currentSettings, getRequest, liveRow,
+  EDIT_RENDER_ID, LESSON, POSTER_KEY, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, currentSettings, editedLiveRow, getRequest, liveRow,
   signIn, useRouteEnvironment,
 } from "./fixtures/playback";
 import { callWith, poolQuery, ran, resetPool } from "./fixtures/repository";
@@ -278,13 +278,42 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     ]);
   });
 
-  // Caption files are in the original's time, and nothing re-times them for an edit yet (E1).
-  it("lists no captions, and runs no caption query, while an edit's render is live", async () => {
-    const pool = answerPool({ live: liveRow({ render_kind: "edit" }), captions: [captionRow()] });
+  // Task 5.3c: the caption route re-times an edit's files, so the session lists them as it lists a
+  // transcode's, each with a version of its file and the edit's own render, from :229's row.
+  it("lists an edited video's tracks at the caption route, with the edit render's revision", async () => {
+    const live = editedLiveRow({ render_id: EDIT_RENDER_ID, content_key_wrapped: Buffer.alloc(45, 1) });
+    const pool = answerPool({ live, captions: [captionRow()] });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    const session = await sessionOf(response);
+    expect(session.captions).toEqual([{ language: "en", label: "English", src: `/api/media/lessons/${LESSON}/captions/en/?v=0b7415d67eb0cf4d` }]);
+    expect(session.edit).toBe(mediaEdit(EDIT_RENDER_ID));
+    expect(ran(pool, SQL.captions)).toBe(true);
+    expect(readPlaybackSession(session)?.captions).toEqual(session.captions);
+  });
+
+  it("lists none for an edit while captions are off, and runs no caption query", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" });
+    const pool = answerPool({ live: editedLiveRow(), captions: [captionRow()] });
     const response = await call(startSession);
     expect(response.status).toBe(200);
     expect((await sessionOf(response)).captions).toEqual([]);
     expect(ran(pool, SQL.captions)).toBe(false);
+  });
+
+  // A damaged cut list costs an edit its captions, never its video (task 5.3c): the session starts
+  // with no tracks and runs no caption query, and getLiveMedia's line is all that is logged.
+  it("starts the session with no captions when an edit's stored cut list can't be read, and logs only that", async () => {
+    const pool = answerPool({ live: editedLiveRow({ render_edit: { kept: [] } }), captions: [captionRow()] });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    const session = await sessionOf(response);
+    expect(session.captions).toEqual([]);
+    expect(readPlaybackSession(session)).not.toBeNull();
+    expect(ran(pool, SQL.captions)).toBe(false);
+    const lines = output.lines();
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "media_cut_list_refused", error: "TypeError" }]);
+    expect(lines.join("\n")).not.toMatch(new RegExp(`${ASSET_ID}|${RENDER_ID}|render_edit|kept`));
   });
 
   // As a bad poster key costs only the poster: a caption row the reader refuses costs the captions,
