@@ -13,9 +13,10 @@ import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, RotateCcw, Upload } from
 import { Button } from "@/components/ui/button";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
+  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES,
+  TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
-import { progressLine, signedOutLines, uploadedPercent, STOPPED_FRAME, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
+import { progressLine, uploadedPercent, STOPPED_FRAME, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
 
 /** The take as the panel shows it: its object URL and file name, for Download a copy, and its length and size line. */
 export type TakeShown = { readonly url: string; readonly fileName: string; readonly line: string };
@@ -228,11 +229,12 @@ function tryAgainButton(busy: boolean, onClick: () => void, label: string): Reac
 
 /**
  * R4 (recorder.html:662-679): the take's upload stopped, in an amber card with the connection's or the server's line
- * (C-R13) and R4's line, or U6 e's two lines for a sign-out (C-R12). Retry carries it on, off and spinning while its
- * fallback press is out (C-R16), and a refused start's red line shows under the buttons, as the frame stays R4.
+ * (C-R13) and R4's line, or the take's own two lines for a sign-out (C-R12, Y26), which put Download a copy first.
+ * Retry carries it on, off and spinning while its fallback press is out (C-R16), and a refused start's red line shows
+ * under the buttons, as the frame stays R4.
  */
 function stoppedView({ assetId, why, server, percent, busy }: Extract<TakeFrame, { readonly kind: "stopped" }>, props: TakePanelProps): ReactNode {
-  const lines = why === "signed_out" ? signedOutLines(percent) : [server ? STOPPED_FRAME.server : STOPPED_FRAME.connection, r4Line(percent)];
+  const lines = why === "signed_out" ? TAKE_SIGNED_OUT_LINES : [server ? STOPPED_FRAME.server : STOPPED_FRAME.connection, r4Line(percent)];
   return (
     <>
       {alertCard(lines)}

@@ -202,6 +202,13 @@ captions call it.
   floating window. A paused take does the same for up to 1 hour, and so does a take that has
   been stopped but not yet uploaded (with lecture video on). After that the usual sign-out for
   inactivity applies again. No database change.
+- **Signed-out messages** (tutors): when an upload, the recorder's upload or a caption save is
+  refused because you were signed out, the message no longer says to sign in again in a new tab
+  and come back: leaving the tab, or opening the app in another one, ends the page, and the
+  upload, the recording or the unsaved captions with it. The Upload video tab now says to choose
+  the file again once you're signed in; the recorder says to download a copy first and add it on
+  the lesson's Upload video tab; the caption editor says to copy out the changes you want to keep.
+  No database change.
 - **Course editor after a lesson save** (tutors): saving a lesson no longer reloads the whole
   course editor. The "added to the course" note now shows, a failed quiz or rubric save keeps the
   lesson form open with its message (unless that save moved the lesson to another module), and

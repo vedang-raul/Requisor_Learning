@@ -315,7 +315,7 @@ describe("C7: saving, and when a save is refused", () => {
     ["captions_off", "Captions are switched off right now. Your changes weren't saved. Try again later.", "amber", false],
     ["limited", "You've tried to change captions 10 times in the last minute. That's the most for one minute. Try again in a minute.", "amber", false],
     ["failed", "Couldn't save the captions. Check your connection and try again. Your changes are still here. Try again", "red", false],
-    ["signed_out", "You were signed out, so your changes weren't saved. Sign in again in a new tab, then come back and press Save captions. Your changes are still here.", "amber", false],
+    ["signed_out", "You were signed out, so your changes weren't saved. Copy out any changes you want to keep now: leaving this tab, or opening the app in another one, ends this page, and your changes with it. Then sign in again and make them again.", "amber", false],
   ])("C11 C7 e to j and m: each refusal is its card over the counts, and the two buttons stay: %s", (why, words, tone, lock) => {
     const tree = treeOf(step(SAVING, { type: "saveFailed", request: 2, why }));
     const bar = barOf(tree);

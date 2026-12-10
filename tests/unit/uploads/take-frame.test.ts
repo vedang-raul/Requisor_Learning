@@ -13,7 +13,7 @@ import {
   freshSince, lessonFind, serverSide, takeAfter, takeAfterCancel, takeAsksFirst, takeAtRisk, takeFrame, takeHeldNow, takeHold, takePressed, takeReplaces,
   takeUpload, takeUploaded, watchingLesson, FIND_LIMIT_MS, NO_TAKE, type LessonFind, type TakeCard, type TakeFrame, type TakeFrameInput, type TakeState,
 } from "@/lib/uploads/take-frame";
-import { TAKE_START_REFUSED } from "@/lib/uploads/take-words";
+import { TAKE_CANCEL_SIGNED_OUT, TAKE_START_REFUSED } from "@/lib/uploads/take-words";
 import type {
   CreateRefusal, DiscardResult, LessonEntry, LessonStatus, LiveVideo, PendingUpload, UploadEntry, UploadsEvent, UploadsState,
 } from "@/lib/uploads/types";
@@ -358,10 +358,12 @@ describe("the recorder's take", () => {
   it("Cancel upload's answer keeps its red line apart from a start's, and a refused cancel keeps the take's upload", () => {
     // Discarded: the store turns the take's upload canceled, which draws R1 with the take, so only the cancel's red line changes.
     expect(takeAfterCancel(state({ assetId: ASSET, cancelRefusal: DISCARD_REFUSED.failed }), "discarded")).toEqual(state({ assetId: ASSET }));
-    // Refused: C9's line for each answer (C-R14), and nothing else changes, so the take's upload carries on.
+    // Refused: C9's line for each answer (C-R14), but a sign-out's is the take's own (Y26: the take is only in this tab, so
+    // a new tab would lose it), and nothing else changes, so the take's upload carries on.
     const given = state({ assetId: ASSET, refusal: TAKE_START_REFUSED.failed, held: true });
     const answers: readonly Exclude<DiscardResult, "discarded">[] = ["live", "signed_out", "failed"];
-    expect(answers.map((answer) => takeAfterCancel(given, answer))).toEqual(answers.map((answer) => ({ ...given, cancelRefusal: DISCARD_REFUSED[answer] })));
+    const lineFor = (answer: (typeof answers)[number]): string => (answer === "signed_out" ? TAKE_CANCEL_SIGNED_OUT : DISCARD_REFUSED[answer]);
+    expect(answers.map((answer) => takeAfterCancel(given, answer))).toEqual(answers.map((answer) => ({ ...given, cancelRefusal: lineFor(answer) })));
     expect(new Set(answers.map((answer) => DISCARD_REFUSED[answer])).size).toBe(answers.length);
     expect(given).toEqual(state({ assetId: ASSET, refusal: TAKE_START_REFUSED.failed, held: true }));
   });

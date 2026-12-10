@@ -1,15 +1,17 @@
 // The recorder's words for a take with lecture video on (plan task 3.3a), from the approved recorder mock
 // (requisor-lecture-video-1119b: R1 and its two variants, R2 and its cards, R3, the first screen and R1's notes),
 // with the named compositions C-R3 and C-R4 for what the mock doesn't draw. 3.3c adds R4's second line and R1's
-// two questions, which C-R2 splits into a title and a message. Apostrophes are straight, as the mock writes them;
-// the two characters past ASCII are written in the source as escapes.
+// two questions, which C-R2 splits into a title and a message. Y26 gives R4 its own lines for a sign-out (C-R12) and
+// rewords C-R3's, so neither sends the tutor to a new tab. Apostrophes are straight, as the mock writes them; the two
+// characters past ASCII are written in the source as escapes.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { SAVE_CARDS } from "@/lib/captions/caption-editor-words";
 import type { CreateRefusal } from "@/lib/uploads/types";
-import { ENDED_CARD, retryLine, START_REFUSED } from "@/lib/uploads/upload-words";
+import { ENDED_CARD, retryLine, SIGNED_OUT_LINES, START_REFUSED } from "@/lib/uploads/upload-words";
 import {
   CLOSE_QUESTION, DOT, lessonLine, r4Line, takeStartRefusalLine, uploadedTo, uploadingTo, RECORD_AGAIN_QUESTION, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD,
-  TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_START_REFUSED, TAKE_TRY_AGAIN,
+  TAKE_CANCEL_SIGNED_OUT, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES, TAKE_START_REFUSED, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 
 const MIDDLE_DOT = String.fromCharCode(0x00b7);
@@ -23,7 +25,7 @@ const refusal = (httpStatus: number, error: string, code: string | null = null, 
 const allWords = (): readonly string[] => [
   ...Object.values(TAKE_FRAME), ...Object.values(TAKE_CONFLICT_CARD), ...Object.values(TAKE_REPLACED_CARD), ...Object.values(TAKE_ENDED_CARD),
   ...Object.values(TAKE_START_REFUSED), ...Object.values(RECORD_AGAIN_QUESTION), ...Object.values(CLOSE_QUESTION), TAKE_TRY_AGAIN, DOT,
-  lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"), r4Line(38),
+  ...TAKE_SIGNED_OUT_LINES, TAKE_CANCEL_SIGNED_OUT, lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"), r4Line(38),
 ];
 
 describe("the recorder's words for a take", () => {
@@ -73,6 +75,13 @@ describe("the recorder's words for a take", () => {
     // R4's second line (recorder.html:672): where Retry carries on from, then C-R4's sentence, as the ended card has it.
     expect(r4Line(38)).toBe("Retry carries on from 38%. Your recording is still here: keep this tab open until it's uploaded, or download a copy.");
     expect(r4Line(0)).toBe(`${retryLine(0)} ${TAKE_ENDED_CARD.body}`);
+    // C-R12 (Y26): a sign-out reads the take's own two lines, frozen. Getting a session back ends this page and the
+    // recording with it, so they put R4's Download a copy first, where U6 e's would have the tutor choose a file.
+    expect(TAKE_SIGNED_OUT_LINES).toEqual([
+      "You were signed out, so the upload stopped.",
+      "Download a copy now: leaving this tab, or opening the app in another one, ends this page, and the recording with it. Then sign in again and add the copy on the lesson's Upload video tab.",
+    ]);
+    expect(Object.isFrozen(TAKE_SIGNED_OUT_LINES)).toBe(true);
     // C-R2: R1's two notes (:425, :426), split into a title and a message as U6 m is, so each reads as the mock's whole sentence.
     expect(`${RECORD_AGAIN_QUESTION.title} ${RECORD_AGAIN_QUESTION.message}`).toBe("Record again? This take hasn't been uploaded and will be lost.");
     expect(`${CLOSE_QUESTION.title} ${CLOSE_QUESTION.message}`).toBe("Close the recorder? This take hasn't been uploaded and will be lost.");
@@ -87,11 +96,13 @@ describe("the recorder's words for a take", () => {
     const noAnswer = "The upload couldn't reach the server, so it didn't start. Check your connection, then try again.";
     const fileRefused = "The server couldn't take this file, so the upload didn't start. You can still download a copy.";
     const failed = "The upload couldn't start because of a problem on the server. Wait a minute, then try again.";
+    // Y26: a sign-out's line says to download a copy first, since getting a session back ends this page and the recording with it.
+    const signedOut = "You were signed out, so the upload didn't start. Download a copy now: leaving this tab, or opening the app in another one, ends this page, and the recording with it. Then sign in again and add the copy on the lesson's Upload video tab.";
     const cases: ReadonlyArray<readonly [string, CreateRefusal | null, string]> = [
       ["no refusal", null, noAnswer],
       ["status 0", refusal(0, ""), noAnswer],
       ["400", refusal(400, "Bad request"), fileRefused],
-      ["401", refusal(401, "Unauthorized"), "You were signed out, so the upload didn't start. Sign in again in a new tab, then try again."],
+      ["401", refusal(401, "Unauthorized"), signedOut],
       ["403", refusal(403, "Forbidden"), START_REFUSED.notAllowed],
       ["404", refusal(404, "Not found"), "This lesson couldn't be found, so the upload didn't start. You can still download a copy."],
       ["413", refusal(413, "Payload too large"), fileRefused],
@@ -110,10 +121,23 @@ describe("the recorder's words for a take", () => {
     ];
     expect(cases.map(([name, given]) => [name, takeStartRefusalLine(given)])).toEqual(cases.map(([name, , line]) => [name, line]));
     expect(TAKE_START_REFUSED).toEqual({
-      signedOut: "You were signed out, so the upload didn't start. Sign in again in a new tab, then try again.",
-      noAnswer, tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again.",
+      signedOut, noAnswer, tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again.",
       lessonGone: "This lesson couldn't be found, so the upload didn't start. You can still download a copy.", fileRefused, failed,
     });
+  });
+
+  it("Y26's signed-out lines never send the tutor to a new tab or say to come back", () => {
+    // A new tab's first session read makes this tab read its own again, find none and leave for the landing page, so a
+    // stopped upload's file, a take held in memory and the caption editor's changes are gone before the tutor could come
+    // back. C-R3's line must not say to try again either: the take goes with the page unless a copy was downloaded.
+    const lines = [
+      ...SIGNED_OUT_LINES, ...TAKE_SIGNED_OUT_LINES, TAKE_START_REFUSED.signedOut, TAKE_CANCEL_SIGNED_OUT, SAVE_CARDS.signed_out.title,
+      SAVE_CARDS.signed_out.body,
+    ];
+    expect(lines.filter((line) => /new tab|come back/i.test(line))).toEqual([]);
+    expect([TAKE_START_REFUSED.signedOut, TAKE_CANCEL_SIGNED_OUT].filter((line) => /try again/i.test(line))).toEqual([]);
+    // R2's refused cancel for a sign-out (C-R14): the take is only in this tab, so a copy comes first there too.
+    expect(TAKE_CANCEL_SIGNED_OUT).toBe("You were signed out, so the upload wasn't cancelled. Download a copy now: leaving this tab, or opening the app in another one, ends this page, and the recording with it. Then sign in again and add the copy on the lesson's Upload video tab.");
   });
 
   it("the file holds U+00B7 and U+2026 only as escapes", () => {

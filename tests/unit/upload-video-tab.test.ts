@@ -19,10 +19,10 @@ import { firstFile, UploadVideoTab, VIDEO_ACCEPT, type UploadVideoTabProps } fro
 import type { UploadEntry } from "@/lib/uploads/types";
 import type { UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
 import {
-  conflictLine, fileLine, limitsLine, progressLine, retryLine, signedOutLines, startedLine, tooBigLines, tooLongAfterLines, tooLongLines,
+  conflictLine, fileLine, limitsLine, progressLine, retryLine, startedLine, tooBigLines, tooLongAfterLines, tooLongLines,
   wrongFileLines, CHOOSE_FRAME, CONFLICT_CARD, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, ENDED_CARD, EXPIRED_CARD, FAILED_FRAME, GONE_CARD,
   KEPT_FRAME, NOT_ALLOWED_CARD, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REJECTED_CARD,
-  REPLACED_CARD, REPLACEMENT_FRAME, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
+  REPLACED_CARD, REPLACEMENT_FRAME, SIGNED_OUT_LINES, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -429,9 +429,9 @@ describe("the Upload video tab", () => {
     // While a cancel is out, both are off.
     const busy = treeOf(propsWith({ frame: stopped, discarding: true }));
     expect([STOPPED_FRAME.retry, STOPPED_FRAME.cancel].map((name) => propsOf(buttonNamed(busy, name)).disabled)).toEqual([true, true]);
-    // U6 e: the same box, with Retry only, as a DELETE would answer 401 (C2).
+    // U6 e: the same box, with Retry only, as a DELETE would answer 401 (C2), and Y26's lines, which name no share.
     const signedOut = markupOf(propsWith({ frame: { ...stopped, why: "signed_out" } }));
-    expect(textOf(signedOut)).toBe([UPLOAD.fileName, STOPPED_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), ...signedOutLines(46), STOPPED_FRAME.retry].join(" "));
+    expect(textOf(signedOut)).toBe([UPLOAD.fileName, STOPPED_FRAME.chip, fileLine(UPLOAD.sizeBytes, 2538), ...SIGNED_OUT_LINES, STOPPED_FRAME.retry].join(" "));
     expect(signedOut).not.toContain(STOPPED_FRAME.cancel);
     expect(signedOut).toMatch(/role="alert" class="[^"]*amber/);
 

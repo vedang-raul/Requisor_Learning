@@ -108,12 +108,13 @@ describe("the caption editor's words", () => {
       captions_off: card("amber", "alert", "Captions are switched off right now.", "Your changes weren't saved. Try again later."),
       // C7 i, 1339-1340
       limited: card("amber", "alert", "You've tried to change captions 10 times in the last minute.", "That's the most for one minute. Try again in a minute."),
-      // C7 m, 1376-1377
+      // C7 m, 1376-1377, with Y26's second line in place of the mock's (approved on 10 Dec): getting a session back ends
+      // this page, and the changes with it, so there is no Save captions to come back to.
       signed_out: card(
         "amber",
         "alert",
         "You were signed out, so your changes weren't saved.",
-        "Sign in again in a new tab, then come back and press Save captions. Your changes are still here.",
+        "Copy out any changes you want to keep now: leaving this tab, or opening the app in another one, ends this page, and your changes with it. Then sign in again and make them again.",
       ),
       // C7 j, 1346-1348: of the cards beside the counts, the only one with a button, which saves again
       failed: card("red", "alert", "Couldn't save the captions.", "Check your connection and try again. Your changes are still here.", [

@@ -212,11 +212,15 @@ export const STOPPED_FRAME = Object.freeze({
 /** U6 d's second line: where Retry carries on from, the share of the upload the server holds. */
 export const retryLine = (percent: number): string => `Retry carries on from ${percent}%.`;
 
-/** U6 e, drawn in U6 d's box with Retry only (C2): a Cancel's DELETE would be refused while signed out. */
-export const signedOutLines = (percent: number): readonly string[] => [
+/**
+ * U6 e, drawn in U6 d's box with Retry only (C2): a Cancel's DELETE would be refused while signed out. Getting a
+ * session back ends this page and the file it held (Y26), so the second line sends the tutor to choose the file
+ * again on the lesson, and names no share to carry on from.
+ */
+export const SIGNED_OUT_LINES: readonly string[] = Object.freeze([
   "You were signed out, so the upload stopped.",
-  `Sign in again in a new tab, then come back and press Retry. It carries on from ${percent}%.`,
-];
+  "Sign in again, then choose the file again on this lesson. The upload starts from the beginning.",
+]);
 
 /** U6 l: another tab, another browser or the recorder put a newer video on the lesson. */
 export const REPLACED_CARD = Object.freeze({

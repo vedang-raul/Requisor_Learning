@@ -10,7 +10,7 @@
 // Cancel upload's red line apart (C-R14).
 import type { AssetStatus } from "@/lib/media/types";
 import type { TakeOutcome } from "@/lib/uploads/start-take";
-import { takeStartRefusalLine } from "@/lib/uploads/take-words";
+import { takeStartRefusalLine, TAKE_CANCEL_SIGNED_OUT } from "@/lib/uploads/take-words";
 import type { DiscardResult, LessonEntry, LessonStatus, UploadEntry, UploadFailure, UploadsState } from "@/lib/uploads/types";
 import { statusHasVideo } from "@/lib/uploads/upload-tab-frame";
 import { uploadedPercent, DISCARD_REFUSED } from "@/lib/uploads/upload-words";
@@ -288,7 +288,8 @@ export function takeAfter(state: TakeState, outcome: TakeOutcome): TakeState {
 
 /**
  * The state after Cancel upload's answer. Discarded: the store turns the take's upload canceled, which draws R1 with the
- * take, so only the cancel's red line goes. Refused: C9's line for the answer (C-R14), and the take's upload carries on.
+ * take, so only the cancel's red line goes. Refused: C9's line for the answer (C-R14), but a sign-out's is the take's own
+ * (Y26), since the take is only in this tab; the take's upload carries on.
  */
 export const takeAfterCancel = (state: TakeState, answer: DiscardResult): TakeState =>
-  ({ ...state, cancelRefusal: answer === "discarded" ? null : DISCARD_REFUSED[answer] });
+  ({ ...state, cancelRefusal: answer === "discarded" ? null : answer === "signed_out" ? TAKE_CANCEL_SIGNED_OUT : DISCARD_REFUSED[answer] });

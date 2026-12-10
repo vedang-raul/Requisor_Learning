@@ -88,10 +88,12 @@ export const SAVE_CARDS: Readonly<Record<SaveFailure, CardWords>> = Object.freez
   video_changed: card("amber", "The lesson's video changed, so your changes weren't saved.", "Close the editor to see the video as it is now."),
   captions_off: card("amber", "Captions are switched off right now.", "Your changes weren't saved. Try again later."),
   limited: card("amber", "You've tried to change captions 10 times in the last minute.", "That's the most for one minute. Try again in a minute."),
+  // Y26: getting a session back ends this page and the changes with it, and so does coming back to this tab, whose session
+  // is read again when it shows (Y27), so the second line has them copied out first.
   signed_out: card(
     "amber",
     "You were signed out, so your changes weren't saved.",
-    "Sign in again in a new tab, then come back and press Save captions. Your changes are still here.",
+    "Copy out any changes you want to keep now: leaving this tab, or opening the app in another one, ends this page, and your changes with it. Then sign in again and make them again.",
   ),
   failed: card("red", "Couldn't save the captions.", "Check your connection and try again. Your changes are still here.", Object.freeze([
     button("Try again", "save", true),

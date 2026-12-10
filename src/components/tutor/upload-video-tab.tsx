@@ -27,10 +27,10 @@ import type { UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
 import { processingSteps } from "@/lib/uploads/upload-tab-frame";
 import type { UploadEntry } from "@/lib/uploads/types";
 import {
-  conflictLine, fileLine, limitsLine, progressLine, retryLine, signedOutLines, startedLine, tooBigLines, tooLongAfterLines, tooLongLines,
+  conflictLine, fileLine, limitsLine, progressLine, retryLine, startedLine, tooBigLines, tooLongAfterLines, tooLongLines,
   uploadedPercent, wrongFileLines, CHOOSE_FRAME, CONFLICT_CARD, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, ENDED_CARD, EXPIRED_CARD, FAILED_FRAME,
   GONE_CARD, KEPT_FRAME, NOT_ALLOWED_CARD, NOT_SAVED_FRAME, NOT_VIDEO_CARD, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME, REJECTED_CARD,
-  REPLACED_CARD, REPLACEMENT_FRAME, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
+  REPLACED_CARD, REPLACEMENT_FRAME, SIGNED_OUT_LINES, STOPPED_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
 import { doneLine, makingLengthLine, standingLimitLines, VERSION_FAILED, VERSION_MAKING, type VersionLimit } from "@/lib/uploads/version-words";
 import type { LectureVideoLimits, VideoRefusal } from "@/lib/uploads/video-file";
@@ -445,7 +445,7 @@ function stoppedView(frame: Extract<UploadTabFrame, { readonly kind: "stopped" }
     </Button>
   );
   const note = why === "signed_out"
-    ? alertCard("amber", signedOutLines(percent), [retry])
+    ? alertCard("amber", SIGNED_OUT_LINES, [retry])
     : alertCard("amber", [server ? STOPPED_FRAME.server : STOPPED_FRAME.connection, retryLine(percent)], [retry, cancel]);
   return (
     <div className={BOX}>

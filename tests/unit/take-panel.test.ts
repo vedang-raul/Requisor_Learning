@@ -10,12 +10,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { firstScreenNote, TakePanel, type TakePanelProps } from "@/components/tutor/take-panel";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
+  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES,
+  TAKE_CANCEL_SIGNED_OUT, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 import type { LessonStatus, UploadEntry } from "@/lib/uploads/types";
 import {
-  openUploadsLines, progressLine, signedOutLines, tooBigLines, tooLongLines, uploadedPercent, DISCARD_REFUSED, OPEN_UPLOADS_DRAFT_LINE, STOPPED_FRAME,
-  UPLOADING_FRAME,
+  openUploadsLines, progressLine, tooBigLines, tooLongLines, uploadedPercent, DISCARD_REFUSED, OPEN_UPLOADS_DRAFT_LINE, STOPPED_FRAME, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -239,7 +239,7 @@ describe("the recorder's review panel", () => {
     expect(textOf(markupOf(busy))).toBe(textOf(markupOf(propsWith())));
   });
 
-  it("R4 with Retry, U6 e's words in R4's box, R2's Cancel upload and a refused cancel, and the cap card", () => {
+  it("R4 with Retry, the take's signed-out words in R4's box, R2's Cancel upload and a refused cancel, and the cap card", () => {
     const line = "Lecture video is switched off.";
     /** The amber role=alert cards in the tree, as their text. */
     const amberAlerts = (tree: ReactElement): readonly string[] => elementsOf(tree)
@@ -257,10 +257,14 @@ describe("the recorder's review panel", () => {
     expect([handlersIn(r4Tree), downloadsIn(r4Tree), ofType(r4Tree, "video")]).toEqual([["onClick"], [BUTTON], []]);
     // C-R13: a stop the server caused reads C1's first line, with R4's second.
     expect(amberAlerts(treeOf(propsWith({ frame: r4Frame({ server: true }) })))).toEqual([`${STOPPED_FRAME.server}${r4Line(38)}`]);
-    // C-R12: a sign-out reads U6 e's two lines in R4's box, with R4's buttons.
+    // C-R12 (Y26): a sign-out reads the take's own two lines in R4's box, then R4's Retry and Download a copy; never U6 e's,
+    // which has the tutor choose the file again, when a take has no file until a copy is downloaded.
     const signedOut = propsWith({ frame: r4Frame({ why: "signed_out" }) });
     const signedOutTree = treeOf(signedOut);
-    expect(textOf(markupOf(signedOut))).toBe([HEAD, ...signedOutLines(38), STOPPED_FRAME.retry, TAKE_FRAME.downloadCopy].join(" "));
+    const signedOutText = textOf(markupOf(signedOut));
+    expect(signedOutText).toBe([HEAD, ...TAKE_SIGNED_OUT_LINES, STOPPED_FRAME.retry, TAKE_FRAME.downloadCopy].join(" "));
+    expect(amberAlerts(signedOutTree)).toEqual([TAKE_SIGNED_OUT_LINES.join("")]);
+    expect(signedOutText).not.toContain("Sign in again, then choose the file again");
     clickOn(signedOutTree, STOPPED_FRAME.retry);
     expect([(signedOut.onRetry as jest.Mock).mock.calls, downloadsIn(signedOutTree)]).toEqual([[[ENDED_ASSET]], [BUTTON]]);
     // While Retry's fallback press is out (C-R16), Retry is off and spins; a refused start's line shows under R4's buttons,
@@ -278,10 +282,10 @@ describe("the recorder's review panel", () => {
     const cancelIn = (props: TakePanelProps) => propsOf(elementReading(treeOf(props), UPLOADING_FRAME.cancel)).disabled;
     expect([cancelIn(r2), cancelIn(propsWith({ frame: uploading, discarding: true }))]).toEqual([false, true]);
     // C-R14: a refused cancel's line for each answer, read out under the progress row; a refused start's line never shows in R2.
-    for (const answer of ["live", "signed_out", "failed"] as const) {
-      const refusedCancel = propsWith({ frame: uploading, cancelRefusal: DISCARD_REFUSED[answer], refusal: line });
-      expect(rolesIn(treeOf(refusedCancel), "alert")).toEqual([DISCARD_REFUSED[answer]]);
-      expect(textOf(markupOf(refusedCancel))).toContain(`${progressLine(UPLOAD, refusedCancel.now)} ${UPLOADING_FRAME.cancel} ${DISCARD_REFUSED[answer]} ${TAKE_FRAME.keepOpen}`);
+    for (const cancelLine of [DISCARD_REFUSED.live, TAKE_CANCEL_SIGNED_OUT, DISCARD_REFUSED.failed]) {
+      const refusedCancel = propsWith({ frame: uploading, cancelRefusal: cancelLine, refusal: line });
+      expect(rolesIn(treeOf(refusedCancel), "alert")).toEqual([cancelLine]);
+      expect(textOf(markupOf(refusedCancel))).toContain(`${progressLine(UPLOAD, refusedCancel.now)} ${UPLOADING_FRAME.cancel} ${cancelLine} ${TAKE_FRAME.keepOpen}`);
     }
     // Nor does a refused cancel's line show in R1 or on the ended card, which show only a refused start's.
     expect(rolesIn(treeOf(propsWith({ cancelRefusal: DISCARD_REFUSED.failed })), "alert")).toEqual([]);

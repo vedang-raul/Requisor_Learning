@@ -3,7 +3,8 @@
 // notes), so the recorder renders strings that are tested here. Wordings the mock doesn't draw are named
 // compositions, which the product owner may veto: C-R3 for a refused start's red line and C-R4 for a take's
 // upload that ended any other way. 3.3c adds R4's second line and R1's two questions, which C-R2 splits into a
-// title and a message as U6 m is; the rest of R4's and R2's words are the Upload tab's own (upload-words.ts).
+// title and a message as U6 m is; Y26 adds R4's lines for a sign-out (C-R12); the rest of R4's and R2's words are
+// the Upload tab's own (upload-words.ts).
 // Apostrophes are straight, as the mock writes them; the middle dot and the ellipsis are written as escapes, so
 // the file stays ASCII.
 import type { CreateRefusal } from "@/lib/uploads/types";
@@ -62,6 +63,21 @@ export const TAKE_TRY_AGAIN = "Try again";
 /** R4's second line (recorder.html:672): where Retry carries on from, the share the server holds, then C-R4's sentence. */
 export const r4Line = (percent: number): string => `${retryLine(percent)} ${TAKE_ENDED_CARD.body}`;
 
+// What a signed-out take says to do (Y26), in R4's lines, C-R3's and R2's refused cancel: getting a session back, in this
+// tab or a new one, ends this page and the recording with it, and so does coming back to this tab, whose session is read
+// again when it shows (Y27). So a copy comes first, and the lesson's Upload video tab takes it after.
+const KEEP_A_COPY =
+  "Download a copy now: leaving this tab, or opening the app in another one, ends this page, and the recording with it. Then sign in again and add the copy on the lesson's Upload video tab.";
+
+/** C-R12: R4's two lines for a sign-out, over R4's Retry and Download a copy; not U6 e's, which has the tutor choose a file. */
+export const TAKE_SIGNED_OUT_LINES: readonly string[] = Object.freeze(["You were signed out, so the upload stopped.", KEEP_A_COPY]);
+
+/**
+ * C-R14 for a sign-out (Y26): R2's red line when Cancel upload's DELETE comes back signed out. The take is only in this tab,
+ * so a copy comes first, as in R4 and C-R3; the Upload tab keeps C9's line, whose file is still on the tutor's disk.
+ */
+export const TAKE_CANCEL_SIGNED_OUT = `You were signed out, so the upload wasn't cancelled. ${KEEP_A_COPY}`;
+
 // What both of R1's questions say of a take that isn't uploaded (recorder.html:425, :426).
 const TAKE_LOST = "This take hasn't been uploaded and will be lost.";
 
@@ -73,7 +89,7 @@ export const CLOSE_QUESTION = Object.freeze({ title: "Close the recorder?", mess
 
 /** C-R3: the Upload tab's red lines whose next step is to choose the file again or reload the page, with the take's instead. */
 export const TAKE_START_REFUSED = Object.freeze({
-  signedOut: "You were signed out, so the upload didn't start. Sign in again in a new tab, then try again.",
+  signedOut: `You were signed out, so the upload didn't start. ${KEEP_A_COPY}`,
   noAnswer: "The upload couldn't reach the server, so it didn't start. Check your connection, then try again.",
   tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again.",
   lessonGone: "This lesson couldn't be found, so the upload didn't start. You can still download a copy.",

@@ -16,11 +16,11 @@ import type { RenderOutcome } from "@/lib/media/render-request";
 import type { CreateRefusal } from "@/lib/uploads/types";
 import {
   capLengthText, capSizeText, clockText, conflictLine, dayText, fileLine, limitsLine, openUploadsLines, progressLine, refusedSizeText, retryLine,
-  signedOutLines, sizeText, startedLine, startRefusalLine, tooBigLines, tooLongAfterLines, tooLongLines, tryAgainLine, uploadedPercent,
+  sizeText, startedLine, startRefusalLine, tooBigLines, tooLongAfterLines, tooLongLines, tryAgainLine, uploadedPercent,
   videoLengthText, wrongFileLines, CHOOSE_FRAME, CONFLICT_CARD, COURSE_CHANGED_CARD, DISCARD_REFUSED, DRAFT_FAILED_CARD, ENDED_CARD, EXPIRED_CARD,
   FAILED_FRAME, GONE_CARD, KEPT_FRAME, NOT_ALLOWED_CARD, NOT_VIDEO_CARD, NOT_SAVED_FRAME, OPEN_UPLOADS_DRAFT_LINE, PROCESSING_FRAME, READY_FRAME,
-  REJECTED_CARD, REPLACE_QUESTION, REPLACED_CARD, REPLACEMENT_FRAME, START_REFUSED, STOPPED_FRAME, TRY_AGAIN_REFUSED, UPLOADING_FRAME,
-  VIDEO_BUTTONS,
+  REJECTED_CARD, REPLACE_QUESTION, REPLACED_CARD, REPLACEMENT_FRAME, SIGNED_OUT_LINES, START_REFUSED, STOPPED_FRAME, TRY_AGAIN_REFUSED,
+  UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
 import type { LectureVideoLimits } from "@/lib/uploads/video-file";
 
@@ -230,11 +230,13 @@ describe("the Upload video tab's words", () => {
       cancel: "Cancel upload",
     });
     expect([retryLine(46), retryLine(0)]).toEqual(["Retry carries on from 46%.", "Retry carries on from 0%."]);
-    // U6 e, drawn in U6 d's box (C2).
-    expect(signedOutLines(46)).toEqual([
+    // U6 e, drawn in U6 d's box (C2), frozen as the frames are. Y26: getting a session back ends this page and the
+    // file it held, so the second line sends the tutor to choose the file again on the lesson, and names no share.
+    expect(SIGNED_OUT_LINES).toEqual([
       "You were signed out, so the upload stopped.",
-      "Sign in again in a new tab, then come back and press Retry. It carries on from 46%.",
+      "Sign in again, then choose the file again on this lesson. The upload starts from the beginning.",
     ]);
+    expect(Object.isFrozen(SIGNED_OUT_LINES)).toBe(true);
     expect(REPLACED_CARD).toEqual({
       title: "This upload stopped because a newer video was added to this lesson, from another tab, another browser or the recorder.",
       ok: "OK",
@@ -264,7 +266,7 @@ describe("the Upload video tab's words", () => {
     // Frozen, and straight apostrophes throughout.
     const frames = [STOPPED_FRAME, REPLACED_CARD, REJECTED_CARD, GONE_CARD, NOT_ALLOWED_CARD, ENDED_CARD, EXPIRED_CARD, DISCARD_REFUSED];
     expect(frames.every((frame) => Object.isFrozen(frame))).toBe(true);
-    const words = JSON.stringify([...frames, retryLine(46), signedOutLines(46), wrongFileLines("a.mp4"), wrongFileLines("a")]);
+    const words = JSON.stringify([...frames, retryLine(46), SIGNED_OUT_LINES, wrongFileLines("a.mp4"), wrongFileLines("a")]);
     expect(CURLY_QUOTES.filter((quote) => words.includes(quote))).toEqual([]);
   });
 
