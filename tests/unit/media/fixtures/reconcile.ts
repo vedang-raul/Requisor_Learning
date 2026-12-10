@@ -74,9 +74,14 @@ export const target = (changes: Partial<Record<keyof ReconcileTarget, unknown>> 
 export const getJobReply = (status: string, fields: Readonly<Record<string, unknown>> = {}): CannedResponse => ({
   status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ job: { id: JOB_ID, status, ...fields } }),
 });
-/** A COMPLETE job whose longest output runs for the given milliseconds. */
-export const completeJob = (durationInMs = 180_041): CannedResponse =>
-  getJobReply("COMPLETE", { outputGroupDetails: [{ outputDetails: [{ durationInMs }, { durationInMs: durationInMs - 41 }] }] });
+/**
+ * A COMPLETE job whose HLS group's longest output runs for the given milliseconds. Its settings name the group's
+ * type, as a real GetJob reply's do, since getJob reads the length from the HLS group alone (E.R-F, ER1-F6).
+ */
+export const completeJob = (durationInMs = 180_041): CannedResponse => getJobReply("COMPLETE", {
+  settings: { outputGroups: [{ outputGroupSettings: { type: "HLS_GROUP_SETTINGS" } }] },
+  outputGroupDetails: [{ outputDetails: [{ durationInMs }, { durationInMs: durationInMs - 41 }] }],
+});
 /** MediaConvert's refusal, with prose that names the account as AWS's can; never retried. */
 export const MC_REFUSED: CannedResponse = {
   status: 400,

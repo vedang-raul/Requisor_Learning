@@ -111,28 +111,34 @@ export function jobEvent(status: unknown, extra: Readonly<Record<string, unknown
 }
 
 /**
- * A COMPLETE event's outputGroupDetails for the lecture-v1 groups, in the shape AWS's samples
- * show: an HLS group names its master in playlistFilePaths and each rendition's playlist in
- * outputDetails[].outputFilePaths; a file group has outputFilePaths only.
+ * A COMPLETE event's outputGroupDetails for the lecture-v1 groups, in buildLectureV1Job's order and
+ * in the shape AWS's samples show: an HLS group names its master in playlistFilePaths and each
+ * rendition's playlist in outputDetails[].outputFilePaths; a file group has outputFilePaths only.
+ * The HLS ladder's renditions run hlsMs, the 360p one 41 ms less. The posters' frame capture output
+ * has a length too, 10 s a capture for at most 5 captures: the browser pass of 10 Dec (ER1-F6) read
+ * 50000 for a 46.25 s edit and 40000 for a 33 s clip, the posters' lengths, not the videos'.
  */
-export const OUTPUT_GROUP_DETAILS = [
-  {
-    type: "HLS_GROUP",
-    playlistFilePaths: [`${RENDER}/hls/master.m3u8`],
-    outputDetails: [
-      { outputFilePaths: [`${RENDER}/hls/master_1080p.m3u8`], durationInMs: 180041, videoDetails: { widthInPx: 1920, heightInPx: 1080 } },
-      { outputFilePaths: [`${RENDER}/hls/master_720p.m3u8`], durationInMs: 180041, videoDetails: { widthInPx: 1280, heightInPx: 720 } },
-      { outputFilePaths: [`${RENDER}/hls/master_360p.m3u8`], durationInMs: 180000, videoDetails: { widthInPx: 640, heightInPx: 360 } },
-    ],
-  },
-  { type: "FILE_GROUP", outputDetails: [{ outputFilePaths: [`${RENDER}/audio/audio.m4a`], durationInMs: 180053 }] },
-  {
-    // A frame capture group names only its last capture. Ingest never reads these paths (K6c): it
-    // lists the posters folder and stores poster.0000001.jpg.
-    type: "FILE_GROUP",
-    outputDetails: [{ outputFilePaths: [`${RENDER}/posters/poster.0000004.jpg`], videoDetails: { widthInPx: 1280, heightInPx: 720 } }],
-  },
-];
+export function lectureV1GroupDetails(hlsMs: number, audioMs: number, postersMs: number): readonly Readonly<Record<string, unknown>>[] {
+  const rendition = (name: string, widthInPx: number, heightInPx: number, durationInMs: number) =>
+    ({ outputFilePaths: [`${RENDER}/hls/master_${name}.m3u8`], durationInMs, videoDetails: { widthInPx, heightInPx } });
+  return [
+    {
+      type: "HLS_GROUP",
+      playlistFilePaths: [`${RENDER}/hls/master.m3u8`],
+      outputDetails: [rendition("1080p", 1920, 1080, hlsMs), rendition("720p", 1280, 720, hlsMs), rendition("360p", 640, 360, hlsMs - 41)],
+    },
+    { type: "FILE_GROUP", outputDetails: [{ outputFilePaths: [`${RENDER}/audio/audio.m4a`], durationInMs: audioMs }] },
+    {
+      // A frame capture group names only its last capture. Ingest never reads these paths (K6c): it
+      // lists the posters folder and stores poster.0000001.jpg.
+      type: "FILE_GROUP",
+      outputDetails: [{ outputFilePaths: [`${RENDER}/posters/poster.0000004.jpg`], durationInMs: postersMs, videoDetails: { widthInPx: 1280, heightInPx: 720 } }],
+    },
+  ];
+}
+
+/** The lecture-v1 groups of a 3-minute render: its posters' five captures read 50000. */
+export const OUTPUT_GROUP_DETAILS = lectureV1GroupDetails(180_041, 180_053, 50_000);
 
 /** An INPUT_INFORMATION event's inputDetails in the shape of AWS's sample: stream facts, no duration. */
 export const INPUT_DETAILS = [

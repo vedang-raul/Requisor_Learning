@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { Download, Loader2, Pause, Play, Wand2, X } from "lucide-react";
+import { FullWindow } from "@/components/ui/full-window";
 import { parseVtt } from "@/lib/video/video-edit";
 import { editTimeOf, findPauses, keptSegments, totalSeconds, type Span } from "@/lib/video/video-editing";
 import { cn } from "@/lib/utils";
@@ -374,8 +375,11 @@ export function VideoEditor({ source, onClose }: { source: EditorSource; onClose
   const field = "mt-1 block w-full rounded-lg border border-border bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-primary focus:outline-none";
   const range = "mt-1 block w-full accent-primary";
 
-  return (
-    <div role="dialog" aria-label="Edit your video" className="fixed inset-0 z-[100] overflow-y-auto bg-background text-zinc-900">
+  // The Record tab opens this inside the lesson form, in the lesson list, whose framer-motion transform held a fixed
+  // box inside the list while it re-laid out, so the dialog goes through FullWindow into the page's body (ER1-F1).
+  // overscroll-contain keeps the wheel at its end from scrolling the page (ER1-F2).
+  const dialog = (
+    <div role="dialog" aria-label="Edit your video" className="fixed inset-0 z-[100] overflow-y-auto overscroll-contain bg-background text-zinc-900">
       <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-xl font-semibold">Edit your video <span className="text-sm font-normal text-zinc-500">· {source.title || "Lesson"}</span></h1>
@@ -496,4 +500,5 @@ export function VideoEditor({ source, onClose }: { source: EditorSource; onClose
       </div>
     </div>
   );
+  return <FullWindow>{dialog}</FullWindow>;
 }

@@ -45,9 +45,11 @@ export type JobSnapshot = {
   readonly errorCode: number | null;
   readonly errorMessage: string | null;
   /**
-   * The longest output's duration in milliseconds, once outputs exist. GetJob carries no input
-   * duration, so this is the length after the input clip, which ends a margin past the cap: an
-   * output over the cap shows an upload over it (the profile's isOverDurationCap, K6a b).
+   * The video's length in milliseconds once outputs exist: the HLS group's longest output, never a
+   * frame capture's, which MediaConvert gives 10 s a capture (ER1-F6). Null before then, or when the
+   * reply can't say which group is the HLS one. GetJob carries no input duration, so this is the
+   * length after the input clip, which ends a margin past the cap: an output over the cap shows an
+   * upload over it (the profile's isOverDurationCap, K6a b).
    */
   readonly outputDurationMs: number | null;
 };
@@ -71,6 +73,7 @@ export type JobEvent =
       readonly status: "COMPLETE";
       /** Each s3:// .m3u8 path the event names, once: master playlists first, then the renditions'. */
       readonly playlistPaths: readonly string[];
+      /** The video's length in milliseconds, the HLS group's longest output, as getJob reads it; null with no HLS group. */
       readonly outputDurationMs: number | null;
     })
   | (JobEventIds & { readonly status: "ERROR"; readonly errorCode: number | null; readonly errorMessage: string | null });
@@ -101,6 +104,10 @@ const EVENT_SOURCE = "aws.mediaconvert";
 const EVENT_DETAIL_TYPE = "MediaConvert Job State Change";
 // A playlist in printable ASCII; isPlaylistPath holds the captured bucket to the settings' rule.
 const PLAYLIST_PATH = /^s3:\/\/([^/]+)\/[\x21-\x7e]{1,1024}\.m3u8$/;
+// The HLS group's type as a job's settings spell it (OutputGroupSettings.Type, buildLectureV1Job's
+// hlsGroup), and as a COMPLETE event's outputGroupDetails spell it (AWS's event samples, A.30).
+const HLS_SETTINGS_TYPE = "HLS_GROUP_SETTINGS";
+const HLS_EVENT_TYPE = "HLS_GROUP";
 
 const isObject = (value: unknown): value is Fields => typeof value === "object" && value !== null;
 
@@ -175,14 +182,35 @@ function abortSignalOf(options: StartJobOptions): AbortSignal | undefined {
   return abortSignal;
 }
 
-// The longest duration among the outputs of every group, or null when none has a whole one.
-function longestOutput(groups: unknown, outputsField: string, durationField: string): number | null {
-  const durations = listOf(groups)
+// The longest duration among the outputs of these groups, or null when none has a whole one.
+function longestOutput(groups: readonly unknown[], outputsField: string, durationField: string): number | null {
+  const durations = groups
     .flatMap((group) => (isObject(group) ? listOf(own(group, outputsField)) : []))
     .map((output) => (isObject(output) ? own(output, durationField) : undefined))
     .filter(isDuration);
   return durations.length === 0 ? null : durations.reduce((longest, duration) => Math.max(longest, duration));
 }
+
+// Only the HLS group's outputs give the video's length: the posters' frame capture output reads 10 s
+// a capture, so the longest of every group rounded a short video up to the next 10 s (ER1-F6).
+// GetJob's OutputGroupDetails carry no type: each stands at its group's place in the job's
+// Settings.OutputGroups, whose OutputGroupSettings.Type names it. The places count only when both
+// lists are there and as long, so a reply that can't say which is the HLS group gives no length.
+function hlsDetailsOf(job: Fields): readonly unknown[] {
+  const details = own(job, "OutputGroupDetails");
+  const settings = own(job, "Settings");
+  const groups = isObject(settings) ? own(settings, "OutputGroups") : undefined;
+  if (!Array.isArray(details) || !Array.isArray(groups) || details.length !== groups.length) return [];
+  return details.filter((_detail, index) => {
+    const group: unknown = groups[index];
+    const groupSettings = isObject(group) ? own(group, "OutputGroupSettings") : undefined;
+    return isObject(groupSettings) && own(groupSettings, "Type") === HLS_SETTINGS_TYPE;
+  });
+}
+
+// A COMPLETE event's groups each name their type, so the HLS group is the one that says so.
+const hlsGroupsOf = (groups: unknown): readonly unknown[] =>
+  listOf(groups).filter((group) => isObject(group) && own(group, "type") === HLS_EVENT_TYPE);
 
 /**
  * Starts a job, such as one from buildLectureV1Job, and returns MediaConvert's id for it. An
@@ -198,7 +226,7 @@ export async function startJob(mc: MediaConvertSender, job: CreateJobCommandInpu
   return Object.freeze({ jobId: id });
 }
 
-/** A job's status, error code and message, and its longest output duration once known. */
+/** A job's status, error code and message, and its HLS group's longest output duration once known. */
 export async function getJob(mc: MediaConvertSender, jobId: string): Promise<JobSnapshot> {
   const sender = senderOf(mc);
   const Id = jobIdOf(jobId);
@@ -216,7 +244,7 @@ export async function getJob(mc: MediaConvertSender, jobId: string): Promise<Job
     status: status as MediaConvertJobStatus,
     errorCode: Number.isSafeInteger(errorCode) ? (errorCode as number) : null,
     errorMessage: typeof errorMessage === "string" ? errorMessage : null,
-    outputDurationMs: longestOutput(own(job, "OutputGroupDetails"), "OutputDetails", "DurationInMs"),
+    outputDurationMs: longestOutput(hlsDetailsOf(job), "OutputDetails", "DurationInMs"),
   });
 }
 
@@ -251,7 +279,7 @@ function eventFor(status: JobEventStatus, ids: JobEventIds, detail: Fields): Job
   switch (status) {
     case "COMPLETE": {
       const groups = own(detail, "outputGroupDetails");
-      return { ...ids, status, playlistPaths: playlistPathsOf(groups), outputDurationMs: longestOutput(groups, "outputDetails", "durationInMs") };
+      return { ...ids, status, playlistPaths: playlistPathsOf(groups), outputDurationMs: longestOutput(hlsGroupsOf(groups), "outputDetails", "durationInMs") };
     }
     case "ERROR": {
       const errorCode = own(detail, "errorCode");

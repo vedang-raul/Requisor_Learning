@@ -12,6 +12,7 @@
 // same name (caption-words.ts) is never imported here.
 import { memo, type ReactElement, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, Lock, Play, Plus, RotateCw, Trash2, X } from "lucide-react";
+import { FullWindow } from "@/components/ui/full-window";
 import { cn } from "@/lib/utils";
 import { rowView, type BarView, type EditorView, type ListView, type RowEntry, type RowField, type RowLine } from "@/lib/captions/caption-editor";
 import { EDITOR_WORDS, type CardDoes, type CardWords } from "@/lib/captions/caption-editor-words";
@@ -336,42 +337,47 @@ function barOf(bar: BarView, on: CaptionEditorActions): ReactElement {
 }
 
 /**
- * The whole dialog (mock:1114-1152): a full-screen dialog in the app's tree, as the video editor is,
- * so the app's confirm box, added to the body later, paints over it. !mt-0, since the wizard's root
- * that holds it spaces its children with a top margin, which would show a strip of the page above.
+ * The whole dialog (mock:1114-1152): a full-screen dialog drawn through FullWindow into the page's
+ * body, as the video editor is, since in the lesson list the list's framer-motion transform held it
+ * inside the list while it re-laid out (ER1-F1). The app's confirm box, added to the body after it,
+ * still paints over it. overscroll-contain keeps the wheel at its end from scrolling the page
+ * (ER1-F2). !mt-0: in the wizard, the root that held it spaced its children with a top margin,
+ * which would show a strip of the page above.
  */
 export function captionEditorTree(props: CaptionEditorTreeProps): ReactElement {
   const { view, on } = props;
   return (
-    <div role="dialog" aria-label={EDITOR_WORDS.title} className="fixed inset-0 z-[100] !mt-0 overflow-y-auto bg-background text-zinc-900">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
-        {headOf(view, on)}
-        <div role="status" className="hidden items-start gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-zinc-800 sm:flex">
-          <Info className="mt-0.5 h-4 w-4 flex-none text-primary" aria-hidden="true" />
-          <p>{EDITOR_WORDS.untilYouSave}</p>
-        </div>
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] lg:items-start">
-          <div className="space-y-3 lg:sticky lg:top-6">
-            <div className="rounded-2xl border border-border bg-white p-3 shadow-sm">{props.video}</div>
-            <p className="hidden text-xs text-zinc-500 sm:block">{EDITOR_WORDS.previewNote}</p>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={view.add.disabled}
-                onClick={on.add}
-                className="focus-ring inline-flex h-8 items-center gap-2 rounded-lg border border-border px-3 text-xs font-medium hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:px-4 sm:text-sm"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                {view.add.label}
-              </button>
-            </div>
+    <FullWindow>
+      <div role="dialog" aria-label={EDITOR_WORDS.title} className="fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
+          {headOf(view, on)}
+          <div role="status" className="hidden items-start gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-zinc-800 sm:flex">
+            <Info className="mt-0.5 h-4 w-4 flex-none text-primary" aria-hidden="true" />
+            <p>{EDITOR_WORDS.untilYouSave}</p>
           </div>
-          <div className="rounded-2xl border border-border bg-white shadow-sm">
-            {listOf(view.list, props)}
-            {view.bar !== null && barOf(view.bar, on)}
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,4fr)_minmax(0,7fr)] lg:items-start">
+            <div className="space-y-3 lg:sticky lg:top-6">
+              <div className="rounded-2xl border border-border bg-white p-3 shadow-sm">{props.video}</div>
+              <p className="hidden text-xs text-zinc-500 sm:block">{EDITOR_WORDS.previewNote}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={view.add.disabled}
+                  onClick={on.add}
+                  className="focus-ring inline-flex h-8 items-center gap-2 rounded-lg border border-border px-3 text-xs font-medium hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:px-4 sm:text-sm"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  {view.add.label}
+                </button>
+              </div>
+            </div>
+            <div className="rounded-2xl border border-border bg-white shadow-sm">
+              {listOf(view.list, props)}
+              {view.bar !== null && barOf(view.bar, on)}
+            </div>
           </div>
         </div>
       </div>
-    </div>
+    </FullWindow>
   );
 }

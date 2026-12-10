@@ -13,6 +13,7 @@ import dynamic from "next/dynamic";
 import * as ts from "typescript";
 import { CaptionEditor } from "@/components/tutor/caption-editor";
 import { LazyCaptionEditor } from "@/components/tutor/lazy-caption-editor";
+import { FullWindow } from "@/components/ui/full-window";
 import { referenceOf } from "./media/fixtures/module-references";
 
 // The stand-in is made inside the factory: lazy-caption-editor.tsx calls dynamic() while its import
@@ -147,6 +148,16 @@ describe("LazyCaptionEditor, made by a stand-in next/dynamic (plan task 5.2c)", 
     const loading = handed.calls[0]?.[1]?.loading;
     const markup = renderToStaticMarkup(loading?.({ isLoading: true, pastDelay: true, error: null }));
     expect(markup).toBe('<div aria-hidden="true" class="fixed inset-0 z-[100] !mt-0 bg-background"></div>');
+  });
+
+  // The panel covers the window as the editor will, so it leaves the lesson list's framer-motion transform too (browser
+  // pass ER1-F1), and the page behind it stays still. In node there is no body, so FullWindow draws it in place.
+  it("the blank panel is drawn through FullWindow, into the page's body, as the editor's dialog is", () => {
+    const panel = handed.calls[0]?.[1]?.loading?.({ isLoading: true, pastDelay: true, error: null });
+    if (!React.isValidElement(panel)) throw new Error("the loading panel is not one element");
+    const { children } = panel.props as { readonly children?: React.ReactNode };
+    expect([panel.type, React.isValidElement(children) && renderToStaticMarkup(children)])
+      .toEqual([FullWindow, '<div aria-hidden="true" class="fixed inset-0 z-[100] !mt-0 bg-background"></div>']);
   });
 
   it("it is a Client Component, and the one file that names the editor", () => {

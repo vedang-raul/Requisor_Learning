@@ -16,6 +16,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import { ancestorsOf, nodesOf, parse } from "./fixtures/page-ast";
 import { editorView, type EditorViewProps } from "@/components/tutor/lesson-video-editor-views";
+import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
 import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
 import { cutMarked, markEnd, markStart, openEdit, setTrimStart, type Edit } from "@/lib/video/edit-cuts";
@@ -31,12 +32,21 @@ import { CAP_SECONDS, LESSON_TITLE, LIVE_KEPT, ORIGINAL_MS, PAUSES } from "./vid
 
 const VIEWS = join(__dirname, "..", "..", "src", "components", "tutor", "lesson-video-editor-views.tsx");
 const SHELL = join(__dirname, "..", "..", "src", "components", "tutor", "lesson-video-editor.tsx");
-/** The dialog's root: over the whole window, and !mt-0, since the wizard's space-y-4 gives a later child a margin a plain mt-0 loses to. */
-const ROOT = "fixed inset-0 z-[100] !mt-0 overflow-y-auto bg-background text-zinc-900";
+/**
+ * The dialog's root: over the whole window; !mt-0, since the wizard's space-y-4 gives a later child a margin a plain mt-0
+ * loses to; and overscroll-contain, so the wheel at the dialog's end leaves the page behind it alone (ER1-F2).
+ */
+const ROOT = "fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900";
 
 type Props = Readonly<Record<string, unknown>>;
 const propsOf = (element: ReactElement): Props => element.props as Props;
 const classOf = (element: ReactElement): string => String(propsOf(element).className ?? "");
+/** The dialog, which the view draws through FullWindow into the page's body, out of the lesson list's transform (ER1-F1). */
+function dialogOf(tree: ReactElement): ReactElement {
+  const { children } = propsOf(tree);
+  if (tree.type !== FullWindow || !isValidElement(children)) throw new Error("the view is not one element drawn through FullWindow");
+  return children;
+}
 
 /** The markup's text, tags left out, so lines split across elements read as they show. */
 const textOf = (markup: string): string => markup.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
@@ -128,7 +138,8 @@ describe("frame E2", () => {
   it("F1 frame E2's words and controls, from the frame module alone", () => {
     const tree = viewOf();
     expect(visibleText(tree)).toBe(frameE2Text());
-    expect([classOf(tree), propsOf(tree).role, propsOf(tree)["aria-label"]]).toEqual([ROOT, "dialog", EDITOR_WORDS.heading]);
+    const dialog = dialogOf(tree);
+    expect([classOf(dialog), propsOf(dialog).role, propsOf(dialog)["aria-label"]]).toEqual([ROOT, "dialog", EDITOR_WORDS.heading]);
     const h1 = one(ofType(tree, "h1"));
     expect([classOf(h1), textIn(h1)]).toEqual(["text-xl font-semibold", `${EDITOR_WORDS.heading} ${titlePart(LESSON_TITLE)}`]);
     expect(classOf(one(elementsOf(h1).filter((element) => element.type === "span")))).toBe("text-sm font-normal text-zinc-500");
@@ -209,13 +220,24 @@ describe("frame E2", () => {
   it("F5 before the first session it draws the heading, Close, the banner and the preview, and nothing else", () => {
     const tree = viewOf({ frame: null });
     expect(visibleText(tree)).toBe([EDITOR_WORDS.heading, titlePart(LESSON_TITLE), EDITOR_WORDS.close, EDITOR_WORDS.banner].join(" "));
-    expect(classOf(tree)).toBe(ROOT);
+    expect(classOf(dialogOf(tree))).toBe(ROOT);
     expect(buttons(tree).map((button) => textIn(button))).toEqual([EDITOR_WORDS.close]);
     expect([withRole(tree, "img"), ofType(tree, "fieldset"), ofType(tree, "input"), withRole(tree, "alert")]).toEqual([[], [], [], []]);
     // The preview sits in its own box, as it does with a frame.
     const boxOf = (shown: ReactElement): ReactElement =>
       one(elementsOf(shown).filter((element) => classOf(element) === "overflow-hidden rounded-2xl border border-border bg-white p-3 shadow-sm"));
     expect([propsOf(boxOf(tree)).children, propsOf(boxOf(viewOf())).children]).toEqual([PREVIEW, PREVIEW]);
+  });
+
+  // The lesson list around the wizard is a framer-motion layout list, whose transform, while it re-lays out, held the
+  // fixed dialog inside the list (browser pass ER1-F1). In node there is no body, so FullWindow draws it in place.
+  it("F13 the dialog is drawn through FullWindow, into the page's body, with a frame and before the first session", () => {
+    for (const tree of [viewOf(), viewOf({ frame: null })]) {
+      const dialog = dialogOf(tree);
+      expect([tree.type, dialog.type, propsOf(dialog).role, propsOf(dialog)["aria-label"], classOf(dialog)])
+        .toEqual([FullWindow, "div", "dialog", EDITOR_WORDS.heading, ROOT]);
+      expect(renderToStaticMarkup(tree)).toBe(renderToStaticMarkup(dialog));
+    }
   });
 });
 

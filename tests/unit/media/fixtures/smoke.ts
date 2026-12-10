@@ -224,9 +224,15 @@ export function fakeFetch(routes: Partial<Routes> = {}) {
 
 export const job = (Status: string, extra: Readonly<Record<string, unknown>> = {}) => ({ Job: { Id: JOB_ID, Status, ...extra } });
 
-/** A COMPLETE GetJob reply whose HLS outputs, one per rung, last `ms`: by default the 70-second test video. */
-export const completeJob = (ms = 70_000) =>
-  job("COMPLETE", { OutputGroupDetails: [{ OutputDetails: [ms, ms, ms].map((DurationInMs) => ({ DurationInMs })) }] });
+/**
+ * A COMPLETE GetJob reply whose HLS outputs, one per rung, last `ms`: by default the 70-second test video. Its
+ * settings name the group's type, as a real reply's do, since getJob reads the length from the HLS group alone
+ * (E.R-F, ER1-F6).
+ */
+export const completeJob = (ms = 70_000) => job("COMPLETE", {
+  Settings: { OutputGroups: [{ OutputGroupSettings: { Type: "HLS_GROUP_SETTINGS" } }] },
+  OutputGroupDetails: [{ OutputDetails: [ms, ms, ms].map((DurationInMs) => ({ DurationInMs })) }],
+});
 
 /** One file the run handed its saver: a render's ids.json or a captured playlist. */
 export type SavedCapture = { readonly renderId: string; readonly name: string; readonly text: string };

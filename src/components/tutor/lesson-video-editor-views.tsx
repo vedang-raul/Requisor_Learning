@@ -7,6 +7,7 @@
 // project 'Requisor: removing pauses, the states (9 Dec)'). No text controls, no export, no Stop.
 import type { ReactElement, ReactNode } from "react";
 import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
+import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
 import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
 import type { PausesView } from "@/lib/video/edit-pauses";
@@ -310,20 +311,25 @@ function rightOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
 }
 
 /**
- * The whole dialog, over the whole window. !mt-0: the wizard's space-y-4 gives a later child a top
- * margin, which a plain mt-0 loses to, and a fixed box with a margin leaves a strip at the top.
+ * The whole dialog, over the whole window, drawn through FullWindow into the page's body: in the
+ * lesson list, the list's framer-motion transform held it inside the list while it re-laid out
+ * (ER1-F1). overscroll-contain keeps the wheel at its end from scrolling the page (ER1-F2). !mt-0:
+ * in the wizard, its space-y-4 gave a later child a top margin, which a plain mt-0 loses to, and a
+ * fixed box with a margin leaves a strip at the top.
  */
 export function editorView(props: EditorViewProps): ReactElement {
   return (
-    <div role="dialog" aria-label={EDITOR_WORDS.heading} className="fixed inset-0 z-[100] !mt-0 overflow-y-auto bg-background text-zinc-900">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
-        {headOf(props)}
-        {bannerOf()}
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-          {leftOf(props)}
-          {props.frame === null ? null : rightOf(props, props.frame)}
+    <FullWindow>
+      <div role="dialog" aria-label={EDITOR_WORDS.heading} className="fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900">
+        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
+          {headOf(props)}
+          {bannerOf()}
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
+            {leftOf(props)}
+            {props.frame === null ? null : rightOf(props, props.frame)}
+          </div>
         </div>
       </div>
-    </div>
+    </FullWindow>
   );
 }

@@ -7,6 +7,7 @@ import {
   INPUT_DETAILS,
   JOB_ID,
   jobEvent,
+  lectureV1GroupDetails,
   OUTPUT_GROUP_DETAILS,
 } from "./fixtures/mediaconvert";
 
@@ -41,7 +42,7 @@ describe("parseMediaConvertEvent", () => {
       ...ids,
       status: "COMPLETE",
       playlistPaths: [`${HLS}master.m3u8`, `${HLS}master_1080p.m3u8`, `${HLS}master_720p.m3u8`, `${HLS}master_360p.m3u8`],
-      outputDurationMs: 180053,
+      outputDurationMs: 180041,
     });
   });
 
@@ -58,6 +59,7 @@ describe("parseMediaConvertEvent", () => {
   it("skips entries that are not s3:// playlist paths or whole durations, and lists each path once", () => {
     const details = [
       {
+        type: "HLS_GROUP",
         playlistFilePaths: [`${HLS}master.m3u8`, `${HLS}master.m3u8`, 5, null, "https://elsewhere.example/master.m3u8",
           `${HLS}master_1080p_00001.ts`, "s3://Bad_Bucket/master.m3u8", ` ${HLS}master.m3u8`, `${HLS}master.m3u8\n`],
         outputDetails: [null, { outputFilePaths: `${HLS}master_720p.m3u8` }, { durationInMs: -5 }, { durationInMs: 2.5 }],
@@ -149,4 +151,54 @@ describe("parseMediaConvertEvent", () => {
       expect(parseMediaConvertEvent(body)).toBeNull();
     },
   );
+});
+
+// The length is the video's, from the HLS group only (browser pass ER1-F6, 10 Dec): the posters' frame capture output
+// reads 10 s a capture, so the longest output of every group rounded a short video up to the next 10 s. Each group of
+// an event names its type: HLS_GROUP for the ladder, as AWS's samples and A.30 have it.
+describe("parseMediaConvertEvent: a COMPLETE event's length is its HLS group's", () => {
+  /** The length a COMPLETE event with these output groups gives. */
+  function lengthOf(groups: unknown): number | null {
+    const event = parseMediaConvertEvent(jobEvent("COMPLETE", { outputGroupDetails: groups }));
+    if (event?.status !== "COMPLETE") throw new Error("expected a COMPLETE event");
+    return event.outputDurationMs;
+  }
+
+  it("a 46.25 s edit reads 46249, not its posters' 50000", () => {
+    expect(lengthOf(lectureV1GroupDetails(46_249, 46_261, 50_000))).toBe(46_249);
+  });
+
+  it("a 33 s clip reads 33000, not its posters' 40000", () => {
+    expect(lengthOf(lectureV1GroupDetails(33_000, 33_012, 40_000))).toBe(33_000);
+  });
+
+  it("from 50 s up, the HLS group's length, not the audio extract's", () => {
+    expect([lengthOf(lectureV1GroupDetails(136_408, 136_420, 50_000)), lengthOf(OUTPUT_GROUP_DETAILS)]).toEqual([136_408, 180_041]);
+  });
+
+  it("no HLS group gives null, never another group's length", () => {
+    const [hls, audio, posters] = lectureV1GroupDetails(46_249, 46_261, 50_000);
+    const typed = (type: unknown) => ({ ...hls, type });
+    expect([
+      lengthOf([audio, posters]),
+      lengthOf([null, "group", audio, posters]),
+      lengthOf([typed(undefined), audio, posters]),
+      lengthOf([typed("hls_group"), audio, posters]),
+      lengthOf([typed("HLS_GROUP_SETTINGS"), audio, posters]),
+    ]).toEqual([null, null, null, null, null]);
+  });
+
+  it("the HLS group's longest output, wherever the group lists it: here its 360p rendition, 41 ms shorter, comes first", () => {
+    const [hls, audio, posters] = lectureV1GroupDetails(46_249, 46_261, 50_000);
+    const shortFirst = { ...hls, outputDetails: [{ durationInMs: 46_208 }, { durationInMs: 46_249 }, { durationInMs: 46_249 }] };
+    expect(lengthOf([shortFirst, audio, posters])).toBe(46_249);
+  });
+
+  it("reads a group's own type only: an HLS_GROUP it inherits names no HLS group", () => {
+    const [hls, audio, posters] = lectureV1GroupDetails(46_249, 46_261, 50_000);
+    const { type, ...fields } = hls;
+    const inheritsType: object = Object.assign(Object.create({ type }) as object, fields);
+    // The same group with the type as its own reads 46249, so the null is the inherited type's doing.
+    expect([lengthOf([{ type, ...fields }, audio, posters]), lengthOf([inheritsType, audio, posters])]).toEqual([46_249, null]);
+  });
 });

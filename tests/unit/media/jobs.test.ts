@@ -250,15 +250,18 @@ describe("startJob: its abort signal", () => {
   });
 });
 
-describe("getJob", () => {
-  const reply = (fields: Readonly<Record<string, unknown>>) =>
-    ({ $metadata: {}, Job: { Id: JOB_ID, Role: "r", Settings: {}, ...fields } });
+const reply = (fields: Readonly<Record<string, unknown>>) =>
+  ({ $metadata: {}, Job: { Id: JOB_ID, Role: "r", Settings: {}, ...fields } });
+/** Job settings whose output groups are of these types, in this order, as GetJob gives them back. */
+const settingsOf = (...types: readonly string[]) => ({ OutputGroups: types.map((Type) => ({ OutputGroupSettings: { Type } })) });
 
-  it("maps a COMPLETE job: its status and the longest output duration", async () => {
+describe("getJob", () => {
+  it("maps a COMPLETE job: its status and its HLS group's longest output duration", async () => {
     const details = [{ OutputDetails: [{ DurationInMs: 30041 }, { DurationInMs: 29990 }] }, { OutputDetails: [{ DurationInMs: 30053 }, {}] }];
-    const fake = fakeMediaConvert({ GetJobCommand: [reply({ Status: "COMPLETE", OutputGroupDetails: details })] });
+    const Settings = settingsOf("HLS_GROUP_SETTINGS", "FILE_GROUP_SETTINGS");
+    const fake = fakeMediaConvert({ GetJobCommand: [reply({ Status: "COMPLETE", Settings, OutputGroupDetails: details })] });
     const job = await getJob(fake.client, JOB_ID);
-    expect(job).toStrictEqual({ jobId: JOB_ID, status: "COMPLETE", errorCode: null, errorMessage: null, outputDurationMs: 30053 });
+    expect(job).toStrictEqual({ jobId: JOB_ID, status: "COMPLETE", errorCode: null, errorMessage: null, outputDurationMs: 30041 });
     expect(Object.isFrozen(job)).toBe(true);
     expect(fake.sent).toEqual([{ name: "GetJobCommand", input: { Id: JOB_ID } }]);
   });
@@ -279,7 +282,9 @@ describe("getJob", () => {
 
   it("leaves out durations and error fields of the wrong type", async () => {
     const details = [{ OutputDetails: [{ DurationInMs: -1 }, { DurationInMs: 1.5 }, { DurationInMs: "100" }, null] }, null, { OutputDetails: "x" }];
-    const fake = fakeMediaConvert({ GetJobCommand: [reply({ Status: "ERROR", ErrorCode: "1040", ErrorMessage: 5, OutputGroupDetails: details })] });
+    // Every group an HLS one, so each is read and nothing in it passes.
+    const Settings = settingsOf("HLS_GROUP_SETTINGS", "HLS_GROUP_SETTINGS", "HLS_GROUP_SETTINGS");
+    const fake = fakeMediaConvert({ GetJobCommand: [reply({ Status: "ERROR", ErrorCode: "1040", ErrorMessage: 5, Settings, OutputGroupDetails: details })] });
     await expect(getJob(fake.client, JOB_ID)).resolves.toStrictEqual({
       jobId: JOB_ID, status: "ERROR", errorCode: null, errorMessage: null, outputDurationMs: null,
     });
@@ -288,6 +293,7 @@ describe("getJob", () => {
   it("reads a real GetJob reply through the client: one GET of the job at the Regional endpoint", async () => {
     const body = JSON.stringify({ job: {
       id: JOB_ID, status: "ERROR", errorCode: 1040, errorMessage: "Invalid audio selector",
+      settings: { outputGroups: [{ outputGroupSettings: { type: "HLS_GROUP_SETTINGS" } }] },
       outputGroupDetails: [{ outputDetails: [{ durationInMs: 30041 }] }],
     } });
     const capture = originCapturingHandler({ status: 200, body });
@@ -319,6 +325,112 @@ describe("getJob", () => {
 
   it("refuses a client without a send method", async () => {
     expect(await rejectsField(() => getJob(loose({}), JOB_ID), "mc")).toBe(true);
+  });
+});
+
+// The length is the video's, from the HLS group only (browser pass ER1-F6, 10 Dec): the posters' frame capture output
+// reads 10 s a capture, so the longest output of every group rounded a short video up to the next 10 s. GetJob's
+// OutputGroupDetails carry no type: each stands at its group's place in the job's Settings.OutputGroups, here
+// buildLectureV1Job's own, whose OutputGroupSettings.Type names it.
+describe("getJob: a COMPLETE job's length is its HLS group's", () => {
+  const { Settings } = lectureJob();
+  /** GetJob's details for a lecture-v1 render, as lectureV1GroupDetails gives an event's, in the SDK's names. */
+  const details = (hlsMs: number, audioMs: number, postersMs: number) => [
+    { OutputDetails: [[1920, 1080, hlsMs], [1280, 720, hlsMs], [640, 360, hlsMs - 41]].map(([WidthInPx, HeightInPx, DurationInMs]) => ({ DurationInMs, VideoDetails: { WidthInPx, HeightInPx } })) },
+    { OutputDetails: [{ DurationInMs: audioMs }] },
+    { OutputDetails: [{ DurationInMs: postersMs, VideoDetails: { WidthInPx: 1280, HeightInPx: 720 } }] },
+  ];
+  const lengthOf = async (fields: Readonly<Record<string, unknown>>): Promise<number | null> =>
+    (await getJob(fakeMediaConvert({ GetJobCommand: [reply({ Status: "COMPLETE", ...fields })] }).client, JOB_ID)).outputDurationMs;
+
+  it("the settings are buildLectureV1Job's three groups: the HLS ladder, the audio extract, then the posters' frame captures", () => {
+    const groups = Settings?.OutputGroups ?? [];
+    expect(groups.map((group) => [group.OutputGroupSettings?.Type, group.Outputs?.map((output) => output.VideoDescription?.CodecSettings?.Codec ?? null)]))
+      .toEqual([["HLS_GROUP_SETTINGS", ["H_264", "H_264", "H_264"]], ["FILE_GROUP_SETTINGS", [null]], ["FILE_GROUP_SETTINGS", ["FRAME_CAPTURE"]]]);
+  });
+
+  it("a 46.25 s edit reads 46249, not its posters' 50000", async () => {
+    await expect(lengthOf({ Settings, OutputGroupDetails: details(46_249, 46_261, 50_000) })).resolves.toBe(46_249);
+  });
+
+  it("a 33 s clip reads 33000, not its posters' 40000", async () => {
+    await expect(lengthOf({ Settings, OutputGroupDetails: details(33_000, 33_012, 40_000) })).resolves.toBe(33_000);
+  });
+
+  it("from 50 s up, the HLS group's length, not the audio extract's", async () => {
+    await expect(lengthOf({ Settings, OutputGroupDetails: details(136_408, 136_420, 50_000) })).resolves.toBe(136_408);
+  });
+
+  it("no HLS group, or no way to tell which group is which, gives null, never another group's length", async () => {
+    const [hls, audio, posters] = details(46_249, 46_261, 50_000);
+    const [, audioGroup, postersGroup] = Settings?.OutputGroups ?? [];
+    const lengths = await Promise.all([
+      // Settings without the HLS group, and details to match.
+      lengthOf({ Settings: { OutputGroups: [audioGroup, postersGroup] }, OutputGroupDetails: [audio, posters] }),
+      // No settings at all, or settings without their groups.
+      lengthOf({ Settings: undefined, OutputGroupDetails: [hls, audio, posters] }),
+      lengthOf({ Settings: {}, OutputGroupDetails: [hls, audio, posters] }),
+      // Details that don't line up with the settings' groups: one short, or one over.
+      lengthOf({ Settings, OutputGroupDetails: [audio, posters] }),
+      lengthOf({ Settings, OutputGroupDetails: [hls, audio, posters, posters] }),
+      // Settings' groups that name no type.
+      lengthOf({ Settings: { OutputGroups: [null, { OutputGroupSettings: null }, { Name: "HLS" }] }, OutputGroupDetails: [hls, audio, posters] }),
+      // The settings, and no details yet.
+      lengthOf({ Settings }),
+    ]);
+    expect(lengths).toEqual([null, null, null, null, null, null, null]);
+  });
+
+  it("the HLS group's longest output, wherever the group lists it: here its 360p rendition, 41 ms shorter, comes first", async () => {
+    const [, audio, posters] = details(46_249, 46_261, 50_000);
+    const shortFirst = { OutputDetails: [{ DurationInMs: 46_208 }, { DurationInMs: 46_249 }, { DurationInMs: 46_249 }] };
+    await expect(lengthOf({ Settings, OutputGroupDetails: [shortFirst, audio, posters] })).resolves.toBe(46_249);
+  });
+
+  it("only a group whose type is exactly HLS_GROUP_SETTINGS is the HLS group: not none, the event's spelling, CMAF, DASH or lowercase", async () => {
+    const OutputGroupDetails = details(46_249, 46_261, 50_000);
+    const [, audioGroup, postersGroup] = Settings?.OutputGroups ?? [];
+    const firstGroupSettings = [
+      { Type: "HLS_GROUP_SETTINGS" }, {}, { Type: "HLS_GROUP" }, { Type: "CMAF_GROUP_SETTINGS" }, { Type: "DASH_ISO_GROUP_SETTINGS" },
+      { Type: "hls_group_settings" },
+    ];
+    const lengths = await Promise.all(firstGroupSettings.map((OutputGroupSettings) =>
+      lengthOf({ Settings: { OutputGroups: [{ OutputGroupSettings }, audioGroup, postersGroup] }, OutputGroupDetails })));
+    // The first, the type buildLectureV1Job writes, reads the HLS group's length: each null after it is its type's doing.
+    expect(lengths).toEqual([46_249, null, null, null, null, null]);
+  });
+
+  it("reads the reply's own fields only: a field it inherits names no group and no output", async () => {
+    const OutputGroupDetails = details(46_249, 46_261, 50_000);
+    const [hlsGroup, audioGroup, postersGroup] = Settings?.OutputGroups ?? [];
+    /** An object with no fields of its own, whose prototype holds these. */
+    const inheriting = (fields: object): object => Object.create(fields) as object;
+    const withFirstGroup = (first: unknown) => ({ OutputGroups: [first, audioGroup, postersGroup] });
+    /** The length getJob reads from a COMPLETE job with these fields of its own, which inherits the others. */
+    const jobLength = async (fields: object, inherited: object): Promise<number | null> => {
+      const Job = Object.assign(inheriting(inherited), { Id: JOB_ID, Role: "r", Status: "COMPLETE" }, fields);
+      return (await getJob(fakeMediaConvert({ GetJobCommand: [{ $metadata: {}, Job }] }).client, JOB_ID)).outputDurationMs;
+    };
+    const lengths = await Promise.all([
+      // Every field its own: the HLS group's length, so each null after it is an inherited field's doing.
+      jobLength({ Settings: withFirstGroup(hlsGroup), OutputGroupDetails }, {}),
+      // The job's details, or its settings, inherited.
+      jobLength({ Settings }, { OutputGroupDetails }),
+      jobLength({ OutputGroupDetails }, { Settings }),
+      // The settings' groups, the HLS group's settings, or their type, inherited.
+      jobLength({ Settings: inheriting({ OutputGroups: Settings?.OutputGroups }), OutputGroupDetails }, {}),
+      jobLength({ Settings: withFirstGroup(inheriting({ OutputGroupSettings: { Type: "HLS_GROUP_SETTINGS" } })), OutputGroupDetails }, {}),
+      jobLength({ Settings: withFirstGroup({ OutputGroupSettings: inheriting({ Type: "HLS_GROUP_SETTINGS" }) }), OutputGroupDetails }, {}),
+    ]);
+    expect(lengths).toEqual([46_249, null, null, null, null, null]);
+  });
+
+  it("reads the settings and the details through the real client, in MediaConvert's REST names", async () => {
+    const body = JSON.stringify({ job: { id: JOB_ID, status: "COMPLETE", settings: wireForm(Settings), outputGroupDetails: wireForm(details(46_249, 46_261, 50_000)) } });
+    const capture = originCapturingHandler({ status: 200, body });
+    await expect(getJob(offline(capture.handler), JOB_ID)).resolves.toStrictEqual({
+      jobId: JOB_ID, status: "COMPLETE", errorCode: null, errorMessage: null, outputDurationMs: 46_249,
+    });
   });
 });
 

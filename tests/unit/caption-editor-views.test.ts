@@ -13,6 +13,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import { nodesOf, parsePage } from "./fixtures/page-ast";
 import { CaptionRow, captionEditorTree, captionRow, sameRow, type CaptionEditorActions, type CaptionRowProps } from "@/components/tutor/caption-editor-views";
+import { FullWindow } from "@/components/ui/full-window";
 import { editorView, initialEditorState, type EditorAction, type EditorNames, type EditorState, type RowEntry } from "@/lib/captions/caption-editor";
 import { savedLine, type SaveFailure } from "@/lib/captions/caption-editor-words";
 import { captionVtt, type CaptionCue } from "@/lib/media/caption-cues";
@@ -58,6 +59,14 @@ const one = (found: readonly ReactElement[]): ReactElement => {
 };
 const withRole = (tree: ReactElement, role: string): readonly ReactElement[] => elementsOf(tree).filter((element) => propsOf(element).role === role);
 const times = (text: string, piece: string): number => text.split(piece).length - 1;
+/** The dialog's classes: over the whole window, and overscroll-contain, so the wheel at its end leaves the page alone (ER1-F2). */
+const DIALOG_CLASS = "fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900";
+/** The dialog, which the tree draws through FullWindow into the page's body, out of the lesson list's transform (ER1-F1). */
+function dialogOf(tree: ReactElement): ReactElement {
+  const { children } = propsOf(tree);
+  if (tree.type !== FullWindow || !isValidElement(children)) throw new Error("the tree is not one element drawn through FullWindow");
+  return children;
+}
 
 function actions(): CaptionEditorActions {
   return { close: jest.fn(), add: jest.fn(), save: jest.fn(), discard: jest.fn(), does: jest.fn(), row: { edit: jest.fn(), settle: jest.fn(), play: jest.fn(), remove: jest.fn() } };
@@ -114,9 +123,8 @@ const barOf = (tree: ReactElement): ReactElement => one(withClass(tree, "sticky 
 describe("C6: the dialog", () => {
   it("C1 C6: the dialog's own words read as the frame does", () => {
     const tree = treeOf(EDITED);
-    expect([propsOf(tree).role, propsOf(tree)["aria-label"], classOf(tree)]).toEqual([
-      "dialog", "Edit captions", "fixed inset-0 z-[100] !mt-0 overflow-y-auto bg-background text-zinc-900",
-    ]);
+    const dialog = dialogOf(tree);
+    expect([propsOf(dialog).role, propsOf(dialog)["aria-label"], classOf(dialog)]).toEqual(["dialog", "Edit captions", DIALOG_CLASS]);
     const h1 = one(elementsOf(tree).filter((element) => element.type === "h1"));
     expect(textIn(h1)).toBe(`Edit captions ${DOT} English ${DOT} Supply chains basics`);
     const text = textOf(markupOf(tree));
@@ -233,6 +241,17 @@ describe("C6: the dialog", () => {
     expect(has(li, "grid-cols-[34px_minmax(0,1fr)_minmax(0,1fr)_68px]", "sm:grid-cols-[40px_100px_100px_minmax(0,1fr)_68px]")).toBe(true);
     expect(has(one(elementsOf(li).filter((element) => classOf(element).includes("col-span-4 row-start-2"))), "sm:col-start-4", "sm:row-start-1")).toBe(true);
     expect(has(buttonNamed(tree, "Add a caption"), "h-8", "sm:h-10")).toBe(true);
+  });
+
+  // The lesson list around the wizard is a framer-motion layout list, whose transform, while it re-lays out, held a
+  // fixed dialog inside the list (browser pass ER1-F1). In node there is no body, so FullWindow draws it in place.
+  it("C17 the dialog is drawn through FullWindow, into the page's body, while it loads and once it has its rows", () => {
+    for (const tree of [treeOf(opened(), null), treeOf(EDITED)]) {
+      const dialog = dialogOf(tree);
+      expect([tree.type, dialog.type, propsOf(dialog).role, propsOf(dialog)["aria-label"], classOf(dialog)])
+        .toEqual([FullWindow, "div", "dialog", "Edit captions", DIALOG_CLASS]);
+      expect(markupOf(tree)).toBe(markupOf(dialog));
+    }
   });
 });
 
