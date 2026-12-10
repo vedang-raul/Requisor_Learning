@@ -17,3 +17,9 @@ test-results
 
 # Wake-word speech model, downloaded at build time (scripts/fetch-vosk-model.js)
 public/vosk/
+.gstack/
+
+# Markdown stays on this machine, except README files. Markdown files git
+# already tracks (CHANGELOG.md, CLAUDE.md and others) are not affected.
+*.md
+!README.md
