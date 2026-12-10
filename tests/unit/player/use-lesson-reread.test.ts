@@ -5,8 +5,9 @@
 // renders the component again. The rest of React stays real. Like React's, the stand-in setter
 // skips a value that is the same as the state by Object.is, and it counts the changes it makes, so
 // a test can tell a change from a set that React would skip. Each render names the lesson
-// VideoEmbed shows, since what the hook knows belongs to that lesson (task 4.2.16a). What
-// VideoEmbed does with the hook is video-embed.test.ts's.
+// VideoEmbed shows, since what the hook knows belongs to that lesson (task 4.2.16a), and whether
+// its uploaded player shows (task 4.R-F). What VideoEmbed does with the hook is
+// video-embed.test.ts's, and video-embed-reread.test.ts's with the real hook.
 import type { DependencyList } from "react";
 import { useLessonReread, type LessonRereadHook } from "@/components/lesson/uploaded-video/use-lesson-reread";
 import type { RereadNote } from "@/lib/player/lesson-reread";
@@ -59,10 +60,13 @@ jest.mock("react", () => {
   };
 });
 
-/** One render, for a lesson, of a component that calls the hook: its hooks take their places from the first again. */
-function render(lessonId: string | undefined): LessonRereadHook {
+/**
+ * One render, for a lesson, of a component that calls the hook: its hooks take their places from
+ * the first again. The uploaded player shows only where a test says so.
+ */
+function render(lessonId: string | undefined, showsUploaded = false): LessonRereadHook {
   mockKept.next = 0;
-  return useLessonReread(lessonId);
+  return useLessonReread(lessonId, showsUploaded);
 }
 
 /** What a render knows, without its two functions. */
@@ -181,5 +185,102 @@ describe("useLessonReread", () => {
       { reread: false, dismissed: false },
       { reread: false, dismissed: false },
     ]);
+  });
+
+  // Task 4.R-F (4.R's U1). A catalog reload, on a return to the tab after 30 s or on the
+  // data-changed event (store.tsx), can take the uploaded video off the lesson before any session
+  // is refused, so no markReread comes. VideoEmbed says on every render whether the uploaded player
+  // shows, and the hook keeps which lesson's has shown: once that lesson shows another view, it
+  // reads as re-read. The hook records it during render, as React's "storing information from
+  // previous renders" does, and only when it changes: React renders again at once after each set
+  // made during render, so a set on every render would never settle.
+  it("uploaded, then not uploaded, gives reread without markReread", () => {
+    const shown = [render(LESSON_A, true), render(LESSON_A, true)];
+    const away = [render(LESSON_A, false), render(LESSON_A, false)];
+    expect([...shown, ...away].map(known)).toEqual([
+      { reread: false, dismissed: false },
+      { reread: false, dismissed: false },
+      { reread: true, dismissed: false },
+      { reread: true, dismissed: false },
+    ]);
+    // One set, in the first render the player showed in; none of markReread's.
+    expect(mockKept.set).toEqual([LESSON_A]);
+  });
+
+  // A YouTube, reading or code lesson that never had the uploaded player has nothing to say.
+  it("never uploaded gives none", () => {
+    expect([render(LESSON_A), render(LESSON_A)].map(known)).toEqual([
+      { reread: false, dismissed: false },
+      { reread: false, dismissed: false },
+    ]);
+    expect(mockKept.set).toEqual([]);
+  });
+
+  // What the hook keeps belongs to its lesson (task 4.2.16a): in a component kept across lessons,
+  // A's uploaded player says nothing about B, and going back finds A's as it was. Without a lesson
+  // id, the uploaded player records none, so nothing is said about none.
+  it("another lesson id gives none", () => {
+    render(LESSON_A, true);
+    const other = render(LESSON_B);
+    const back = render(LESSON_A);
+    render(undefined, true);
+    const none = render(undefined);
+    expect([other, back, none].map(known)).toEqual([
+      { reread: false, dismissed: false },
+      { reread: true, dismissed: false },
+      { reread: false, dismissed: false },
+    ]);
+    expect(mockKept.set).toEqual([LESSON_A]);
+  });
+
+  // One lesson's uploaded player is kept, as one lesson of each is: where a mount keeps VideoEmbed
+  // across lessons, the last lesson whose player showed takes the place of the one before, so a
+  // reload that takes B's video off is noted above B, and A's player, shown earlier, says nothing.
+  it("another lesson's uploaded player is recorded in its place", () => {
+    render(LESSON_A, true);
+    render(LESSON_B, true);
+    expect([render(LESSON_B), render(LESSON_A)].map(known)).toEqual([
+      { reread: true, dismissed: false },
+      { reread: false, dismissed: false },
+    ]);
+    expect(mockKept.set).toEqual([LESSON_A, LESSON_B]);
+  });
+
+  // Dismiss hides the note and leaves reread as it is, so VideoEmbed keeps its wrapper and the
+  // lesson under it stays mounted: a remounted YouTube frame would come back empty.
+  it("after Dismiss the wrapper stays", () => {
+    render(LESSON_A, true);
+    render(LESSON_A).dismiss();
+    expect([render(LESSON_A), render(LESSON_A)].map(known)).toEqual([
+      { reread: true, dismissed: true },
+      { reread: true, dismissed: true },
+    ]);
+  });
+
+  // The uploaded player showing again after a Dismiss means the lesson changed since: a reload
+  // brought the video back, and a later one can take it off again. So, as markReread does, the
+  // player's return clears that lesson's Dismiss, once, and the next swap shows the note again. It
+  // runs while the uploaded player shows, which never has the note, so nothing flashes over it.
+  it("the uploaded player again after Dismiss lets the next swap show the note", () => {
+    render(LESSON_A, true);
+    render(LESSON_A).dismiss();
+    const dismissed = render(LESSON_A);
+    render(LESSON_A, true);
+    render(LESSON_A, true);
+    expect([dismissed, render(LESSON_A)].map(known)).toEqual([
+      { reread: true, dismissed: true },
+      { reread: true, dismissed: false },
+    ]);
+    expect(mockKept.set).toEqual([LESSON_A, LESSON_A, null]);
+  });
+
+  // Only the lesson's own player clears its Dismiss (task 4.2.16a): in a component kept across
+  // lessons, B's player leaves A's note hidden above A, which hasn't changed since.
+  it("another lesson's uploaded player leaves a Dismiss as it was", () => {
+    render(LESSON_A, true).markReread();
+    render(LESSON_A).dismiss();
+    render(LESSON_B, true);
+    expect(known(render(LESSON_A))).toEqual({ reread: true, dismissed: true });
+    expect(mockKept.set).toEqual([LESSON_A, LESSON_A, null, LESSON_A, LESSON_B]);
   });
 });

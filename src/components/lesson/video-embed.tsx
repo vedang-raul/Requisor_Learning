@@ -168,10 +168,14 @@ export function VideoEmbed({
     };
   }, [normalizedVideoId, format, lessonId]);
 
-  // P7, "This lesson was updated.", after a refused session (task 4.2.16; D7, D12, D16). Asked for
-  // here with the other hooks, before any branch returns, so every render asks for the same ones;
-  // about this lesson, so a VideoEmbed kept across lessons keeps each one's note to it (task 4.2.16a).
-  const { reread, dismissed, markReread, dismiss } = useLessonReread(lessonId);
+  // P7, "This lesson was updated.", after a refused session (task 4.2.16; D7, D12, D16), or once a
+  // catalog reload took the uploaded video off the lesson (task 4.R-F). Asked for here with the other
+  // hooks, before any branch returns, so every render asks for the same ones; about this lesson, so a
+  // VideoEmbed kept across lessons keeps each one's note to it (task 4.2.16a). showsUploaded is the
+  // uploaded branch's own test, worked out here: that branch comes after the code and reading ones,
+  // so media beside those never counts as the player.
+  const showsUploaded = format !== "code-tutorial" && format !== "reading" && media?.status === "ready" && Boolean(lessonId);
+  const { reread, dismissed, markReread, dismiss } = useLessonReread(lessonId, showsUploaded);
   const wrapper = useRef<HTMLDivElement>(null);
 
   /**
@@ -179,9 +183,10 @@ export function VideoEmbed({
    * player shows or the lesson was read again; otherwise as it is. The uploaded player has the
    * wrapper from the start, so the re-read its refusal starts changes nothing above it, and React
    * never remounts it, which would ask for a session again (security review F2c part 2, note 1).
-   * After a re-read the wrapper stays while that lesson shows, through Dismiss too, so the lesson
-   * under the note isn't remounted either: a remounted YouTube frame would come back empty. Where a
-   * mount keeps VideoEmbed across lessons, a lesson switch can add or drop the wrapper, and the
+   * After a re-read, including a reload that took the uploaded player off, the wrapper the player
+   * had stays while that lesson shows, through Dismiss too, so the lesson under the note isn't
+   * remounted either: a remounted YouTube frame would come back empty. Where a mount keeps
+   * VideoEmbed across lessons, a lesson switch can add or drop the wrapper, and the
    * YouTube effect, which runs again for each lesson, fills the new frame. The region is always in
    * the wrapper, so screen readers announce the note when it comes (D7); it shows only where
    * rereadNoteShown says. Dismiss hides it and moves focus to the wrapper, since the button that had
@@ -268,8 +273,10 @@ export function VideoEmbed({
   // A ready one comes with the placeholder id (lesson-video-mask.ts), so this goes before the
   // placeholder. media goes through as the catalog holds it: a copy would be a new object on each
   // render, which UploadedVideo takes for a changed video, so any render would end a re-read early
-  // (security review F2b, follow-up for 4.2.15).
-  if (media?.status === "ready" && lessonId) {
+  // (security review F2b, follow-up for 4.2.15). Its test is showsUploaded, worked out above the
+  // hooks (task 4.R-F), so the hook and this branch can't disagree; media and lessonId are named
+  // again only for the types. A branch added above this one must leave its format out of it too.
+  if (showsUploaded && media && lessonId) {
     // Keyed by the lesson, so a lesson switch remounts the player wherever VideoEmbed is mounted,
     // not only where the page keys it; a lesson id never changes on a catalog reload, so no reload
     // remounts it (security review F2c part 3a, note 1; F2b, note 1). The wrapper has no key.

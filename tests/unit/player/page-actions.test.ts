@@ -263,7 +263,7 @@ describe("reloadPage", () => {
 });
 
 describe("posterUrl", () => {
-  /** A session as readPlaybackSession lets it through: the poster route's path, and 16 hex characters. */
+  /** A session as readPlaybackSession lets it through: the poster route's path, and 16 hex characters for the version and the edit. */
   const SESSION: PlaybackSession = {
     src: PLAYLIST_SRC,
     poster: "/api/media/lessons/intro-course-lesson-1/poster/",
@@ -273,10 +273,18 @@ describe("posterUrl", () => {
     edit: "a1b2c3d4e5f60718",
   };
 
-  it("adds the version to the poster path", () => {
-    expect(posterUrl(SESSION)).toBe("/api/media/lessons/intro-course-lesson-1/poster/?v=0123456789abcdef");
-    // A new version changes the attribute, so the browser fetches the new poster (D14).
-    expect(posterUrl({ ...SESSION, version: "fedcba9876543210" })).toBe("/api/media/lessons/intro-course-lesson-1/poster/?v=fedcba9876543210");
+  // The poster follows the render, not the version (task 4.R-F): each render picks its own poster
+  // (reconcile.ts), and a tutor's edit keeps the version and changes only the edit (playback-links.ts).
+  it("?v= is the session's edit", () => {
+    expect(posterUrl(SESSION)).toBe("/api/media/lessons/intro-course-lesson-1/poster/?v=a1b2c3d4e5f60718");
+    // The version takes no part: a session that differs only there gives the very same URL.
+    const otherVersion: PlaybackSession = { ...SESSION, version: "fedcba9876543210" };
+    expect(posterUrl(otherVersion)).toBe(posterUrl(SESSION));
+  });
+
+  // A new render changes the attribute, so the browser fetches its poster instead of keeping the old one (D14).
+  it("the same version with another edit gives another URL", () => {
+    expect(posterUrl({ ...SESSION, edit: "8171605f4e3d2c1b" })).toBe("/api/media/lessons/intro-course-lesson-1/poster/?v=8171605f4e3d2c1b");
   });
 
   it("gives no poster without one", () => {

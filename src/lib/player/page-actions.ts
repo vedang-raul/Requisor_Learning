@@ -1,8 +1,8 @@
 // What the lesson player does to the page around the video (plan task 4.2.9): it leaves full
 // screen for a new version (D7), moves focus without scrolling (D16), reloads the page after an
-// error the boundary caught (D9), signs in again with a full page load (D13) and adds the version
-// to the poster's path (D14). Each helper takes the document, element or window it acts on, so the
-// tests hand it stand-ins: Jest runs in node, with no DOM. No React here, and nothing logs (D14).
+// error the boundary caught (D9), signs in again with a full page load (D13) and adds the render's
+// edit to the poster's path (D14). Each helper takes the document, element or window it acts on,
+// so the tests hand it stand-ins: Jest runs in node, with no DOM. No React here, and nothing logs (D14).
 import { rememberAfterSignIn } from "@/lib/navigation/after-sign-in";
 import type { PlaybackSession } from "./playback-session";
 
@@ -86,14 +86,17 @@ export function reloadPage(win: ReloadWindow): void {
 }
 
 /**
- * The poster's URL, with the session's version in the query (D14): a new version changes the
- * attribute, so the browser fetches the new poster instead of keeping the old one. The poster route
- * reads only its path, so the query changes nothing there (fact 8). No poster gives undefined,
+ * The poster's URL, with the session's edit in the query (D14): the poster follows the render, not
+ * the version (task 4.R-F). Each render picks its own poster, and a tutor's edit keeps the version
+ * and changes only the edit, so another render changes the attribute and the browser fetches its
+ * poster instead of keeping the old render's frame, which may be one the tutor cut. The video element
+ * stays across rebuilds, so the old frame would show before play and during each renewal. The poster
+ * route reads only its path, so the query changes nothing there (fact 8). No poster gives undefined,
  * which HlsPlayer's optional poster prop takes as none. readPlaybackSession lets through only a
- * poster path with no query and a version of 16 hex characters, so nothing needs encoding.
+ * poster path with no query and an edit of 16 lowercase hex characters, so nothing needs encoding.
  */
-export function posterUrl(session: Pick<PlaybackSession, "poster" | "version">): string | undefined {
-  return session.poster === null ? undefined : `${session.poster}?v=${session.version}`;
+export function posterUrl(session: Pick<PlaybackSession, "poster" | "edit">): string | undefined {
+  return session.poster === null ? undefined : `${session.poster}?v=${session.edit}`;
 }
 
 /**

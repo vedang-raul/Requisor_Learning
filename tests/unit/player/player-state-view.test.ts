@@ -6,11 +6,12 @@
 // one look, so the loading view no longer carries dim, which a new type test pins. It also renamed
 // the first test, whose look no longer depends on the poster: "dimmed over a known poster" became
 // "the same look with or without a poster". Task 5.1d added the caption tracks the view hands on.
+// Task 4.R-F put the render's edit in the poster's ?v=, in place of the version.
 import { posterUrl } from "@/lib/player/page-actions";
 import type { PlayerError } from "@/lib/player/playback-errors";
 import { initialPlayerState, playerReducer, viewOf, type OverlayView } from "@/lib/player/player-state";
 import {
-  CAPTIONS, DUE, NEW_VERSION, OPENED, POSTER, SERVER_NOW, VERSION, answer, idle, ok, okAt, refused, renewing, report, run, session, watching,
+  CAPTIONS, DUE, EDIT, NEW_EDIT, NEW_VERSION, OPENED, POSTER, SERVER_NOW, answer, idle, ok, okAt, refused, renewing, report, run, session, watching,
 } from "./fixtures/player-state-fixtures";
 
 describe("the player's state machine", () => {
@@ -33,7 +34,7 @@ describe("the player's state machine", () => {
       // poster gets the very look a render with one gets (task 4.2.10b).
       const noPoster = run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null })), { type: "slow" });
       const withPoster = run(answered, { type: "slow" });
-      expect([viewOf(noPoster).poster, viewOf(withPoster).poster]).toEqual([undefined, `${POSTER}?v=${VERSION}`]);
+      expect([viewOf(noPoster).poster, viewOf(withPoster).poster]).toEqual([undefined, `${POSTER}?v=${EDIT}`]);
       expect([viewOf(noPoster).overlay, viewOf(withPoster).overlay]).toEqual([{ kind: "loading", slow: true }, { kind: "loading", slow: true }]);
       // A renewal refused with 404 re-reads over the poster the player already has, with the player
       // still mounted and its box on show, so a re-read doesn't take the learner out of full screen (D5).
@@ -42,7 +43,7 @@ describe("the player's state machine", () => {
         overlay: { kind: "loading", slow: false },
         videoHidden: false,
         showPlayer: true,
-        poster: `${POSTER}?v=${VERSION}`,
+        poster: `${POSTER}?v=${EDIT}`,
         captions: [],
         note: null,
         retryReloads: false,
@@ -84,13 +85,22 @@ describe("the player's state machine", () => {
       const first = session();
       const answered = viewOf(playerReducer(initialPlayerState(), answer(1, ok(first, SERVER_NOW))));
       expect(answered).toMatchObject({ showPlayer: true, poster: posterUrl(first) });
-      expect(answered.poster).toBe(`${POSTER}?v=${VERSION}`);
+      expect(answered.poster).toBe(`${POSTER}?v=${EDIT}`);
       // A render with no poster gives none.
       const noPoster = viewOf(playerReducer(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));
       expect(noPoster).toMatchObject({ showPlayer: true, poster: undefined });
-      // A new version's poster comes with its own version.
-      const replaced = viewOf(playerReducer(renewing(), answer(2, okAt(DUE, { version: NEW_VERSION }), DUE)));
-      expect(replaced.poster).toBe(`${POSTER}?v=${NEW_VERSION}`);
+      // A new version's poster comes with its render's edit: a new video is a new render too.
+      const replaced = viewOf(playerReducer(renewing(), answer(2, okAt(DUE, { version: NEW_VERSION, edit: NEW_EDIT }), DUE)));
+      expect(replaced.poster).toBe(`${POSTER}?v=${NEW_EDIT}`);
+    });
+
+    // Task 4.R-F (4.R's S1): a tutor's edit keeps the version and brings another edit, and each render
+    // picks its own poster, so the attribute changes and the browser fetches the new frame (D14). A
+    // ?v= of the version would keep the old render's frame, maybe one the tutor cut, on the page.
+    it("the same version with a new edit changes the poster", () => {
+      const edited = playerReducer(renewing(), answer(2, okAt(DUE, { edit: NEW_EDIT }), DUE));
+      expect([edited.session?.version, edited.editedNote]).toEqual([renewing().session?.version, true]);
+      expect([viewOf(renewing()).poster, viewOf(edited).poster]).toEqual([`${POSTER}?v=${EDIT}`, `${POSTER}?v=${NEW_EDIT}`]);
     });
 
     // Every loading look dims (task 4.2.10b), so nothing may come to read a dim again. The check is

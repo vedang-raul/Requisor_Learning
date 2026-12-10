@@ -26,7 +26,7 @@ type HlsPlayerProps = {
   readonly playback: Playback | null;
   /** The one object the container shares with every hls.js instance (D6); passed on, never read here. */
   readonly link: PlayerLink;
-  /** The poster's URL with the session's version (D14), or none. */
+  /** The poster's URL with the session's edit (D14), which follows the render, not the version; or none. */
   readonly poster?: string;
   /** The lesson's title, used as the video's accessible name. */
   readonly title: string;

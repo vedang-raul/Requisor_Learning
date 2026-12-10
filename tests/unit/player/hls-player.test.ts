@@ -24,8 +24,9 @@ const mockedHls = Hls as unknown as jest.Mock & { readonly isSupported: jest.Moc
 const PLAYBACK: Playback = { src: PLAYLIST_SRC, resume: "start" };
 // A server render runs no effect, so nothing here reaches the link.
 const LINK: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
-// A poster as posterUrl (page-actions.ts) builds it: the poster route's path and the session's version.
-const POSTER = "/api/media/lessons/lesson-1/poster/?v=0123456789abcdef";
+// A poster as posterUrl (page-actions.ts) builds it: the poster route's path and the session's edit,
+// which follows the render, not the version (task 4.R-F).
+const POSTER = "/api/media/lessons/lesson-1/poster/?v=a1b2c3d4e5f60718";
 
 const render = (poster?: string, playback: Playback | null = PLAYBACK, captions: readonly SessionCaption[] = []): string =>
   renderToStaticMarkup(createElement(HlsPlayer, { playback, link: LINK, poster, title: "Week 1: Welcome", captions }));

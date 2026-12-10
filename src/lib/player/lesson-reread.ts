@@ -50,22 +50,28 @@ export function guardedLessonReread(): LessonReread {
 /** The page's one re-read, at module scope: no remount of the player resets its guard, only a page load. */
 export const requestLessonReread: LessonReread = guardedLessonReread();
 
-// P7's note, "This lesson was updated." (task 4.2.16; mock P7, D7), once the lesson is read again.
+// P7's note, "This lesson was updated." (task 4.2.16; mock P7, D7), once the lesson is read again after a
+// refused session, or once a catalog reload took its uploaded video off (task 4.R-F).
 
 /** What VideoEmbed shows for a lesson, one name for each of its branches. */
 export type LessonView = "code" | "reading" | "uploaded" | "placeholder" | "youtube";
 
-/** Whether the lesson was read again after a refused session, and whether its note was dismissed since. */
+/**
+ * Whether the lesson was read again after a refused session, or a catalog reload took its uploaded video
+ * off (task 4.R-F), and whether its note was dismissed since.
+ */
 export type RereadNote = { readonly reread: boolean; readonly dismissed: boolean };
 
-// The note goes above a lesson that the re-read turned into a YouTube video, a reading or code
-// (mock P7 a and b). The placeholder's own words already say the video is gone, and the uploaded
-// player has its own notes and errors: P4 a shows there when the lesson still has its video (D12).
+// The note goes above a lesson that the re-read, or the reload that took its uploaded video off, turned
+// into a YouTube video, a reading or code (mock P7 a and b). The placeholder's own words already say the
+// video is gone, and the uploaded player has its own notes and errors: P4 a shows there when the lesson
+// still has its video (D12).
 const NOTED_VIEWS: readonly LessonView[] = ["youtube", "reading", "code"];
 
 /**
  * Whether the note shows above the lesson, from the branch VideoEmbed renders and what
- * useLessonReread knows: only after a re-read, until Dismiss, and only above the views named above.
+ * useLessonReread knows: only after a re-read or a reload that took the uploaded video off, until
+ * Dismiss, and only above the views named above.
  */
 export function rereadNoteShown(view: LessonView, note: RereadNote): boolean {
   return note.reread && !note.dismissed && NOTED_VIEWS.includes(view);

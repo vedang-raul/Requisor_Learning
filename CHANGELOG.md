@@ -52,13 +52,13 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   video is replaced while someone watches, it starts again from the beginning with the note "This
   video was updated, so it starts from the beginning."; if the tutor edits the video while someone
   watches, it carries on at the same moment with the note "The tutor edited this video, so some
-  parts may have moved."; if it can't play, a plain message says
-  why, with one button to try again or sign in, and when the video waits for fresh playback links
-  that don't come within 20 seconds, it shows that message instead of spinning for ever; if it
-  can no longer play because the lesson itself changed, it shows what the lesson is now, with the
-  note "This lesson was updated." above a YouTube video, reading or code lesson. On iPhones older
-  than iOS 17.1 it plays in Safari's own player. Playback needs the media pipeline on
-  (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right now. No
+  parts may have moved."; if it can't play, a plain message says why, with one button to try again
+  or sign in, and when a playing video waits for fresh playback links, or for new ones after a
+  refusal, and they don't come within 20 seconds, it shows that message instead of spinning for
+  ever; if it can no longer play because the lesson itself changed, it shows what the lesson is
+  now, with the note "This lesson was updated." above a YouTube video, reading or code lesson. On
+  iPhones older than iOS 17.1 it plays in Safari's own player. Playback needs the media pipeline
+  on (`MEDIA_PIPELINE`); with it off, such a lesson says videos aren't available right now. No
   database change.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
@@ -113,12 +113,13 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   who may watch a lesson gets a playback session for its uploaded video, then its poster, HLS
   playlists and decryption key from three more routes. The playlists sit behind a short-lived
   signed link for that person, lesson and video, and their segment links never outlast it; the key
-  goes only to the same signed-in person. Once a video is replaced or removed, its old links stop
-  working. Each route has its own limit per minute, and the playlist route a lower one for each
-  quality's playlist than for the master playlist. Browsers and proxies never store sessions,
-  playlists or keys; the server signs each quality's playlist once per signed link and reuses it
-  until that link expires. Every session goes into the media audit log, and log lines never hold
-  a link, a token or a key.
+  goes only to the same signed-in person. Once a video is replaced or removed, its playlists and
+  key are refused at once; someone already watching may keep seeing the old video until their
+  player next renews its links, within the signed link's life (10 minutes by default). Each route
+  has its own limit per minute, and the playlist route a lower one for each quality's playlist
+  than for the master playlist. Browsers and proxies never store sessions, playlists or keys; the
+  server signs each quality's playlist once per signed link and reuses it until that link expires.
+  Every session goes into the media audit log, and log lines never hold a link, a token or a key.
   With the pipeline off the routes answer 503. In any production build (`NODE_ENV` production),
   the live site included, they answer 503 even with it on, until per-account limits on video
   processing exist, and the server log names `MEDIA_PIPELINE`; elsewhere they work only on a

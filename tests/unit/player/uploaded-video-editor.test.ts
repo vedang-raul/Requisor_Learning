@@ -17,7 +17,7 @@ import {
 } from "@/lib/player/player-effects";
 import { initialPlayerState, type PlayerAction, type PlayerState } from "@/lib/player/player-state";
 import type { ClockReading } from "@/lib/player/renewal";
-import { CAPTIONS, DUE, OPENED, POSTER, VERSION, answer, okAt, refused, renewing, report, run, watching } from "./fixtures/player-state-fixtures";
+import { CAPTIONS, DUE, EDIT, OPENED, POSTER, answer, okAt, refused, renewing, report, run, watching } from "./fixtures/player-state-fixtures";
 
 type AskedEffect = { readonly effect: EffectCallback; readonly deps?: DependencyList };
 type Ref = { current: unknown };
@@ -89,7 +89,7 @@ const TITLE = "Week 1: Welcome";
 // Frozen, as a course read gives it (lesson-video-mask.ts), and one object, as the editor keeps it.
 const MEDIA: LessonMedia = Object.freeze({ status: "ready", hasCaptions: false });
 const PROPS: Props = { lessonId: LESSON_ID, title: TITLE, media: MEDIA };
-const POSTER_NOW = `${POSTER}?v=${VERSION}`;
+const POSTER_NOW = `${POSTER}?v=${EDIT}`;
 // The editor's preview track: a Blob URL of the edits as typed.
 const PREVIEW: SessionCaption = Object.freeze({ language: "en", label: "English", src: "blob:http://localhost:3000/0b0e5d4c-7a1f-4a57-9c1e-2f6d3b8a9c10" });
 

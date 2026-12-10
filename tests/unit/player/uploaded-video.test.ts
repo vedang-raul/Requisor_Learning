@@ -26,7 +26,7 @@ import { initialPlayerState, playerReducer, viewOf, type PlayerAction, type Play
 import { PLAYER_WORDS } from "@/lib/player/player-words";
 import type { ClockReading } from "@/lib/player/renewal";
 import {
-  CAPTIONS, DUE, NEW_VERSION, NOT_YET_DUE, OPENED, POSTER, SECOND, STOPPED_INSTANCE, VERSION,
+  CAPTIONS, DUE, EDIT, NEW_EDIT, NEW_VERSION, NOT_YET_DUE, OPENED, POSTER, SECOND, STOPPED_INSTANCE,
   after, answer, idle, okAt, refusal, refused, renewing, report, rereading, run, watching,
 } from "./fixtures/player-state-fixtures";
 
@@ -116,7 +116,7 @@ const FRAME = "overflow-hidden rounded-2xl border border-zinc-200 bg-black shado
 const FRAME_OPEN = `<div tabindex="-1" class="${FRAME}">`;
 // The silent black box that holds the video's place before the first session.
 const BLACK_BOX = '<div aria-hidden="true" class="aspect-video w-full bg-black"></div>';
-const POSTER_NOW = `${POSTER}?v=${VERSION}`;
+const POSTER_NOW = `${POSTER}?v=${EDIT}`;
 const playerMarkup = (poster: string): string => `<video data-stand-in="player" poster="${poster}" aria-label="${TITLE}"></video>`;
 
 // The reports that lead to each error from idle: unsupported, a 503, a 429 and a 401 (D3).
@@ -133,8 +133,8 @@ const failedWith = (error: PlayerError): PlayerState => run(idle(), report(ERROR
 const failedFirst = (): PlayerState => run(initialPlayerState(), answer(1, refused(503))); // An error before any session.
 // The renewal came back 404 while the video played: the lesson is read again, with the player still there.
 const rereadingWithSession = (): PlayerState => run(renewing(), answer(2, refused(404), DUE));
-// The renewal brought a new version: the note shows, and the page leaves full screen (D7).
-const replaced = (): PlayerState => run(renewing(), answer(2, okAt(DUE, { version: NEW_VERSION }), DUE));
+// The renewal brought a new version, a new render with its own edit: the note shows, and the page leaves full screen (D7).
+const replaced = (): PlayerState => run(renewing(), answer(2, okAt(DUE, { version: NEW_VERSION, edit: NEW_EDIT }), DUE));
 // Then an error and Try again: a new mountKey, and a request out.
 const retriedAfterReplace = (): PlayerState => run(replaced(), report({ kind: "ready" }), report({ kind: "unsupported" }), { type: "retry" });
 const caughtFromIdle = (): PlayerState => run(idle(), { type: "caught" });
@@ -460,9 +460,9 @@ describe("UploadedVideo", () => {
     // Without a poster, none: the video shows black until it plays.
     mount(run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));
     expect(playerOf(renderOnce().tree).poster).toBeUndefined();
-    // A new version's poster carries the new version, so the browser fetches the new poster (D14).
+    // A new version's poster carries its render's edit, so the browser fetches the new poster (D14, task 4.R-F).
     mount(replaced());
-    expect(playerOf(renderOnce().tree).poster).toBe(`${POSTER}?v=${NEW_VERSION}`);
+    expect(playerOf(renderOnce().tree).poster).toBe(`${POSTER}?v=${NEW_EDIT}`);
   });
 
   it("the frame has tabIndex -1", () => {

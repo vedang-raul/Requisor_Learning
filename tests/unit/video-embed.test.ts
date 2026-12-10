@@ -516,13 +516,17 @@ describe("VideoEmbed after a refused session", () => {
   // Task 4.2.16a (4.2.16's review S2): the hook keeps the note's state by lesson, so VideoEmbed asks
   // it about its own lesson on every render, whatever the branch; without a lesson id, about none.
   // Every branch, each lesson with an id of its own, so an id chosen by format, body or branch shows:
-  // a reading asked about no lesson would never show the note a re-read brought (P7 b).
+  // a reading asked about no lesson would never show the note a re-read brought (P7 b). Since task
+  // 4.R-F each call also says whether the uploaded player shows: only lesson-0, the one with media.
   it("VideoEmbed asks useLessonReread about its own lesson id", () => {
     const hook = jest.mocked(useLessonReread);
     hook.mockClear();
     const lessons = [UPLOADED, ...OTHER_BRANCHES].map((lesson, index) => ({ ...lesson, lessonId: `lesson-${index}` }));
     [...lessons, { ...YOUTUBE, lessonId: undefined }].forEach((lesson) => renderOf(lesson));
-    expect(hook.mock.calls).toStrictEqual([...lessons.map(({ lessonId }) => [lessonId]), [undefined]]);
+    expect(hook.mock.calls).toStrictEqual([
+      ...lessons.map(({ lessonId }, index) => [lessonId, index === 0]),
+      [undefined, false],
+    ]);
   });
 
   // The hook makes markReread and dismiss for the lesson it is asked about (task 4.2.16a), and the
