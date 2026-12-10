@@ -3,10 +3,12 @@
 // real change. Every state and event handed in is deep-frozen first, so a change made in place
 // throws instead of passing. 3.2d1 adds a Retry's restart, Cancel upload's discard, OK on an end
 // card, a lesson read at once, and a new start dropping the lesson's ended uploads. 3.2d2 follows a
-// Try again's render until a read sent since the request shows it settled.
+// Try again's render until a read sent since the request shows it settled. 3.2e-F1 keeps a stop's or
+// an abort's unreported parts beside done, until a run starts or the upload is cancelled.
 import type { PartRecord } from "@/lib/media/parts";
 import type { UserState } from "@/lib/types";
 import type { LessonStatus, PendingUpload, RunOutcome, UploadsEvent, UploadsState } from "@/lib/uploads/types";
+import { progressLine } from "@/lib/uploads/upload-words";
 import {
   applyUploadsEvent, emptyUploads, lessonsToRead, LIMIT_WAIT_MS, nextReadAt, POLL_MS, uploadsOwnerOf,
 } from "@/lib/uploads/uploads-store";
@@ -62,6 +64,8 @@ const STOPPED: RunOutcome = { kind: "stopped", why: "network", reason: "rate_lim
 const CANCELED: RunOutcome = { kind: "canceled", done: [PART_2] };
 // The connection dropped with part 1 held: Retry carries on from its 600 bytes.
 const OFFLINE: RunOutcome = { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART_1] };
+// The same stop with part 2 stored too, which no call reported.
+const OFFLINE_UNREPORTED: RunOutcome = { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART_1], unreported: [PART_2] };
 const WRONG_STATE: RunOutcome = { kind: "refused", reason: "wrong_state", rejectReason: null, httpStatus: 409, done: [] };
 
 const restarted = (at: number, assetId = ASSET): UploadsEvent => ({ type: "restarted", assetId, at });
@@ -266,7 +270,7 @@ describe("the uploads store", () => {
     const again = apply(stopped, restarted(T + 9000));
     // Sending again, with no failure, from the 600 bytes the server holds, and timed from the Retry.
     expect(again.uploads[ASSET]).toEqual({
-      ...stopped.uploads[ASSET], state: "sending", failure: null, startBytes: 600, uploadedBytes: 600, startedAt: T + 9000,
+      ...stopped.uploads[ASSET], state: "sending", failure: null, startBytes: 600, uploadedBytes: 600, startedAt: T + 9000, unreported: [],
     });
     // The parts stay, for the next run to carry on from, and the lesson is read while it sends again.
     expect(again.uploads[ASSET].done).toEqual([PART_1]);
@@ -288,7 +292,7 @@ describe("the uploads store", () => {
     for (const base of bases) {
       const before = watchedAndRead(base);
       const after = apply(before, discarded(T + 2000));
-      expect(after.uploads[ASSET]).toEqual({ ...before.uploads[ASSET], state: "canceled", failure: null });
+      expect(after.uploads[ASSET]).toEqual({ ...before.uploads[ASSET], state: "canceled", failure: null, unreported: [] });
       // The lesson is read at once, so the tab shows what the server holds after the DELETE.
       expect(after.lessons[LESSON]).toEqual({ ...before.lessons[LESSON], nextReadAt: T + 2000 });
       expect(lessonsToRead(after, T + 2000, NONE)).toEqual([LESSON]);
@@ -297,6 +301,35 @@ describe("the uploads store", () => {
     const followed = applyAll(emptyUploads(), started(), finished(UPLOADED, T + 1000));
     expect(nextReadAt(followed, NONE)).toBe(T + 1000);
     expect(nextReadAt(apply(followed, discarded(T + 2000)), NONE)).toBeNull();
+  });
+
+  it("(f) The layers: the store keeps unreported with done at a stop or an abort, and clears it when a run starts or the upload is cancelled", () => {
+    // A stop and an abort keep the parts S3 holds that the server isn't known to have beside done, for a Retry or a
+    // resume to hand on.
+    const kept = applyAll(sending(), progressed(800), finished(OFFLINE_UNREPORTED, T + 1000));
+    expect(kept.uploads[ASSET]).toMatchObject({ state: "stopped", uploadedBytes: 800, done: [PART_1], unreported: [PART_2] });
+    const aborted: RunOutcome = { kind: "canceled", done: [PART_2], unreported: [PART_1] };
+    expect(apply(sending(), finished(aborted)).uploads[ASSET]).toMatchObject({ state: "canceled", done: [PART_2], unreported: [PART_1] });
+    // A new upload has none, and a refusal, which nothing carries on, keeps none.
+    expect([sending().uploads[ASSET].unreported, apply(sending(), finished(REFUSED)).uploads[ASSET].unreported]).toEqual([undefined, []]);
+    // A Retry's run starts with none, as the controller hands the list to the run, which reports it first. The bar
+    // still starts from done's bytes alone, the server's share (decision 6), while the run's own start counts part 2's
+    // bytes too, as its first report will. An upload that completes holds none.
+    const again = apply(kept, restarted(T + 9000));
+    expect(again.uploads[ASSET]).toMatchObject({ state: "sending", startBytes: 1000, uploadedBytes: 600, done: [PART_1], unreported: [] });
+    expect(apply(again, finished(UPLOADED, T + 9500)).uploads[ASSET]).toMatchObject({ state: "uploaded", unreported: [] });
+    // Cancel upload clears it.
+    expect(apply(kept, discarded(T + 2000)).uploads[ASSET]).toMatchObject({ state: "canceled", done: [PART_1], unreported: [] });
+  });
+
+  it("after a Retry that hands on unreported parts, U2's time left counts only the bytes the run sends", () => {
+    // A 10 000-byte file stops with part 1 recorded and part 2 unreported. The Retry's run counts both from its first
+    // report, so 5 seconds on nothing new has gone up and no time shows. A minute on it has sent 500 bytes: 8500 left at
+    // that speed is 17 minutes, where counting part 2 as sent would say 9.
+    const upload = { assetId: ASSET, lessonId: LESSON, fileName: "lecture.mp4", sizeBytes: 10_000, source: "file" } as const;
+    const retried = applyAll(emptyUploads(), { type: "started", upload, at: T }, finished(OFFLINE_UNREPORTED), restarted(T + 9000), progressed(1000));
+    expect(progressLine(retried.uploads[ASSET], T + 14_000)).toMatch(/^10% .* 1 MB of 1 MB$/);
+    expect(progressLine(apply(retried, progressed(1500)).uploads[ASSET], T + 69_000)).toMatch(/^15% .* about 17 minutes left$/);
   });
 
   it("discarded for an asset with no entry only makes the lesson due", () => {

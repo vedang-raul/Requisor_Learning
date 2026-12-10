@@ -6,141 +6,22 @@
 // two routes and a blob that holds no bytes. Each run starts at time 0, and random() is 0 unless a
 // test gives its own, so every pause is the shortest one: 500, 1000, 2000, 4000, 8000, then 15 000 ms.
 import {
-  CALL_LIMIT_MS, MAX_ATTEMPTS, MAX_RATE_WAIT_MS, PARTS_IN_FLIGHT, REPORTS_PER_CALL, STALL_MS, URL_FRESH_MS, URLS_PER_CALL,
-  retryDelayMs, uploadParts, type FetchFn, type PartUpload, type UploadLocks, type UploadOutcome, type UploadProgress,
-  type UploadRoutes, type UploadTimers, type UploaderEnv,
+  CALL_LIMIT_MS, MAX_ATTEMPTS, MAX_RATE_WAIT_MS, PARTS_IN_FLIGHT, REPORTS_PER_CALL, STALL_MS, URL_FRESH_MS,
+  URLS_PER_CALL, retryDelayMs, uploadParts, type FetchFn, type PartUpload, type UploadLocks, type UploadProgress,
+  type UploadRoutes, type UploadTimers,
 } from "@/lib/media/part-uploader";
 import { partPlan, type PartRecord } from "@/lib/media/parts";
 import { UUID_RULE } from "@/lib/media/rules";
 import { isRefusalOf, thrownBy } from "./fixtures/errors";
 import {
-  COMPLETE_URL, FAILED, PARTS_URL, afterTicks, answered, bareTimers, brokenBody, etagOf, fakeBlob, fakeLocks, fakeRouter,
-  fakeRoutes, fakeTransport, json, randomInTurn, refused, stalledBody, stored, type FakeLocks, type PutCall, type PutResponder,
-  type RouteCall, type RouteHandler, type RouteReply, type Transport,
+  COMPLETE_URL, FAILED, PARTS_URL, afterTicks, answered, brokenBody, fakeBlob, fakeLocks, json, randomInTurn, refused,
+  stalledBody, stored, type RouteCall, type RouteHandler, type Transport,
 } from "./fixtures/part-uploader";
 import { ASSET, MIB } from "./fixtures/uploads";
-
-// S3's smallest part, so a plan of many parts stays small. No test allocates the bytes.
-const PART = 5 * MIB;
-const COMPLETED: UploadOutcome = { kind: "completed", status: "processing" };
-
-const settle = (): Promise<void> => jest.advanceTimersByTimeAsync(0);
-const advance = (ms: number): Promise<void> => jest.advanceTimersByTimeAsync(ms);
-
-/** A part the server already recorded, with a bare ETag, as the resume read gives one. */
-const doneAt = (partNumber: number, size = PART): PartRecord => ({ partNumber, etag: `done-${partNumber}`, size });
-
-/** The report the uploader sends for a PUT that stored answered. */
-const reportOf = (put: PutCall): PartRecord => ({ partNumber: put.partNumber, etag: etagOf(put), size: PART });
-
-type Stop = { readonly done?: readonly PartRecord[]; readonly httpStatus?: number | null; readonly retryAfterMs?: number | null; readonly rejectReason?: string | null };
-
-const stopped = (reason: string, fields: Stop = {}): unknown =>
-  ({ kind: "stopped", reason, done: [], retryAfterMs: null, rejectReason: null, httpStatus: null, ...fields });
-
-/** A 429 as rate-limit.ts builds one, with the Retry-After given. */
-const tooMany = (retryAfter?: string): Response =>
-  json(429, { error: "Too many requests. Please wait a moment before trying again." }, retryAfter === undefined ? {} : { "Retry-After": retryAfter });
-
-type Turn = RouteReply | "route" | ((call: RouteCall) => RouteReply);
-
-/** A route handler that gives each call the next answer in turn, then the route's own answers. */
-function inTurn(...turns: readonly Turn[]): RouteHandler {
-  let index = 0;
-  return (call, own) => {
-    const turn = turns[index] ?? "route";
-    index += 1;
-    if (turn === "route") return own();
-    return typeof turn === "function" ? turn(call) : turn;
-  };
-}
-
-/** Settles every open PUT with S3's 200, over and over, until no PUT is left open. */
-async function answerOpen(transport: Transport): Promise<void> {
-  for (let open = transport.open(); open.length > 0; open = transport.open()) {
-    open.forEach((put) => put.settle(stored(put)));
-    await settle();
-  }
-}
-
-/** Reads the outcome without waiting for it: undefined while the run is out, { threw } for a rejection. */
-function resultOf(promise: Promise<UploadOutcome>): () => unknown {
-  let result: unknown;
-  void promise.then(
-    (settled) => {
-      result = settled;
-    },
-    (error: unknown) => {
-      result = { threw: error };
-    },
-  );
-  return () => result;
-}
-
-type Options = {
-  /** How many parts, 1 when not given. */
-  readonly parts?: number;
-  /** The last part's size, PART when not given. */
-  readonly lastPart?: number;
-  readonly done?: readonly PartRecord[];
-  readonly onParts?: RouteHandler;
-  readonly onComplete?: RouteHandler;
-  readonly respond?: PutResponder;
-  readonly holdAborts?: boolean;
-  /** A free lock when not given; null for a browser without Web Locks. */
-  readonly locks?: FakeLocks | null;
-  readonly onProgress?: (progress: UploadProgress) => void;
-  /** Aborts the caller's signal before the run starts. */
-  readonly abortFirst?: boolean;
-  /** env.random, () => 0 when not given. */
-  readonly random?: () => number;
-  /** env.now, the global clock when not given. */
-  readonly now?: () => number;
-};
-
-/** One upload's inputs: the plan, the stand-ins and the run's own arguments. */
-function inputs(options: Options = {}) {
-  const count = options.parts ?? 1;
-  const sizeBytes = (count - 1) * PART + (options.lastPart ?? PART);
-  const plan = partPlan(sizeBytes, { partSize: PART, maxParts: 10_000, maxBytes: sizeBytes });
-  const router = fakeRouter(plan, { parts: options.onParts, complete: options.onComplete }, options.done);
-  const transport = fakeTransport(options.respond, { holdAborts: options.holdAborts });
-  const blob = fakeBlob(sizeBytes);
-  const locks = options.locks === undefined ? fakeLocks() : options.locks;
-  const routes = fakeRoutes();
-  const caller = new AbortController();
-  const events: UploadProgress[] = [];
-  const upload: PartUpload = { assetId: ASSET, blob, sizeBytes, partSize: PART, maxParts: 10_000, done: options.done ?? [] };
-  const env: UploaderEnv<unknown> = {
-    fetchFn: router.fetchFn, putPart: transport.putPart, locks: locks === null ? null : locks.locks, timers: bareTimers(),
-    now: options.now ?? (() => Date.now()), random: options.random ?? (() => 0),
-  };
-  const onProgress = options.onProgress ?? ((progress: UploadProgress): void => {
-    events.push(progress);
-  });
-  return { plan, sizeBytes, router, transport, blob, locks, routes, caller, events, upload, env, onProgress };
-}
-
-/** Starts one upload at time 0 and returns its stand-ins, with a reader for its outcome. */
-function start(options: Options = {}) {
-  jest.setSystemTime(0);
-  const pieces = inputs(options);
-  const { upload, routes, env, caller, onProgress } = pieces;
-  if (options.abortFirst === true) caller.abort();
-  const promise = uploadParts({ upload, routes, env, signal: caller.signal, onProgress });
-  return { ...pieces, promise, outcome: resultOf(promise) };
-}
-
-const rejectionOf = (promise: Promise<unknown>): Promise<unknown> => promise.then(() => undefined, (error: unknown) => error);
-const isIllegal = (call: () => unknown): boolean => {
-  const error = thrownBy(call);
-  return error instanceof TypeError && error.message === "Illegal invocation";
-};
-const numbersOf = (call: RouteCall, field: "reports" | "want"): readonly number[] => {
-  const list = (call.body as Readonly<Record<string, readonly unknown[]>>)[field];
-  return list.map((item) => (typeof item === "number" ? item : (item as PartRecord).partNumber));
-};
-const range = (from: number, to: number): readonly number[] => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+import {
+  PART, COMPLETED, settle, advance, doneAt, reportOf, storedOn, storedBy, heldAt, stopped, listsOf, tooMany, inTurn,
+  answerOpen, resultOf, type Options, inputs, start, rejectionOf, isIllegal, numbersOf, range,
+} from "./fixtures/part-uploader-run";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -165,7 +46,7 @@ describe("uploadParts", () => {
       [{ partSize: 4 * MIB }, {}, planned(two, 4 * MIB, 10_000), "exactly"],
       [{ maxParts: 1 }, {}, planned(two, PART, 1), "exactly"],
       [{ sizeBytes: 0, blob: fakeBlob(0) }, {}, planned(0, PART, 10_000), "exactly"],
-      [{ done: {} as unknown as PartRecord[] }, {}, "upload.done", "names"],
+      [{ done: {} as unknown as PartRecord[] }, {}, "upload.done must be an array of the parts the server has recorded", "exactly"],
       [{ done: [doneAt(3)] }, {}, "upload.done[0]", "names"],
       [{ done: [{ ...doneAt(1), partNumber: 1.5 }] }, {}, "upload.done[0]", "names"],
       [{ done: [{ ...doneAt(1), partNumber: "1" as unknown as number }] }, {}, "upload.done[0]", "names"],
@@ -269,9 +150,16 @@ describe("uploadParts", () => {
       onParts: inTurn("route", "route", "route", "route", refused(401)),
     });
     await advance(3500);
-    expect(refusedDrain.outcome()).toEqual(stopped("signed_out", { httpStatus: 401 }));
+    // S3 holds all 23, and no call recorded a report, so every part is unreported: none would be sent again.
+    const held = storedBy(refusedDrain.transport);
+    expect([held.map((part) => part.partNumber), refusedDrain.outcome()]).toEqual([range(1, 23), stopped("signed_out", { httpStatus: 401, unreported: held })]);
     const drainCalls = refusedDrain.router.of("parts");
     expect([drainCalls.length, numbersOf(drainCalls[4], "reports"), refusedDrain.router.of("complete")]).toEqual([5, range(1, 16), []]);
+    // A Retry from there sends nothing, and the 23 take two calls: 16 in the drain, then the other 7 in complete.
+    const retry = start({ parts: 23, ...listsOf(refusedDrain.outcome()) });
+    await settle();
+    expect([retry.outcome(), retry.transport.puts, retry.router.calls.map((call) => [call.route, numbersOf(call, "reports")])])
+      .toEqual([COMPLETED, [], [["parts", range(1, 16)], ["complete", range(17, 23)]]]);
   });
 
   it("complete only after every part, with the pending reports", async () => {
@@ -363,7 +251,9 @@ describe("uploadParts", () => {
       await settle();
       races.push([ticks, race.outcome(), race.transport.open().map((put) => put.partNumber), jest.getTimerCount()]);
     }
-    expect(races).toEqual(range(0, 6).map((ticks) => [ticks, stopped("storage_refused", { httpStatus: 401 }), [], 0]));
+    // Part 1's 200 lands first each time, so S3 holds it, and no call has reported it.
+    const refusal = stopped("storage_refused", { httpStatus: 401, unreported: [storedOn(1, 1)] });
+    expect(races).toEqual(range(0, 6).map((ticks) => [ticks, refusal, [], 0]));
   });
 
   it("etag_missing", async () => {
@@ -576,7 +466,9 @@ describe("uploadParts", () => {
     for (const route of ["parts", "complete"] as const) {
       const run = start(route === "parts" ? { onParts: () => tooMany("61") } : { onComplete: () => tooMany("3600") });
       await settle();
-      expect(run.outcome()).toEqual(stopped("rate_limited", { httpStatus: 429, retryAfterMs: route === "parts" ? 61_000 : 3_600_000 }));
+      // Stopped at complete, S3 holds the one part, which only complete reported.
+      const left = route === "parts" ? { retryAfterMs: 61_000, unreported: [] } : { retryAfterMs: 3_600_000, unreported: [storedOn(1, 1)] };
+      expect(run.outcome()).toEqual(stopped("rate_limited", { httpStatus: 429, ...left }));
       expect(run.router.of(route).length).toBe(1);
       expect(jest.getTimerCount()).toBe(0);
     }
@@ -599,36 +491,49 @@ describe("uploadParts", () => {
       expect([httpStatus, run.outcome()]).toEqual([httpStatus, stopped(reason, { httpStatus, rejectReason })]);
       expect([run.router.calls.length, run.transport.puts.length]).toEqual([1, 0]);
     }
-    // The second call carries reports. Refused, they never join done.
+    // The second call carries reports. Refused, they never join done: they stay unreported instead
+    // (3.2e-F1), so no part S3 holds is lost. "(c) A failed parts call" below pins the whole list.
+    const reportsOf = (call: RouteCall): readonly PartRecord[] => (call.body as { readonly reports: readonly PartRecord[] }).reports;
     const refusedLater = start({ parts: 12, done: [doneAt(12)], onParts: inTurn("route", refused(401)) });
     await settle();
-    expect(numbersOf(refusedLater.router.of("parts")[1], "reports").length).toBeGreaterThan(0);
-    expect(refusedLater.outcome()).toEqual(stopped("signed_out", { httpStatus: 401, done: [doneAt(12)] }));
+    const refusedReports = reportsOf(refusedLater.router.of("parts")[1]);
+    const refusedLists = listsOf(refusedLater.outcome());
+    expect(refusedReports.length).toBeGreaterThan(0);
+    expect(refusedLater.outcome()).toEqual(stopped("signed_out", { httpStatus: 401, done: [doneAt(12)], unreported: refusedLists.unreported }));
+    expect(refusedLists.unreported).toEqual(expect.arrayContaining([...refusedReports]));
     // Nor when its 200 isn't the signed parts: such an answer may come from something between the
     // tab and the route, such as a captive portal, so nothing shows that the route recorded them.
     const malformedLater = start({ parts: 12, done: [doneAt(12)], onParts: inTurn("route", json(200, { parts: [] })) });
     await settle();
-    expect(numbersOf(malformedLater.router.of("parts")[1], "reports").length).toBeGreaterThan(0);
-    expect(malformedLater.outcome()).toEqual(stopped("unexpected", { httpStatus: 200, done: [doneAt(12)] }));
+    const malformedReports = reportsOf(malformedLater.router.of("parts")[1]);
+    const malformedLists = listsOf(malformedLater.outcome());
+    expect(malformedReports.length).toBeGreaterThan(0);
+    expect(malformedLater.outcome()).toEqual(stopped("unexpected", { httpStatus: 200, done: [doneAt(12)], unreported: malformedLists.unreported }));
+    expect(malformedLists.unreported).toEqual(expect.arrayContaining([...malformedReports]));
     // Answered, they do. Complete's never do: an upload already past S3 records none (complete/route.ts:188).
+    // They stay unreported.
     const answeredLater = start({ parts: 12, done: [doneAt(12)], onComplete: () => refused(409, "replaced") });
     await settle();
-    const carried = (answeredLater.router.of("parts")[1].body as { readonly reports: readonly PartRecord[] }).reports;
+    const carried = reportsOf(answeredLater.router.of("parts")[1]);
     expect(carried.length).toBeGreaterThan(0);
-    expect(answeredLater.outcome()).toEqual(stopped("replaced", { httpStatus: 409, done: [...carried, doneAt(12)] }));
+    expect(answeredLater.outcome()).toEqual(stopped("replaced", {
+      httpStatus: 409, done: [...carried, doneAt(12)], unreported: reportsOf(answeredLater.router.of("complete")[0]),
+    }));
   });
 
   it("complete's answers", async () => {
+    // S3 holds the one part, and only complete reported it, so a stop leaves it unreported.
+    const unreported = [storedOn(1, 1)];
     const table: ReadonlyArray<readonly [Response, unknown]> = [
       ...["uploaded", "processing", "ready", "failed", "quarantined"].map((status) => [json(200, { status }), { kind: "completed", status }] as const),
-      [json(200, { status: "rejected", reason: "wrong_file_type" }), stopped("rejected", { httpStatus: 200, rejectReason: "wrong_file_type" })],
-      [json(200, { status: "rejected" }), stopped("rejected", { httpStatus: 200 })],
-      [json(200, { status: "deleting" }), stopped("upload_gone", { httpStatus: 200 })],
-      [json(200, { status: "deleted" }), stopped("upload_gone", { httpStatus: 200 })],
-      [json(200, { status: "uploading" }), stopped("unexpected", { httpStatus: 200 })],
-      [new Response("done", { status: 200 }), stopped("unexpected", { httpStatus: 200 })],
-      [refused(409, "replaced"), stopped("replaced", { httpStatus: 409 })],
-      [refused(409, "upload_gone"), stopped("upload_gone", { httpStatus: 409 })],
+      [json(200, { status: "rejected", reason: "wrong_file_type" }), stopped("rejected", { httpStatus: 200, rejectReason: "wrong_file_type", unreported })],
+      [json(200, { status: "rejected" }), stopped("rejected", { httpStatus: 200, unreported })],
+      [json(200, { status: "deleting" }), stopped("upload_gone", { httpStatus: 200, unreported })],
+      [json(200, { status: "deleted" }), stopped("upload_gone", { httpStatus: 200, unreported })],
+      [json(200, { status: "uploading" }), stopped("unexpected", { httpStatus: 200, unreported })],
+      [new Response("done", { status: 200 }), stopped("unexpected", { httpStatus: 200, unreported })],
+      [refused(409, "replaced"), stopped("replaced", { httpStatus: 409, unreported })],
+      [refused(409, "upload_gone"), stopped("upload_gone", { httpStatus: 409, unreported })],
     ];
     for (const [answer, outcome] of table) {
       const run = start({ onComplete: () => answer });
@@ -691,8 +596,11 @@ describe("uploadParts", () => {
     for (const locks of [null, fakeLocks()]) {
       const broken = start({ parts: 9, locks, random: () => { throw new Error("random() broke."); }, onComplete: () => refused(503) });
       await settle();
-      const carried = (broken.router.of("parts")[1].body as { readonly reports: readonly PartRecord[] }).reports;
-      expect([locks === null, carried.length > 0, broken.outcome()]).toEqual([locks === null, true, stopped("unexpected", { done: carried })]);
+      const [carried, completing] = [broken.router.of("parts")[1], broken.router.of("complete")[0]]
+        .map((call) => (call.body as { readonly reports: readonly PartRecord[] }).reports);
+      // Complete's own reports, which no 200 recorded, stay unreported.
+      const outcome = stopped("unexpected", { done: carried, unreported: completing });
+      expect([locks === null, carried.length > 0, broken.outcome()]).toEqual([locks === null, true, outcome]);
       expect([broken.router.of("complete").length, broken.locks?.held() ?? false]).toEqual([1, false]);
     }
   });
@@ -701,13 +609,13 @@ describe("uploadParts", () => {
     // Already aborted: answered before the lock, with the done parts sorted.
     const early = start({ parts: 3, done: [doneAt(3), doneAt(1)], abortFirst: true });
     await settle();
-    expect(early.outcome()).toEqual({ kind: "aborted", done: [doneAt(1), doneAt(3)] });
+    expect(early.outcome()).toEqual({ kind: "aborted", done: [doneAt(1), doneAt(3)], unreported: [] });
     expect([early.locks?.requests, early.router.calls, early.events]).toEqual([[], [], []]);
     // Aborted while the lock is being granted: the run ends inside the lock before it sends anything.
     const granting = start({ parts: 3, done: [doneAt(2)] });
     granting.caller.abort();
     await settle();
-    expect(granting.outcome()).toEqual({ kind: "aborted", done: [doneAt(2)] });
+    expect(granting.outcome()).toEqual({ kind: "aborted", done: [doneAt(2)], unreported: [] });
     expect([granting.locks?.requests.length, granting.router.calls, granting.transport.puts, granting.events]).toEqual([1, [], [], []]);
     // While PUTs run: each is aborted, and the outcome waits until every one has settled.
     const run = start({ parts: 6, respond: () => "hold", holdAborts: true });
@@ -721,7 +629,7 @@ describe("uploadParts", () => {
     expect([run.transport.puts.map((put) => put.signal.aborted), run.outcome()]).toEqual([[true, true, true], undefined]);
     run.transport.releaseAborts();
     await settle();
-    expect(run.outcome()).toEqual({ kind: "aborted", done: [] });
+    expect(run.outcome()).toEqual({ kind: "aborted", done: [], unreported: [] });
     expect(run.transport.open()).toEqual([]);
     // No complete, never a DELETE, and no progress after the abort.
     expect(run.router.calls.map((call) => [call.route, call.init.method])).toEqual([["parts", "POST"]]);
@@ -730,18 +638,18 @@ describe("uploadParts", () => {
     expect(removed.mock.calls).toStrictEqual([["abort", added.mock.calls[0][1]]]);
     expect(jest.getTimerCount()).toBe(0);
     // During a parts call, during complete and during a pause, it ends at once: the call out is
-    // aborted, and no timer is left.
-    const moments: ReadonlyArray<readonly [Options, readonly (readonly [string | null, boolean])[]]> = [
-      [{ onParts: () => "hold" }, [["parts", true]]],
-      [{ onComplete: () => "hold" }, [["parts", false], ["complete", true]]],
-      [{ respond: () => FAILED }, [["parts", false]]],
+    // aborted, and no timer is left. During complete, S3 holds the part that only complete reported.
+    const moments: ReadonlyArray<readonly [Options, readonly (readonly [string | null, boolean])[], readonly PartRecord[]]> = [
+      [{ onParts: () => "hold" }, [["parts", true]], []],
+      [{ onComplete: () => "hold" }, [["parts", false], ["complete", true]], [storedOn(1, 1)]],
+      [{ respond: () => FAILED }, [["parts", false]], []],
     ];
-    for (const [options, calls] of moments) {
+    for (const [options, calls, unreported] of moments) {
       const paused = start(options);
       await settle();
       paused.caller.abort();
       await settle();
-      expect(paused.outcome()).toEqual({ kind: "aborted", done: [] });
+      expect(paused.outcome()).toEqual({ kind: "aborted", done: [], unreported });
       expect(paused.router.calls.map((call) => [call.route, call.init.signal?.aborted])).toEqual(calls);
       expect(jest.getTimerCount()).toBe(0);
     }

@@ -7,6 +7,8 @@
 // settles each upload and holds the hooks it was given; run-upload.test.ts covers the real one.
 // 3.2d1 adds Retry, which runs a stopped upload's kept job again from the parts the server holds,
 // Cancel upload's DELETE, which the controller sends before it aborts the run, and OK on an end card.
+// 3.2e-F1: Retry also hands the run the parts S3 holds that no call reported.
+import type { PartRecord } from "@/lib/media/parts";
 import { createUpload as realCreateUpload } from "@/lib/uploads/run-upload";
 import type { CreateRefusal, CreateResult, PendingUpload, RunOutcome, RunUpload, StartResult } from "@/lib/uploads/types";
 import { CREATE_LIMIT_MS, createUploadsController, PROGRESS_MS, READ_LIMIT_MS } from "@/lib/uploads/uploads-controller";
@@ -604,6 +606,33 @@ describe("the uploads controller", () => {
     expect(signedOut.controller.retry(ASSET)).toBe(true);
     expect([signedOut.sends.length, signedOut.sends[1].done]).toEqual([2, []]);
     signedOut.controller.dispose();
+  });
+
+  it("(f) The layers: Retry hands the run the stop's unreported parts, which the entry keeps until then", async () => {
+    const { controller, sends, runner } = setUp();
+    await controller.start(JOB);
+    const calls = jest.mocked(runner.sendUpload).mock.calls;
+    // A new upload's first run: S3 holds no part yet.
+    expect(calls[0][4]).toEqual([]);
+    const second: PartRecord = { partNumber: 2, etag: "4e5f6a7b", size: 1000 };
+    sends[0].end({ kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done: [PART], unreported: [second] });
+    await settle();
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "stopped", done: [PART], unreported: [second] });
+    expect(controller.retry(ASSET)).toBe(true);
+    // The Retry's run gets both lists, so it reports part 2 rather than sending it again. The entry holds none while
+    // the run sends, and the bar starts from done's bytes alone (decision 6); the time left counts from both lists'
+    // bytes, which the run counts from its first report.
+    expect([sends[1].done, calls[1][4]]).toEqual([[PART], [second]]);
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "sending", startBytes: 2000, uploadedBytes: 1000, unreported: [] });
+    controller.dispose();
+    // A stop that leaves the list out, which means none, hands the run an empty one.
+    const bare = setUp();
+    await bare.controller.start(JOB);
+    bare.sends[0].end(STOPPED);
+    await settle();
+    expect(bare.controller.retry(ASSET)).toBe(true);
+    expect(jest.mocked(bare.runner.sendUpload).mock.calls[1][4]).toEqual([]);
+    bare.controller.dispose();
   });
 
   it("Cancel upload and dispose stop a Retry's run, not the stopped one before it", async () => {

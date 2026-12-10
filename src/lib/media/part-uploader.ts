@@ -39,6 +39,11 @@ export type PartUpload = {
   readonly partSize: number;
   readonly maxParts: number;
   readonly done: readonly PartRecord[];
+  /**
+   * The parts S3 holds that no call reported, as an earlier run's outcome hands them back: none is sent again, and
+   * the first calls report them, 16 a call. None when left out, as for a new upload.
+   */
+  readonly unreported?: readonly PartRecord[];
 };
 
 /**
@@ -74,16 +79,20 @@ export type UploadRun<Id> = {
  * How a run ended. done is what the server is known to have recorded, sorted: the parts done at
  * the start, and the reports of every parts call whose 200 held the signed parts it asked for. A
  * 200 that doesn't stops the run as unexpected, and its reports stay out of done. It is safe to
- * pass back as done.
+ * pass back as done. unreported is every other part the run knows S3 holds, sorted: those given as
+ * unreported and those S3 answered 200 for since, less any in done. So the reports a call took but
+ * got no record of, complete's among them, are never lost, and passed back as unreported none is
+ * sent again (3.2e-F1).
  */
 export type UploadOutcome =
   | { readonly kind: "completed"; readonly status: CompletedStatus }
   | { readonly kind: "busy" }
-  | { readonly kind: "aborted"; readonly done: readonly PartRecord[] }
+  | { readonly kind: "aborted"; readonly done: readonly PartRecord[]; readonly unreported: readonly PartRecord[] }
   | {
       readonly kind: "stopped";
       readonly reason: StopReason;
       readonly done: readonly PartRecord[];
+      readonly unreported: readonly PartRecord[];
       readonly retryAfterMs: number | null;
       readonly rejectReason: string | null;
       readonly httpStatus: number | null;
@@ -95,10 +104,11 @@ type Ending =
   | { readonly kind: "aborted" }
   | { readonly kind: "stopped"; readonly stop: CallStop };
 
-/** The run's arguments, checked: the plan, the done parts copied and the two route paths. */
+/** The run's arguments, checked: the plan, the done and unreported parts copied and the two route paths. */
 type Checked = {
   readonly plan: readonly PlannedPart[];
   readonly done: readonly PartRecord[];
+  readonly unreported: readonly PartRecord[];
   readonly partsUrl: string;
   readonly completeUrl: string;
 };
@@ -134,14 +144,15 @@ function doneRecordOf(value: unknown, field: string, sizes: ReadonlyMap<number, 
   return Object.freeze({ partNumber, etag, size });
 }
 
-function checkDone(value: unknown, plan: readonly PlannedPart[]): readonly PartRecord[] {
-  if (!Array.isArray(value)) throw new TypeError("upload.done must be an array of the parts the server has recorded");
+/** Checks upload.done or upload.unreported, both by the same rules; what names what the list holds. */
+function checkParts(value: unknown, field: string, what: string, plan: readonly PlannedPart[]): readonly PartRecord[] {
+  if (!Array.isArray(value)) throw new TypeError(`${field} must be an array of ${what}`);
   const sizes = new Map(plan.map((part): [number, number] => [part.partNumber, part.size]));
-  const records = value.map((item: unknown, index) => doneRecordOf(item, `upload.done[${index}]`, sizes));
+  const records = value.map((item: unknown, index) => doneRecordOf(item, `${field}[${index}]`, sizes));
   // Built from the end, the map keeps each part number's earliest index.
   const earliest = new Map(records.map((record, index): [number, number] => [record.partNumber, index]).reverse());
   const repeat = records.findIndex((record, index) => earliest.get(record.partNumber) !== index);
-  if (repeat !== -1) throw new TypeError(`upload.done[${repeat}] must be a part on the plan, at its planned size, listed once`);
+  if (repeat !== -1) throw new TypeError(`${field}[${repeat}] must be a part on the plan, at its planned size, listed once`);
   return Object.freeze(records);
 }
 
@@ -159,16 +170,28 @@ function checkRun<Id>({ upload, routes }: UploadRun<Id>): Checked {
     throw new TypeError("upload.blob must be a Blob of upload.sizeBytes bytes");
   }
   const plan = partPlan(upload.sizeBytes, { partSize: upload.partSize, maxParts: upload.maxParts, maxBytes: upload.sizeBytes });
-  const done = checkDone(upload.done, plan);
+  const done = checkParts(upload.done, "upload.done", "the parts the server has recorded", plan);
+  // Left out, it is none; null is refused, as it is for done.
+  const { unreported = [] } = upload;
+  const held = checkParts(unreported, "upload.unreported", "the parts S3 holds that no call reported", plan);
+  // Both lists come from one outcome, which never puts a part in both, so a part in both counts as done.
+  const recorded = new Set(done.map((part) => part.partNumber));
   const partsUrl = routePath(routes, "partsUrl", upload.assetId);
-  return { plan, done, partsUrl, completeUrl: routePath(routes, "completeUrl", upload.assetId) };
+  return {
+    plan, done, unreported: held.filter((part) => !recorded.has(part.partNumber)), partsUrl,
+    completeUrl: routePath(routes, "completeUrl", upload.assetId),
+  };
 }
 
-function outcomeOf(ending: Ending, recorded: readonly PartRecord[]): UploadOutcome {
+/** The outcome, from what the server recorded and every part S3 holds that done lacked at the start. */
+function outcomeOf(ending: Ending, recorded: readonly PartRecord[], held: readonly PartRecord[]): UploadOutcome {
   if (ending.kind === "completed") return { kind: "completed", status: ending.status };
-  if (ending.kind === "aborted") return { kind: "aborted", done: sorted(recorded) };
+  // Recorded wins: a part a call reported and the server recorded is done, never unreported too.
+  const numbers = new Set(recorded.map((part) => part.partNumber));
+  const unreported = sorted(held.filter((part) => !numbers.has(part.partNumber)));
+  if (ending.kind === "aborted") return { kind: "aborted", done: sorted(recorded), unreported };
   const { reason, retryAfterMs, rejectReason, httpStatus } = ending.stop;
-  return { kind: "stopped", reason, done: sorted(recorded), retryAfterMs, rejectReason, httpStatus };
+  return { kind: "stopped", reason, done: sorted(recorded), unreported, retryAfterMs, rejectReason, httpStatus };
 }
 
 /** What complete's answer ends the run with. When the run has ended already, its first ending stands. */
@@ -195,7 +218,13 @@ class PartRun<Id> {
   private readonly urls = new Map<number, HeldUrl>();
   private recorded: readonly PartRecord[];
   /** Parts S3 stored that no call has reported yet. */
-  private pending: readonly PartRecord[] = [];
+  private pending: readonly PartRecord[];
+  /**
+   * Every part S3 holds that done lacked at the start: the unreported parts, then each part S3 stores. A call takes
+   * reports out of pending, so the outcome's unreported is worked out from this, and a report no call got recorded
+   * is never lost.
+   */
+  private held: readonly PartRecord[];
   private confirmedBytes: number;
   /** Every part before it is confirmed or held by a lane, since a lane keeps its part to the end. */
   private cursor = 0;
@@ -205,9 +234,13 @@ class PartRun<Id> {
   constructor(private readonly run: UploadRun<Id>, private readonly checked: Checked) {
     const { fetchFn, timers, random } = run.env;
     this.calls = { fetchFn, timers, random, signal: this.controller.signal };
-    this.confirmed = new Set(checked.done.map((part) => part.partNumber));
+    // S3 holds the unreported parts too: no lane sends them, progress counts them, and the first calls report them.
+    const onS3 = [...checked.done, ...checked.unreported];
+    this.confirmed = new Set(onS3.map((part) => part.partNumber));
     this.recorded = checked.done;
-    this.confirmedBytes = checked.done.reduce((sum, part) => sum + part.size, 0);
+    this.pending = checked.unreported;
+    this.held = checked.unreported;
+    this.confirmedBytes = onS3.reduce((sum, part) => sum + part.size, 0);
   }
 
   async start(): Promise<UploadOutcome> {
@@ -220,7 +253,7 @@ class PartRun<Id> {
       // The caller may have aborted while the lock was being granted.
       if (signal.aborted) onAbort();
       this.emit();
-      return outcomeOf(await this.work(), this.recorded);
+      return outcomeOf(await this.work(), this.recorded, this.held);
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
@@ -333,7 +366,9 @@ class PartRun<Id> {
     this.confirmed.add(part.partNumber);
     this.urls.delete(part.partNumber);
     this.confirmedBytes += part.size;
-    this.pending = [...this.pending, { partNumber: part.partNumber, etag, size: part.size }];
+    const record: PartRecord = { partNumber: part.partNumber, etag, size: part.size };
+    this.pending = [...this.pending, record];
+    this.held = [...this.held, record];
     this.emit();
   }
 
@@ -445,7 +480,7 @@ class PartRun<Id> {
  */
 export async function uploadParts<Id>(run: UploadRun<Id>): Promise<UploadOutcome> {
   const checked = checkRun(run);
-  if (run.signal.aborted) return { kind: "aborted", done: sorted(checked.done) };
+  if (run.signal.aborted) return { kind: "aborted", done: sorted(checked.done), unreported: sorted(checked.unreported) };
   // Those Safari versions have no navigator.locks, though the DOM types say it is always there, so
   // a caller that leaves out its ?? null passes undefined: that runs without a lock as well.
   const locks = run.env.locks ?? null;
@@ -454,6 +489,9 @@ export async function uploadParts<Id>(run: UploadRun<Id>): Promise<UploadOutcome
     return await locks.request(`media-upload:${run.upload.assetId}`, { ifAvailable: true },
       (lock) => (lock === null ? BUSY : new PartRun(run, checked).start()));
   } catch {
-    return { kind: "stopped", reason: "unexpected", done: sorted(checked.done), retryAfterMs: null, rejectReason: null, httpStatus: null };
+    return {
+      kind: "stopped", reason: "unexpected", done: sorted(checked.done), unreported: sorted(checked.unreported),
+      retryAfterMs: null, rejectReason: null, httpStatus: null,
+    };
   }
 }

@@ -120,6 +120,8 @@ export type PutCall = {
   /** Ends the PUT with the answer, once; later calls change nothing. */
   readonly settle: (answer: PutAnswer) => void;
   readonly settled: () => boolean;
+  /** The answer the PUT settled with, or null while it is out, so a test can tell which parts S3 stored. */
+  readonly answer: () => PutAnswer | null;
 };
 
 /** Decides each PUT's answer as it starts, or holds it for the test to settle. */
@@ -165,6 +167,7 @@ export function fakeTransport(respond: PutResponder = stored, options: { readonl
     return new Promise<PutAnswer>((resolve) => {
       const [, part, sig] = PART_URL.exec(url) ?? [];
       let done = false;
+      let settledWith: PutAnswer | null = null;
       const put: PutCall = {
         url, partNumber: Number(part), sig: Number(sig), body, signal, startedAt: Date.now(),
         attempt: puts.filter((earlier) => earlier.partNumber === Number(part)).length + 1,
@@ -172,9 +175,11 @@ export function fakeTransport(respond: PutResponder = stored, options: { readonl
         settle: (answer) => {
           if (done) return;
           done = true;
+          settledWith = answer;
           resolve(answer);
         },
         settled: () => done,
+        answer: () => settledWith,
       };
       puts.push(put);
       maxInFlight = Math.max(maxInFlight, open().length);

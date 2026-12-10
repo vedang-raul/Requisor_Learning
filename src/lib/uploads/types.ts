@@ -12,7 +12,8 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // the store follows until a read shows them settled. 5.1g adds the live video's id and its caption
 // part, which the captions area reads. E2d adds the live video's new version, edited and canEdit, the
 // length a video had before a new version this tab saw go live, and Make the new version. 5.3d adds each
-// caption file's source and the automatic captions' part.
+// caption file's source and the automatic captions' part. 3.2e-F1 adds unreported, the parts S3 holds that
+// no call reported, which a stop or an abort keeps so a Retry or a resume reports them rather than sending them again.
 
 /** Where a caption file came from: a tutor's upload or save, or Amazon Transcribe (the status route's CaptionEntry.source, 5.3b). */
 export type CaptionSource = "upload" | "transcribe";
@@ -150,8 +151,10 @@ export type StopWhy = "network" | "signed_out" | "locked" | "paused";
 
 /**
  * How an upload ended, as the provider keeps it. Each end but uploaded carries done, the parts the
- * server is known to hold (3.1's done, sorted and safe to pass back). reason is null only for a
- * lock another tab holds. No server text: the callers choose the words.
+ * server is known to hold (3.1's done, sorted and safe to pass back). A stop and a cancel carry
+ * unreported as well, 3.1's list of the parts S3 holds that the server isn't known to have, which a
+ * Retry or a resume hands back so none is sent again; left out, there are none. reason is null only
+ * for a lock another tab holds. No server text: the callers choose the words.
  */
 export type RunOutcome =
   | { readonly kind: "uploaded" }
@@ -168,8 +171,9 @@ export type RunOutcome =
       readonly reason: StopReason | null;
       readonly retryAfterMs: number | null;
       readonly done: readonly PartRecord[];
+      readonly unreported?: readonly PartRecord[];
     }
-  | { readonly kind: "canceled"; readonly done: readonly PartRecord[] };
+  | { readonly kind: "canceled"; readonly done: readonly PartRecord[]; readonly unreported?: readonly PartRecord[] };
 
 /** The part of fetch the provider uses: the same shape as 3.1's FetchFn (upload-answers.ts:44), with a copy of its own. */
 export type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
@@ -182,10 +186,15 @@ export type RunHooks = {
   readonly onProgress: (uploadedBytes: number) => void;
 };
 
-/** run-upload.ts, which the provider loads with import() at the first start. done is the parts the server holds: [] for a new upload. */
+/**
+ * run-upload.ts, which the provider loads with import() at the first start. done is the parts the server holds, and
+ * unreported the parts S3 holds that the server isn't known to have: [] and [] for a new upload.
+ */
 export type RunUpload = {
   createUpload(job: StartJob, io: { readonly fetch: FetchFn; readonly signal: AbortSignal }): Promise<CreateResult>;
-  sendUpload(created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[]): Promise<RunOutcome>;
+  sendUpload(
+    created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[], unreported: readonly PartRecord[],
+  ): Promise<RunOutcome>;
 };
 
 /** What the controller reaches the world through; the browser's are browserUploadsDependencies(). */
@@ -207,8 +216,12 @@ export type UploadFailure =
 
 /**
  * One upload this tab started. done is the parts the server is known to hold: [] until the first run
- * ends, and a Retry keeps its stop's done while it runs. startBytes and startedAt are when the current
- * run began: 0 bytes for a new upload, the done parts' bytes for a Retry.
+ * ends, and a Retry keeps its stop's done while it runs. unreported is the parts S3 holds that the
+ * server isn't known to have: kept with done when a run stops or is aborted, for a Retry or a resume to
+ * hand on, and cleared when a run starts or a Cancel goes through; left out, there are none. Only done
+ * counts toward what the server holds. startBytes and startedAt are when the current run began: 0 bytes
+ * for a new upload, and for a Retry the bytes of its done and unreported parts, which the run counts from
+ * its first report, while uploadedBytes starts from done's alone.
  */
 export type UploadEntry = {
   readonly assetId: string;
@@ -221,6 +234,7 @@ export type UploadEntry = {
   readonly startBytes: number;
   readonly failure: UploadFailure | null;
   readonly done: readonly PartRecord[];
+  readonly unreported?: readonly PartRecord[];
   readonly startedAt: number;
   readonly uploadedAt: number | null;
 };

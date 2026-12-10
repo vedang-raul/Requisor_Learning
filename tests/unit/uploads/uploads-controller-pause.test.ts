@@ -2,7 +2,9 @@
 // lesson's sending upload, with no DELETE and its job kept, and coming back carries it on from the parts the server
 // holds. The stand-ins are the controller tests' own, shared through fixtures/controller.ts, and the clock is Jest's.
 // The stand-in runner does not end a run when its signal aborts: each test ends it as run-upload would, canceled with
-// the parts the server holds.
+// the parts the server holds. 3.2e-F1: the paused stop keeps the parts S3 holds that no call reported, and resume hands
+// them to the run.
+import type { PartRecord } from "@/lib/media/parts";
 import { anyUploadSending } from "@/lib/uploads/leave-warning";
 import type { RunOutcome } from "@/lib/uploads/types";
 import { ASSET, FILE, JOB, LESSON, OTHER_ASSET, OTHER_LESSON, PART, STOPPED, T, holdDeletes, settle, setUp } from "./fixtures/controller";
@@ -69,6 +71,25 @@ describe("pausing and resuming a lesson's upload, in the uploads controller", ()
     second.end({ kind: "uploaded" });
     await settle();
     expect(controller.getSnapshot().uploads[ASSET].state).toBe("uploaded");
+    controller.dispose();
+  });
+
+  it("(f) The layers: a paused stop keeps the aborted run's unreported parts, and resume hands them to the run", async () => {
+    const { controller, sends, runner } = setUp();
+    await controller.start(JOB);
+    await settle();
+    controller.pause(LESSON);
+    // run-upload ends the aborted run canceled, with both lists.
+    const second: PartRecord = { partNumber: 2, etag: "4e5f6a7b", size: 1000 };
+    sends[0].end({ kind: "canceled", done: [PART], unreported: [second] });
+    await settle();
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "stopped", failure: PAUSED_STOP, done: [PART], unreported: [second] });
+    controller.resume(LESSON);
+    // The resumed run gets both, so it reports part 2 rather than sending it again. Its bar starts from the server's
+    // share, and its time left from both lists' bytes, which the run counts from its first report.
+    const calls = jest.mocked(runner.sendUpload).mock.calls;
+    expect([sends.length, sends[1].done, calls[1][4]]).toEqual([2, [PART], [second]]);
+    expect(controller.getSnapshot().uploads[ASSET]).toMatchObject({ state: "sending", startBytes: 2000, uploadedBytes: 1000, unreported: [] });
     controller.dispose();
   });
 

@@ -11,7 +11,8 @@ import type {
 // Retry's restart, Cancel upload's discard, OK on an end card, and a lesson read at once. 3.2d2 follows
 // a Try again's render, reading its lesson until a read sent since the request shows it settled. E2d
 // follows a new version of the live video the same way, until a read shows none being made, and keeps
-// the length the video had before a new version this tab saw go live.
+// the length the video had before a new version this tab saw go live. 3.2e-F1 keeps a stop's or an
+// abort's unreported parts beside done, for a Retry or a resume to hand on, until a run starts or a Cancel.
 
 /** How often each lesson is read at most (the status route's comment, route.ts:24). */
 export const POLL_MS = 5_000;
@@ -58,12 +59,20 @@ function started(state: UploadsState, event: Extract<UploadsEvent, { type: "star
   });
 }
 
-/** Retry: a stopped upload sends again, from the bytes of the parts the server holds, timed from the Retry. Any other is left as it is. */
+/**
+ * Retry: a stopped upload sends again, from the bytes of the parts the server holds, timed from the Retry. The run
+ * counts the unreported parts too from its first report, so its start does, and the time left (U2, R2) counts only
+ * what it sends. Any other is left as it is.
+ */
 function restarted(state: UploadsState, event: Extract<UploadsEvent, { type: "restarted" }>): UploadsState {
   const entry = own(state.uploads, event.assetId);
   if (entry?.state !== "stopped") return state;
   const held = entry.done.reduce((sum, part) => sum + part.size, 0);
-  return withUpload(state, { ...entry, state: "sending", failure: null, startBytes: held, uploadedBytes: held, startedAt: event.at });
+  const onS3 = (entry.unreported ?? []).reduce((sum, part) => sum + part.size, held);
+  // The controller hands the run the stop's unreported parts, which the run reports first, so the entry keeps none.
+  return withUpload(state, {
+    ...entry, state: "sending", failure: null, startBytes: onS3, uploadedBytes: held, startedAt: event.at, unreported: [],
+  });
 }
 
 /**
@@ -72,7 +81,7 @@ function restarted(state: UploadsState, event: Extract<UploadsEvent, { type: "re
  */
 function discarded(state: UploadsState, event: Extract<UploadsEvent, { type: "discarded" }>): UploadsState {
   const entry = own(state.uploads, event.assetId);
-  const canceled = entry === undefined ? state : withUpload(state, { ...entry, state: "canceled", failure: null });
+  const canceled = entry === undefined ? state : withUpload(state, { ...entry, state: "canceled", failure: null, unreported: [] });
   return dueNow(canceled, event.lessonId, event.at);
 }
 
@@ -120,7 +129,10 @@ function finished(state: UploadsState, event: Extract<UploadsEvent, { type: "fin
     return dueNow(uploaded, entry.lessonId, at);
   }
   const failure = outcome.kind === "canceled" ? null : failureOf(outcome);
-  const ended = withUpload(state, { ...entry, state: outcome.kind, failure, done: outcome.done });
+  // A stop and an abort keep the parts S3 holds that the server isn't known to have, for a Retry or a resume to
+  // report rather than send again; a refusal, which nothing carries on, keeps none.
+  const unreported = outcome.kind === "refused" ? [] : outcome.unreported;
+  const ended = withUpload(state, { ...entry, state: outcome.kind, failure, done: outcome.done, unreported });
   return outcome.kind === "refused" && outcome.reason === "wrong_state" ? dueNow(ended, entry.lessonId, at) : ended;
 }
 

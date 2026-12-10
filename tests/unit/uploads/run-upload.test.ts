@@ -5,7 +5,8 @@
 // hands back a function of its own, so the test can tell it apart. part-uploader.test.ts and
 // part-put.test.ts cover the real ones. fetch is a stand-in that throws when called on an object,
 // as the window's fetch does. 3.2d1: sendUpload hands uploadParts the parts the server holds, so a
-// Retry carries on rather than sending again.
+// Retry carries on rather than sending again. 3.2e-F1: it hands on the parts S3 holds that no call
+// reported too, and a stop Retry carries on, or an abort, hands them back.
 import { uploadParts, type UploadOutcome, type UploadRun } from "@/lib/media/part-uploader";
 import { xhrPutPart } from "@/lib/media/part-put";
 import type { PartRecord } from "@/lib/media/parts";
@@ -25,6 +26,8 @@ const CREATED: Created = { assetId: ASSET, partSize: 16 * 1024 * 1024, maxParts:
 const FIXED = "The upload could not be started.";
 // A new upload: no part is held yet.
 const NONE_DONE: readonly PartRecord[] = Object.freeze([]);
+// Nor does S3 hold a part that no call reported.
+const NONE_UNREPORTED: readonly PartRecord[] = Object.freeze([]);
 // Friday 4 December 2026, 12:00:00 UTC.
 const T = Date.UTC(2026, 11, 4, 12, 0, 0);
 
@@ -153,26 +156,26 @@ describe("creating an upload", () => {
 
 describe("sending an upload", () => {
   it("runs uploadParts once with the file as the blob, the file's size, and the create's part size and limit", async () => {
-    await expect(sendUpload(CREATED, JOB, hooksFor(), NONE_DONE)).resolves.toEqual({ kind: "uploaded" });
-    const { upload: { done, ...upload } } = onlyRun();
+    await expect(sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED)).resolves.toEqual({ kind: "uploaded" });
+    const { upload: { done, unreported, ...upload } } = onlyRun();
     expect(upload).toStrictEqual({ assetId: ASSET, blob: FILE, sizeBytes: SIZE, partSize: CREATED.partSize, maxParts: CREATED.maxParts });
     expect(upload.blob).toBe(FILE);
-    expect(done).toEqual([]);
+    expect([done, unreported]).toEqual([[], []]);
   });
 
   it("sends the parts the server already holds as done", async () => {
     // A Retry carries on: the parts its stop left go to uploadParts as they are, so none is sent again.
     const held: readonly PartRecord[] = Object.freeze([Object.freeze({ partNumber: 1, etag: "0a1b2c3d", size: SIZE })]);
-    await sendUpload(CREATED, JOB, hooksFor(), held);
+    await sendUpload(CREATED, JOB, hooksFor(), held, NONE_UNREPORTED);
     expect(onlyRun().upload.done).toBe(held);
     // A new upload's empty list goes as it is too.
     uploads.mockClear();
-    await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE);
+    await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED);
     expect(onlyRun().upload.done).toBe(NONE_DONE);
   });
 
   it("gives the uploader the parts and complete paths, each with its trailing slash", async () => {
-    await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE);
+    await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED);
     const { routes } = onlyRun();
     expect([routes.partsUrl(ASSET), routes.completeUrl(ASSET)]).toEqual([
       `/api/media/uploads/${ASSET}/parts/`, `/api/media/uploads/${ASSET}/complete/`,
@@ -185,7 +188,7 @@ describe("sending an upload", () => {
 
   it("builds the uploader's env from the hooks and the browser", async () => {
     const hooks = hooksFor();
-    await sendUpload(CREATED, JOB, hooks, NONE_DONE);
+    await sendUpload(CREATED, JOB, hooks, NONE_DONE, NONE_UNREPORTED);
     const { env, signal } = onlyRun();
     expect([env.fetchFn === hooks.fetch, env.locks === hooks.locks, signal === hooks.signal]).toEqual([true, true, true]);
     // The PUT is xhrPutPart's, on a new XMLHttpRequest for each part.
@@ -227,13 +230,13 @@ describe("sending an upload", () => {
     // A browser with no Web Locks runs without one.
     uploads.mockClear();
     const bare = hooksFor(null);
-    await sendUpload(CREATED, JOB, bare, NONE_DONE);
+    await sendUpload(CREATED, JOB, bare, NONE_DONE, NONE_UNREPORTED);
     expect(onlyRun().env.locks).toBeNull();
   });
 
   it("passes on only uploadedBytes from each progress report", async () => {
     const hooks = hooksFor();
-    await sendUpload(CREATED, JOB, hooks, NONE_DONE);
+    await sendUpload(CREATED, JOB, hooks, NONE_DONE, NONE_UNREPORTED);
     const { onProgress } = onlyRun();
     onProgress?.({ uploadedBytes: 1500, confirmedBytes: 1000, sizeBytes: SIZE });
     onProgress?.({ uploadedBytes: 1200, confirmedBytes: 1000, sizeBytes: SIZE });
@@ -242,8 +245,9 @@ describe("sending an upload", () => {
 
   it("maps each end to an outcome", async () => {
     const done: readonly PartRecord[] = Object.freeze([Object.freeze({ partNumber: 1, etag: "0a1b2c3d", size: 1000 })]);
+    const unreported: readonly PartRecord[] = Object.freeze([Object.freeze({ partNumber: 2, etag: "4e5f6a7b", size: 1000 })]);
     const stopped = (reason: Extract<UploadOutcome, { kind: "stopped" }>["reason"], more: Partial<Extract<UploadOutcome, { kind: "stopped" }>> = {}): UploadOutcome =>
-      ({ kind: "stopped", reason, done, retryAfterMs: null, rejectReason: null, httpStatus: null, ...more });
+      ({ kind: "stopped", reason, done, unreported, retryAfterMs: null, rejectReason: null, httpStatus: null, ...more });
     const refused = (outcome: UploadOutcome): RunOutcome => {
       if (outcome.kind !== "stopped") throw new Error("a refusal row needs a stopped outcome");
       return { kind: "refused", reason: outcome.reason, rejectReason: outcome.rejectReason, httpStatus: outcome.httpStatus, done };
@@ -257,27 +261,51 @@ describe("sending an upload", () => {
     const rows: ReadonlyArray<readonly [outcome: UploadOutcome, expected: RunOutcome]> = [
       ...(["uploaded", "processing", "ready", "failed", "quarantined"] as const)
         .map((status) => [{ kind: "completed", status }, { kind: "uploaded" }] as const),
-      [{ kind: "aborted", done }, { kind: "canceled", done }],
+      [{ kind: "aborted", done, unreported }, { kind: "canceled", done, unreported }],
       [{ kind: "busy" }, { kind: "stopped", why: "locked", reason: null, retryAfterMs: null, done: [] }],
-      [stopped("signed_out", { httpStatus: 401 }), { kind: "stopped", why: "signed_out", reason: "signed_out", retryAfterMs: null, done }],
-      [stopped("offline"), { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done }],
-      [stopped("server_error", { httpStatus: 503 }), { kind: "stopped", why: "network", reason: "server_error", retryAfterMs: null, done }],
-      [stopped("rate_limited", { httpStatus: 429, retryAfterMs: 120_000 }), { kind: "stopped", why: "network", reason: "rate_limited", retryAfterMs: 120_000, done }],
+      [stopped("signed_out", { httpStatus: 401 }), { kind: "stopped", why: "signed_out", reason: "signed_out", retryAfterMs: null, done, unreported }],
+      [stopped("offline"), { kind: "stopped", why: "network", reason: "offline", retryAfterMs: null, done, unreported }],
+      [stopped("server_error", { httpStatus: 503 }), { kind: "stopped", why: "network", reason: "server_error", retryAfterMs: null, done, unreported }],
+      [stopped("rate_limited", { httpStatus: 429, retryAfterMs: 120_000 }),
+        { kind: "stopped", why: "network", reason: "rate_limited", retryAfterMs: 120_000, done, unreported }],
+      // A refusal carries no unreported: neither Retry nor a resume carries it on.
       ...refusals.map((outcome) => [outcome, refused(outcome)] as const),
     ];
     const results: Array<readonly [UploadOutcome, RunOutcome]> = [];
     for (const [outcome] of rows) {
       uploads.mockResolvedValueOnce(outcome);
-      results.push([outcome, await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE)]);
+      results.push([outcome, await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED)]);
     }
     expect(results).toEqual(rows);
     // done is 3.1's own list, passed on.
-    uploads.mockResolvedValueOnce({ kind: "aborted", done });
-    const canceled = await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE);
+    uploads.mockResolvedValueOnce({ kind: "aborted", done, unreported });
+    const canceled = await sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED);
     expect(canceled.kind === "canceled" && canceled.done).toBe(done);
     // A rejection, which only bad arguments give, is let through for the controller to map.
     const fault = new TypeError("upload.blob must be a Blob of upload.sizeBytes bytes");
     uploads.mockRejectedValueOnce(fault);
-    await expect(sendUpload(CREATED, JOB, hooksFor(), NONE_DONE)).rejects.toBe(fault);
+    await expect(sendUpload(CREATED, JOB, hooksFor(), NONE_DONE, NONE_UNREPORTED)).rejects.toBe(fault);
+  });
+
+  it("(f) The layers: run-upload hands uploadParts the unreported parts, and hands back a stop's and an abort's", async () => {
+    // A Retry or a resume: the parts S3 holds that no call reported go to uploadParts as they are, so none is sent again.
+    const done: readonly PartRecord[] = Object.freeze([Object.freeze({ partNumber: 1, etag: "0a1b2c3d", size: 1000 })]);
+    const unreported: readonly PartRecord[] = Object.freeze([Object.freeze({ partNumber: 2, etag: "4e5f6a7b", size: 1000 })]);
+    await sendUpload(CREATED, JOB, hooksFor(), done, unreported);
+    expect([onlyRun().upload.done === done, onlyRun().upload.unreported === unreported]).toEqual([true, true]);
+    // 3.1's own list comes back on each stop Retry carries on and on an abort, which a pause turns into a stop.
+    const ends: readonly UploadOutcome[] = [
+      { kind: "stopped", reason: "offline", done, unreported, retryAfterMs: null, rejectReason: null, httpStatus: null },
+      { kind: "stopped", reason: "signed_out", done, unreported, retryAfterMs: null, rejectReason: null, httpStatus: 401 },
+      { kind: "aborted", done, unreported },
+    ];
+    for (const end of ends) {
+      uploads.mockResolvedValueOnce(end);
+      const outcome = await sendUpload(CREATED, JOB, hooksFor(), done, unreported);
+      expect([end.kind, outcome.kind !== "uploaded" && outcome.kind !== "refused" && outcome.unreported === unreported]).toEqual([end.kind, true]);
+    }
+    // A refusal, which nothing carries on, has none.
+    uploads.mockResolvedValueOnce({ kind: "stopped", reason: "replaced", done, unreported, retryAfterMs: null, rejectReason: null, httpStatus: 409 });
+    expect(Object.keys(await sendUpload(CREATED, JOB, hooksFor(), done, unreported)).sort()).toEqual(["done", "httpStatus", "kind", "reason", "rejectReason"]);
   });
 });

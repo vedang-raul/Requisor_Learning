@@ -24,6 +24,8 @@ import type {
 // 3.2d4: a switch to another source pauses a lesson's sending upload, with no DELETE and its job kept,
 // and resume carries it on from the parts the server holds. Plan task E2d: Make the new version posts an
 // edit's kept parts to the live video's renders route, and the version is followed as Try again's render is.
+// 3.2e-F1: Retry and resume also hand the run the parts S3 holds that no call reported, so it reports them
+// rather than sending them again.
 
 /** How long a status read may take, its body included, before it counts as failed. */
 export const READ_LIMIT_MS = 20_000;
@@ -44,7 +46,7 @@ export const CREATE_LIMIT_MS = 20_000;
 // Frozen, as they are handed out to every caller.
 const NOT_STARTED: StartResult = Object.freeze({ ok: false, refusal: null });
 const NOTHING = (): void => undefined;
-// A new upload's first run: the server holds no part yet.
+// No parts on hand: a new upload's first run, or a stop that carried no unreported list.
 const NO_PARTS: readonly PartRecord[] = Object.freeze([]);
 // uploadParts rejects only on bad arguments (3.1's step 4): a fault on this side that Retry would meet again.
 const UNEXPECTED: RunOutcome = Object.freeze({
@@ -54,8 +56,9 @@ const UNEXPECTED: RunOutcome = Object.freeze({
 const EMPTY_BODY: EmptyRequestBody = Object.freeze({});
 const NOT_SENT: RenderOutcome = Object.freeze({ kind: "aborted" });
 const NO_ANSWER: RenderOutcome = Object.freeze({ kind: "offline" });
-/** How a run a pause aborted shows: a stop, which keeps its job, with the parts the server holds. */
-const pausedStop = (done: readonly PartRecord[]): RunOutcome => ({ kind: "stopped", why: "paused", reason: null, retryAfterMs: null, done });
+/** How a run a pause aborted shows: a stop, which keeps its job, with the parts the server holds and those S3 holds that it lacks. */
+const pausedStop = (done: readonly PartRecord[], unreported: readonly PartRecord[] | undefined): RunOutcome =>
+  ({ kind: "stopped", why: "paused", reason: null, retryAfterMs: null, done, unreported });
 
 /** One upload's open progress window: the newest report not yet applied, and the timer that ends the window. */
 type ProgressWindow = { readonly held: number | null; readonly timer: ReturnType<typeof setTimeout> };
@@ -228,7 +231,9 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     apply({ type: "finished", assetId, outcome, at });
   }
 
-  async function follow(run: RunUpload, created: Created, job: StartJob, control: AbortController, done: readonly PartRecord[]): Promise<void> {
+  async function follow(
+    run: RunUpload, created: Created, job: StartJob, control: AbortController, done: readonly PartRecord[], unreported: readonly PartRecord[],
+  ): Promise<void> {
     const { assetId } = created;
     let running = true;
     const hooks: RunHooks = {
@@ -242,7 +247,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     };
     let outcome: RunOutcome;
     try {
-      outcome = await run.sendUpload(created, job, hooks, done);
+      outcome = await run.sendUpload(created, job, hooks, done, unreported);
     } catch {
       outcome = UNEXPECTED;
     }
@@ -255,7 +260,9 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
     const paused = mark !== undefined && outcome.kind === "canceled";
     if (paused) pauses.set(assetId, "paused");
     else pauses.delete(assetId);
-    const end: RunEnd = { outcome: outcome.kind === "canceled" && paused ? pausedStop(outcome.done) : outcome, at: Date.now() };
+    const end: RunEnd = {
+      outcome: outcome.kind === "canceled" && paused ? pausedStop(outcome.done, outcome.unreported) : outcome, at: Date.now(),
+    };
     // While a Cancel's DELETE is out, its answer decides: the DELETE itself can end the run with 409
     // replaced, which must not flash U6 l before the upload shows as canceled.
     if (discards.has(assetId)) heldEnds.set(assetId, end);
@@ -294,17 +301,20 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
       if (held.job.lessonId === job.lessonId && !jobs.has(held.control)) kept.delete(assetId);
     }
     kept.set(created.assetId, { run, created, job, control });
-    void follow(run, created, job, control, NO_PARTS);
+    void follow(run, created, job, control, NO_PARTS, NO_PARTS);
     return { ok: true, assetId: created.assetId };
   }
 
-  /** A stopped upload's kept job runs again on a new signal, from the parts the server holds. */
+  /**
+   * A stopped upload's kept job runs again on a new signal, from the parts the server holds, with those S3 holds that
+   * it lacks to report first. entry is read before the restart, which clears the entry's unreported.
+   */
   function restart(entry: UploadEntry, held: Job): void {
     const control = new AbortController();
     jobs.add(control);
     kept.set(entry.assetId, { ...held, control });
     apply({ type: "restarted", assetId: entry.assetId, at: Date.now() });
-    void follow(held.run, held.created, held.job, control, entry.done);
+    void follow(held.run, held.created, held.job, control, entry.done, entry.unreported ?? NO_PARTS);
   }
 
   /** Retry: a stopped upload's kept job runs again on a new signal, from the parts the server holds. False when there is nothing to carry on. */

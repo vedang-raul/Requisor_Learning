@@ -91,11 +91,14 @@ export async function createUpload(job: StartJob, io: { readonly fetch: FetchFn;
   });
 }
 
-/** A stop, by its reason: signed out, a network stop Retry can cure, or a refusal Retry would meet again. */
+/**
+ * A stop, by its reason: signed out, a network stop Retry can cure, or a refusal Retry would meet again. The two
+ * Retry carries on keep 3.1's unreported, so it reports those parts rather than sending them again; a refusal has none.
+ */
 function stoppedOf(outcome: Extract<UploadOutcome, { kind: "stopped" }>): RunOutcome {
-  const { reason, done, retryAfterMs, rejectReason, httpStatus } = outcome;
-  if (reason === "signed_out") return { kind: "stopped", why: "signed_out", reason, retryAfterMs, done };
-  if (NETWORK_REASONS.has(reason)) return { kind: "stopped", why: "network", reason, retryAfterMs, done };
+  const { reason, done, unreported, retryAfterMs, rejectReason, httpStatus } = outcome;
+  if (reason === "signed_out") return { kind: "stopped", why: "signed_out", reason, retryAfterMs, done, unreported };
+  if (NETWORK_REASONS.has(reason)) return { kind: "stopped", why: "network", reason, retryAfterMs, done, unreported };
   // storage_refused counts here even after S3 5xx answers; reason and httpStatus ride along for the card.
   return { kind: "refused", reason, rejectReason, httpStatus, done };
 }
@@ -109,7 +112,8 @@ function outcomeOf(outcome: UploadOutcome): RunOutcome {
     case "completed":
       return UPLOADED;
     case "aborted":
-      return { kind: "canceled", done: outcome.done };
+      // A pause's abort turns into a stop the wizard resumes (uploads-controller.ts), so it keeps unreported too.
+      return { kind: "canceled", done: outcome.done, unreported: outcome.unreported };
     case "busy":
       return LOCKED;
     case "stopped":
@@ -120,14 +124,18 @@ function outcomeOf(outcome: UploadOutcome): RunOutcome {
 /**
  * Sends the created upload's parts through 3.1's uploadParts and maps how the run ended. done is the
  * parts the server holds, which uploadParts sends no more: [] for a new upload, and a stop's done for
- * a Retry (plan task 3.2d1), so a Retry carries on rather than sending again. A rejection, which only
+ * a Retry (plan task 3.2d1), so a Retry carries on rather than sending again. unreported is the parts
+ * S3 holds that the server isn't known to have, which uploadParts reports first and sends no more: []
+ * for a new upload, and a stop's or a pause's for a Retry or a resume (3.2e-F1). A rejection, which only
  * bad arguments give (3.1's step 4), is let through for the controller to map.
  */
-export async function sendUpload(created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[]): Promise<RunOutcome> {
+export async function sendUpload(
+  created: Created, job: StartJob, hooks: RunHooks, done: readonly PartRecord[], unreported: readonly PartRecord[],
+): Promise<RunOutcome> {
   const outcome = await uploadParts({
     upload: {
       assetId: created.assetId, blob: job.file, sizeBytes: job.file.size,
-      partSize: created.partSize, maxParts: created.maxParts, done,
+      partSize: created.partSize, maxParts: created.maxParts, done, unreported,
     },
     // With the trailing slash (next.config.mjs:6): without it Next answers 308, redirect "error"
     // rejects that, and every call would end as offline. The id is a checked UUID, so it needs no encoding.
