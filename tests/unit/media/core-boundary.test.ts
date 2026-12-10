@@ -11,6 +11,9 @@ import { COMPUTED, IMPORT_FORMS, moduleReferences, runtimeReferences } from "./f
 const ROOT = resolve(__dirname, "..", "..", "..");
 const CORE = join(ROOT, "src", "lib", "media");
 const CORE_TESTS = join(ROOT, "tests", "unit", "media");
+// The captions helpers, under a coverage floor too, with their tests at the same relative paths.
+const CAPTIONS = join(ROOT, "src", "lib", "captions");
+const CAPTIONS_TESTS = join(ROOT, "tests", "unit", "captions");
 const CODE_FILE = /\.[cm]?[jt]sx?$/;
 // Package name, then optional subpath segments; no segment may start with a dot, so
 // "@aws-sdk/client-s3/../../pg" cannot climb out to another package.
@@ -59,8 +62,11 @@ function listCodeFiles(dir: string): readonly string[] {
   });
 }
 
-const testFileFor = (coreFile: string): string =>
-  join(CORE_TESTS, relative(CORE, coreFile).replace(CODE_FILE, ".test.ts"));
+/** The test file at a module's relative path under folder, moved under tests and named .test.ts. */
+const samePathTest = (folder: string, tests: string, file: string): string =>
+  join(tests, relative(folder, file).replace(CODE_FILE, ".test.ts"));
+const testFileFor = (coreFile: string): string => samePathTest(CORE, CORE_TESTS, coreFile);
+const captionsTestFileFor = (captionsFile: string): string => samePathTest(CAPTIONS, CAPTIONS_TESTS, captionsFile);
 
 // The file a test file's specifier names, without its extension: the @/ alias is src/, and a
 // relative path starts at the test file's folder. A package name names no core file.
@@ -231,8 +237,16 @@ describe("the media core in src/lib/media/", () => {
   const UPLOADED_VIDEO_FOLDER = join(ROOT, "src", "components", "lesson", "uploaded-video");
   const UPLOADED_VIDEO_PER_FILE_FLOOR = "./src/components/lesson/uploaded-video/*.{ts,tsx}";
   const FLOOR = { branches: 80, functions: 80, lines: 80, statements: 80 };
+  // The captions helpers and the tutor's caption components (plan Q9, decision 32), each file held to a
+  // floor a little under today's numbers, so the captions code cannot quietly lose its tests.
+  const CAPTIONS_PER_FILE_FLOOR = "./src/lib/captions/**/*.ts";
+  const CAPTIONS_FLOOR = { branches: 98, functions: 98, lines: 98, statements: 98 };
+  const TUTOR_FOLDER = join(ROOT, "src", "components", "tutor");
+  const CAPTION_COMPONENTS_PER_FILE_FLOOR = "./src/components/tutor/*caption*.tsx";
+  const CAPTION_COMPONENTS = ["caption-editor-views.tsx", "caption-editor.tsx", "lazy-caption-editor.tsx", "lesson-captions.tsx"];
+  const CAPTION_COMPONENTS_FLOOR = { branches: 98, functions: 95, lines: 98, statements: 98 };
 
-  it("keeps an 80% coverage floor on each core file, each app-side media file, each player helper and each player component in full coverage runs (npm run test:coverage)", () => {
+  it("keeps an 80% coverage floor on each core file, each app-side media file, each player helper and each player component, and a 98% floor (95% for the components' functions) on each captions file and each caption component, in full coverage runs (npm run test:coverage)", () => {
     const manifest = readManifest();
     expect(manifest.scripts?.["test:coverage"]).toBe("jest --runInBand --coverage --config jest.coverage.config.js");
     const configPath = join(ROOT, "jest.coverage.config.js");
@@ -245,6 +259,8 @@ describe("the media core in src/lib/media/", () => {
       [PLAYER_PER_FILE_FLOOR]: FLOOR,
       [PLAYER_COMPONENTS_PER_FILE_FLOOR]: FLOOR,
       [UPLOADED_VIDEO_PER_FILE_FLOOR]: FLOOR,
+      [CAPTIONS_PER_FILE_FLOOR]: CAPTIONS_FLOOR,
+      [CAPTION_COMPONENTS_PER_FILE_FLOOR]: CAPTION_COMPONENTS_FLOOR,
     });
     // Everything else is the everyday settings, so the two can't drift apart.
     expect(rest).toEqual(manifest.jest);
@@ -258,6 +274,26 @@ describe("the media core in src/lib/media/", () => {
     const files = listCodeFiles(UPLOADED_VIDEO_FOLDER);
     expect(files.length).toBeGreaterThan(0);
     expect(files.filter((file) => dirname(file) !== UPLOADED_VIDEO_FOLDER || !/\.tsx?$/.test(file)).map(shown)).toEqual([]);
+  });
+
+  it("pins the captions floor", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- the config is CommonJS by design
+    const { coverageThreshold } = require(join(ROOT, "jest.coverage.config.js")) as JestSettings;
+    expect(coverageThreshold?.[CAPTIONS_PER_FILE_FLOOR]).toEqual(CAPTIONS_FLOOR);
+    // The key's **/*.ts reaches every folder under src/lib/captions but .ts files only, so each code file there must be one.
+    const files = listCodeFiles(CAPTIONS);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((file) => !file.endsWith(".ts")).map(shown)).toEqual([]);
+  });
+
+  it("pins the caption components' floor", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- the config is CommonJS by design
+    const { coverageThreshold } = require(join(ROOT, "jest.coverage.config.js")) as JestSettings;
+    expect(coverageThreshold?.[CAPTION_COMPONENTS_PER_FILE_FLOOR]).toEqual(CAPTION_COMPONENTS_FLOOR);
+    // The key's * stops at the folder and it reaches .tsx files only, so the code files under the folder whose
+    // paths hold "caption" must be the four it matches, each in the folder itself: a new one joins on purpose.
+    const named = listCodeFiles(TUTOR_FOLDER).map((file) => relative(TUTOR_FOLDER, file)).filter((name) => /caption/i.test(name)).sort();
+    expect(named).toEqual(CAPTION_COMPONENTS);
   });
 
   it("holds only .ts code files, so the per-file floor's glob reaches every one", () => {
@@ -285,12 +321,22 @@ describe("the media core in src/lib/media/", () => {
   // A test file that uses its module's names only as types leaves the module unrun, because
   // ts-jest drops that import, so this reads the compiled file. Coverage is no backstop: a module
   // that no test loads is left out of the report, and no floor checks a file the report leaves out.
+  /** The modules among runtime whose same-path test file, as testFile names it, is missing or leaves them unrun. */
+  const unloadedBy = (runtime: readonly string[], testFile: (file: string) => string): readonly string[] => runtime
+    .filter((file) => !(existsSync(testFile(file)) && loadsModule(emitted(parseFile(testFile(file))), file)))
+    .map((file) => `${shown(testFile(file))} does not load ${shown(file)}`);
+
   it("has a same-path test file that loads its module, not only its types, for every module with runtime code", () => {
     const runtime = coreFiles().filter((file) => !isTypeOnlyModule(parseFile(file)));
     expect(runtime.length).toBeGreaterThan(0);
-    const unloaded = runtime
-      .filter((file) => !(existsSync(testFileFor(file)) && loadsModule(emitted(parseFile(testFileFor(file))), file)))
-      .map((file) => `${shown(testFileFor(file))} does not load ${shown(file)}`);
-    expect(unloaded).toEqual([]);
+    expect(unloadedBy(runtime, testFileFor)).toEqual([]);
+  });
+
+  // The captions floor has the same blind spot, so each captions module with runtime code needs
+  // tests/unit/captions/<its name>.test.ts, and that file must load it.
+  it("has a same-path test file under tests/unit/captions that loads its module, not only its types, for every captions module with runtime code", () => {
+    const runtime = listCodeFiles(CAPTIONS).filter((file) => !isTypeOnlyModule(parseFile(file)));
+    expect(runtime.length).toBeGreaterThan(0);
+    expect(unloadedBy(runtime, captionsTestFileFor)).toEqual([]);
   });
 });

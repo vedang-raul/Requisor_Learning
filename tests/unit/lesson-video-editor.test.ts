@@ -2,11 +2,12 @@
 // rules, E2c's edit, frame and body, and the views. Jest has no DOM here, so React's hooks are
 // stand-ins that keep their values between the renders of one test, by the order the component asks
 // for them, as caption-editor.test.ts's do: useReducer runs the initializer once and its dispatch runs
-// the reducer the component handed over, useRef keeps its object, and useEffect writes down each
-// effect and its deps, which a test runs by hand. The editing preview is a stand-in, so neither
-// next/dynamic nor hls.js loads, and the play engine is a jest.fn that hands back a stop. The views,
-// editor-shell.ts and E2c's other modules are the real ones, so a test reads the tree the shell
-// returns and presses what it draws.
+// the reducer the component handed over, useRef keeps its object, useState keeps its value by the same
+// order (since PTd-2), its setter keeping each value for the next render and recording it, and
+// useEffect writes down each effect and its deps, which a test runs by hand. The editing preview is
+// a stand-in, so neither next/dynamic nor hls.js loads, and the play engine is a jest.fn that hands
+// back a stop. The views, editor-shell.ts and E2c's other modules are the real ones, so a test reads
+// the tree the shell returns and presses what it draws.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as React from "react";
@@ -30,7 +31,7 @@ import { sessionHoldLimit } from "@/lib/session/session-holds";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
 import { bringBack, keptOf, OFF_PAUSES, openEdit, undoCut, type Edit, type EditSource } from "@/lib/video/edit-cuts";
-import { pausesCut, reopenEdit, storedStateOf } from "@/lib/video/edit-pauses";
+import { pausesCut, reopenEdit, storedStateOf, type PausesView } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
 import { initialShellState, type MakeBox, type ShellAction, type ShellState } from "@/lib/video/editor-shell";
 import { EDITOR_WORDS, titlePart } from "@/lib/video/editor-words";
@@ -42,13 +43,19 @@ type State = ShellState<Edit, unknown>;
 type Action = ShellAction<Edit, unknown>;
 type Reducer = (state: State, action: Action) => State;
 
-// What React keeps for the one editor on the page, kept here by the stand-in hooks: its refs, by the
-// order the component asks for them, and its state; and what it asked for and dispatched.
+/** One useState's value, and its setter, which keeps each value it is handed for the next render and records it. */
+type StateSlot = { value: unknown; readonly set: jest.Mock };
+
+// What React keeps for the one editor on the page, kept here by the stand-in hooks: its refs and its
+// useState values, each by the order the component asks for them, and its state; and what it asked
+// for and dispatched.
 type Hooks = {
-  slots: Slot[]; next: number; state: State | undefined; reducer: Reducer | undefined;
+  slots: Slot[]; next: number; states: StateSlot[]; nextState: number; state: State | undefined; reducer: Reducer | undefined;
   reducerCalls: (readonly unknown[])[]; effects: AskedEffect[]; dispatched: Action[];
 };
-const freshHooks = (): Hooks => ({ slots: [], next: 0, state: undefined, reducer: undefined, reducerCalls: [], effects: [], dispatched: [] });
+const freshHooks = (): Hooks => ({
+  slots: [], next: 0, states: [], nextState: 0, state: undefined, reducer: undefined, reducerCalls: [], effects: [], dispatched: [],
+});
 const mockHooks: Hooks = freshHooks();
 
 /** React's dispatch: one function for the component's whole life, which runs the reducer the component handed useReducer. */
@@ -71,6 +78,15 @@ jest.mock("react", () => {
     useRef: (initial: unknown): Slot => {
       const at = mockHooks.next++;
       return (mockHooks.slots[at] ??= { current: initial });
+    },
+    // One setter for the value's whole life, as React's, holding its own slot, so an old editor's setter never writes a new one's.
+    useState: (initial: unknown): [unknown, jest.Mock] => {
+      const at = mockHooks.nextState++;
+      if (mockHooks.states[at] === undefined) {
+        const slot: StateSlot = { value: initial, set: jest.fn((value: unknown) => { slot.value = value; }) };
+        mockHooks.states[at] = slot;
+      }
+      return [mockHooks.states[at].value, mockHooks.states[at].set];
     },
     useEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
   };
@@ -129,6 +145,7 @@ function mount(): void {
 /** One render, as React calls the component: the tree it returned and the effects it asked for. */
 function render(props: LessonVideoEditorProps = PROPS): Rendered {
   mockHooks.next = 0;
+  mockHooks.nextState = 0;
   const before = mockHooks.effects.length;
   const tree = LessonVideoEditor(props);
   return { tree, effects: mockHooks.effects.slice(before) };
@@ -176,11 +193,16 @@ const standIn = (currentTime = 0): StandIn => ({
   currentTime, paused: true, ended: false, seeking: false, readyState: 4, play: jest.fn(() => Promise.resolve()), pause: jest.fn(),
 });
 
-/** What the views draw for a frame and a box, with handlers that do nothing: the words a test expects the shell to show. */
+/**
+ * What the views draw for a frame and a box, with handlers that do nothing: the words a test expects the shell to show.
+ * The Pauses group is drawn with the box never ticked, as every case here leaves it (PTd-2).
+ */
 const NO_OP = (): void => undefined;
+const OFF_VIEW: PausesView = Object.freeze({ on: false, level: 10, line: null, note: null, candidates: 0, long: false });
 const expectedText = (frame: EditorFrame | null, make: MakeBox<unknown> = { kind: "idle" }, now = 0): string => visibleText(editorView({
   title: LESSON_TITLE, frame, make, playing: false, now, preview: null, onClose: NO_OP, onPlayEdit: NO_OP, onPlayOriginal: NO_OP, onMake: NO_OP,
   onGoBack: NO_OP, onTryAgain: NO_OP, onTrimStart: NO_OP, onTrimEnd: NO_OP, onMarkStart: NO_OP, onMarkEnd: NO_OP, onCut: NO_OP, onBringBack: NO_OP, onUndo: NO_OP,
+  pauses: OFF_VIEW, analysing: false, failedLine: null, onPausesOn: NO_OP, onPauseLevel: NO_OP,
 }));
 
 /** Whether React would run an effect again: it compares each dependency with Object.is. */

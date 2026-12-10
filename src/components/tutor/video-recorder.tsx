@@ -535,10 +535,6 @@ export function VideoRecorder({
     return () => clearInterval(timer);
   }, [phase]);
 
-  // The take lives only in this tab's memory, so it keeps the session alive while input is recent (plan 3.4, 3.4-L3):
-  // a recording for 4 hours 30 minutes after the last input, a paused take for 60 minutes.
-  useSessionHold(phase === "recording" ? LONG_HOLD_MS : phase === "paused" ? PAUSED_HOLD_MS : null);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -560,6 +556,10 @@ export function VideoRecorder({
   const takeEntry = uploads === null ? null : takeUpload(uploads.state, takeState.assetId);
   const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null,
     upload: takeEntry, lesson: lessonEntry, held: takeState.held });
+  // The take lives only in this tab's memory, so it keeps the session alive while input is recent (plan 3.4, 3.4-L3
+  // and 3.R's F1): a recording for 4 hours 30 minutes after the last input, a paused take, or, with lecture video on,
+  // one stopped and not yet uploaded (atRisk), for 60 minutes.
+  useSessionHold(phase === "recording" ? LONG_HOLD_MS : phase === "paused" || atRisk ? PAUSED_HOLD_MS : null);
   const stopWarningRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!atRisk) return undefined;

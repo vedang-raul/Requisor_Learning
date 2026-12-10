@@ -2807,7 +2807,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
         <LessonVideoEditor
           assetId={editingAsset}
           lessonId={wizardLessonId}
-          title={title}
+          title={savedLesson?.title ?? title}
           maxDurationSeconds={lectureVideo.maxDurationSeconds}
           makeVersion={uploads.makeVersion}
           onClose={() => setEditingAsset(null)}

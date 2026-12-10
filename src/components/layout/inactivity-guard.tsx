@@ -8,12 +8,14 @@
  * recorder's floating window, which is another window: the recorder reports it through
  * session-holds.ts. The tab being shown or hidden starts the hour again too, but it is no input
  * for the limits below: a display that turns off shows or hides the tab with nobody there.
- * While this tab sends an upload, or something holds the session (the recorder, while recording
- * or paused), the guard renews the session every 10 minutes and stamps the time in localStorage,
- * so the other tabs wait too. Only next-auth's own session read renews it; API calls never do.
- * It renews only while input is recent: for 60 minutes after the last input for a paused take,
- * and for 4 hours 30 minutes for a recording or an upload (PAUSED_HOLD_MS and LONG_HOLD_MS).
- * After that the usual hour runs from the last renewal, so a computer left alone is signed out.
+ * While this tab sends an upload, or something holds the session (the recorder, while recording,
+ * paused, or keeping a stopped take not yet uploaded with lecture video on; the caption editor and
+ * the lesson video editor, while they have unsaved work), the guard renews the session every 10
+ * minutes and stamps the time in localStorage, so the other tabs wait too. Only next-auth's own
+ * session read renews it; API calls never do. It renews only while input is recent: for 60
+ * minutes after the last input for a paused or stopped take or unsaved work, and for 4 hours 30
+ * minutes for a recording or an upload (PAUSED_HOLD_MS and LONG_HOLD_MS). After that the usual
+ * hour runs from the last renewal, so a computer left alone is signed out.
  */
 
 import { useEffect, useRef } from "react";

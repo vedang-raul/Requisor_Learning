@@ -11,7 +11,8 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
 - **Captions for uploaded lecture video** (tutors): in a lesson's video step you can add one .vtt
   or .srt file per language, up to 10, with Replace and Remove for each. The app checks and
   cleans the file and serves it itself, and learners turn captions on from the player's own menu.
-  Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change.
+  Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change beyond the new table
+  listed below.
 - **Automatic English captions** (only with `MEDIA_CAPTIONS` set to `auto`): when a lesson's
   uploaded video is ready, the app asks Amazon Transcribe, in the same US region as the video, for
   English captions and adds them as the video's English captions, unless a tutor already added
@@ -36,6 +37,16 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   preparing a new upload no longer uses them up. At the limit, the editor and the video's box say
   when the next one can be made. Close and Escape ask first when cuts would be lost. No database
   change.
+- **Removing pauses in the video editor** (tutors, in the video editor above): the editor now
+  ends with a Pauses group. Ticking "Remove pauses and dead air" reads the video's sound in your
+  browser (on a long video this can take a few minutes, and you can keep editing), finds the
+  quiet stretches, says how many it found and how long they run, and leaves them out of the new
+  version; Play the edit skips them too. Once the sound has been read, "Pause sensitivity" finds
+  more or fewer at once. A version keeps at most 100 parts, so on a long lecture the shortest
+  pauses stay in, and the editor says so; Cut this part says when a cut would need more parts. If
+  the sound can't be read, the editor says so and whether trying again may help. A new version
+  remembers its trim, cuts and pauses, so opening the editor on it again shows its pauses as
+  pauses, not as section cuts. No database change.
 - **Lecture video in lessons.** A lesson's uploaded video now plays in the lesson page with the
   browser's own controls, and finishing it completes the lesson as a YouTube video does. If the
   video is replaced while someone watches, it starts again from the beginning with the note "This
@@ -84,15 +95,16 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   reloading the recorder's tab brings up the browser's own "Leave site?" warning. The Record tab
   no longer lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to
   tidy up or trim; a take is trimmed with Edit video on the Upload video tab once it is the
-  lesson's ready video. The Record tab then shows the
-  lesson's recording as the Upload video tab shows a file: while it uploads from the recorder's
-  tab, how much the server has, then its processing and the ready video, each with Record again.
+  lesson's ready video. The Record tab then shows the lesson's recording: while it uploads from
+  the recorder's tab, how much the server has, then its processing and the ready video, each with
+  Record again. A recording's Edit video and Captions are on the Upload video tab.
   In a course that is still an unsaved AI draft, the recorder is off until the course is saved.
   If a take's upload stops, for example when the connection drops, the recorder says why and
-  offers Retry, which carries on from the parts already sent, and Cancel upload; Record again and
-  Back to the lesson ask before a take that isn't uploaded is lost; and a take longer or bigger
-  than lecture video allows says so before anything uploads. With lecture video off, step 2, the
-  recorder and the publish step look and save as before. No database change.
+  offers Retry, which carries on from the parts already sent, and Download a copy (Cancel upload
+  stops a take while it uploads); Record again and Back to the lesson ask before a take that
+  isn't uploaded is lost; and a take longer or bigger than lecture video allows says so before
+  anything uploads. With lecture video off, step 2, the recorder and the publish step look and
+  save as before. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
@@ -164,9 +176,9 @@ first use, whether or not `MEDIA_PIPELINE` is on). Nothing existing changes.
 
 Database: a new table for lecture video's captions, `media_captions`: one row per video and
 language, with a unique file id and a check on the caption count (additive; the app also
-creates it on first use, and `npm run db:migrate` creates it too). Only the caption upload
-route writes to it, called from the captions area in a lesson's video step. Nothing existing
-changes.
+creates it on first use, and `npm run db:migrate` creates it too). The caption upload route
+(used by the captions area and the caption editor) and automatic captions write to it.
+Nothing existing changes.
 
 Database: a new table for automatic captions' jobs, `media_caption_jobs`: one row per Amazon
 Transcribe job, with the video, the full-length copy it read, its status and a fixed error
@@ -177,15 +189,17 @@ creates it too). Only automatic captions write to it. Nothing existing changes. 
 captions call it.
 
 ### Fixed
-- **Captions on an edited lecture video** (learners and tutors): once an edit of a lesson's
-  uploaded video goes live, its captions now move to match the cuts instead of disappearing.
-  Captions wholly inside a cut part are left out, and one that runs into a cut stops where the
-  cut starts. Adding or editing captions on an edited video still waits. No database change.
+- **Captions on an edited lecture video** (learners): once an edit of a lesson's uploaded video
+  goes live, its captions now move to match the cuts instead of disappearing. Captions wholly
+  inside a cut part are left out, and one that runs into a cut stops where the cut starts. A
+  caption that runs into or across a cut keeps all its words, including any spoken in the cut
+  part. Adding or editing captions on an edited video still waits. No database change.
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While
   the recorder is recording, no open tab signs you out for inactivity and your sign-in is renewed
   every 10 minutes, for up to 4 hours 30 minutes after you last used the recorder's tab or its
-  floating window. A paused take does the same for up to 1 hour. After that the usual sign-out
-  for inactivity applies again. No database change.
+  floating window. A paused take does the same for up to 1 hour, and so does a take that has
+  been stopped but not yet uploaded (with lecture video on). After that the usual sign-out for
+  inactivity applies again. No database change.
 - **Course editor after a lesson save** (tutors): saving a lesson no longer reloads the whole
   course editor. The "added to the course" note now shows, a failed quiz or rubric save keeps the
   lesson form open with its message (unless that save moved the lesson to another module), and
@@ -199,12 +213,11 @@ captions call it.
   signing the agreement. On a course the person can't edit, the assistant now lists and reads
   only what learners get: live lessons, and no brief behind an NDA. The course's owner and the
   admins who manage it still get every lesson and the brief, as before. No database change.
-- **Admin lesson form and uploaded videos** (no screen gives a lesson an uploaded video yet): in
-  the admin Courses & Lessons tab, a lesson that plays an uploaded video now says so under its
-  YouTube field, which before stayed empty with no word of the video, and a YouTube link pasted
-  there replaces the uploaded video when the lesson is saved. Before, the link was stored but
-  hidden, learners kept the uploaded video, and the next save of the course dropped the link. No
-  database change.
+- **Admin lesson form and uploaded videos**: in the admin Courses & Lessons tab, a lesson that
+  plays an uploaded video now says so under its YouTube field, which before stayed empty with no
+  word of the video, and a YouTube link pasted there replaces the uploaded video when the lesson
+  is saved. Before, the link was stored but hidden, learners kept the uploaded video, and the next
+  save of the course dropped the link. No database change.
 - **Older Safari**: the app was built only for Safari 16.4 and later, so on older Safari (Macs,
   iPhones and iPads not updated since March 2023) its pages showed but didn't respond. It is now
   built for Safari 15 and later. No database change.

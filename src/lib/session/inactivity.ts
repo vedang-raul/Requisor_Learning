@@ -4,16 +4,17 @@
 // session holds.
 // - An hour with no input signs out. next-auth tells the other tabs, so one tab's hour ends the
 //   session in all of them.
-// - While this tab is busy, sending an upload or held (the recorder, while it records or pauses),
-//   it renews the session at once and every KEEP_ALIVE_MS, since no API call renews it: only
-//   next-auth's own session read does. Each renewal stamps the time in storage the other tabs read,
-//   so they wait too.
-// - A busy tab keeps the session only while input is recent: a paused take for PAUSED_HOLD_MS
-//   after the last input, a recording or an upload for LONG_HOLD_MS. Past its limit the tab reads
-//   and stamps nothing more, so the usual hour runs from its last renewal, and a computer left
-//   alone is signed out within the limit and an hour, unless the tab is shown or hidden
-//   meanwhile, which starts the hour again. Input before that sign-out starts the renewals again
-//   at once.
+// - While this tab is busy, sending an upload or held (the recorder, while it records or pauses,
+//   or keeps a stopped take not yet uploaded with lecture video on; the caption editor and the
+//   lesson video editor, while they have unsaved work), it renews the session at once and every
+//   KEEP_ALIVE_MS, since no API call renews it: only next-auth's own session read does. Each
+//   renewal stamps the time in storage the other tabs read, so they wait too.
+// - A busy tab keeps the session only while input is recent: a paused or stopped take, or unsaved
+//   work, for PAUSED_HOLD_MS after the last input, a recording or an upload for LONG_HOLD_MS. Past
+//   its limit the tab reads and stamps nothing more, so the usual hour runs from its last renewal,
+//   and a computer left alone is signed out within the limit and an hour, unless the tab is shown
+//   or hidden meanwhile, which starts the hour again. Input before that sign-out starts the
+//   renewals again at once.
 // - Input is activity(): the tab's mouse, keys, scroll and touch, and a press reported from the
 //   recorder's floating window. The tab being shown or hidden is visibility(): it starts the hour
 //   again, as input does, but it is no input for a limit, since a display that turns off, or a

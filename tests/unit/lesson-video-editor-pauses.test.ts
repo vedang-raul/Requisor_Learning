@@ -15,6 +15,12 @@
 // New here: the Session type, session, frameShown, the views' editorView and
 // PTa's pausesCut and storedStateOf, each watched as a jest.fn around the real one, and a fetch that
 // rejects, so a test sees that no audio is read. Every expected value comes from the real modules.
+// PTd-2 adds the react stand-in's useState (kept by call order, as the refs are), PTc's
+// requestEditorAudio and loudnessOfM4a as jest.fns whose answers never come, so a reading stays out,
+// pausesView watched around the real one, and the cases where the Pauses group meets no answer:
+// before the first session, a reopened version ticked again, Make held, Make while a reopened version
+// reads, and the view's cache. The cases where an answer lands are in
+// lesson-video-editor-reading.test.ts, which would take this file past 800 lines.
 import * as React from "react";
 import { isValidElement, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
 import { CAP_SECONDS, E1_KEPT, E1_PIECES, E1_STATE, LESSON_TITLE, LIVE_KEPT, ORIGINAL_MS, PAUSES, PAUSES_MS } from "./video/fixtures/editor-frames";
@@ -33,7 +39,8 @@ import { sessionHoldLimit } from "@/lib/session/session-holds";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { VERSION_FAILED } from "@/lib/uploads/version-words";
 import { keptOf, OFF_PAUSES, openEdit, type Edit, type EditSource } from "@/lib/video/edit-cuts";
-import { pausesCut, storedStateOf } from "@/lib/video/edit-pauses";
+import { pausesCut, pausesView, storedStateOf } from "@/lib/video/edit-pauses";
+import { requestEditorAudio } from "@/lib/video/editor-audio";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
 import type { ShellAction, ShellState } from "@/lib/video/editor-shell";
 import { DOT, EDITOR_WORDS } from "@/lib/video/editor-words";
@@ -46,13 +53,19 @@ type State = ShellState<Edit, unknown>;
 type Action = ShellAction<Edit, unknown>;
 type Reducer = (state: State, action: Action) => State;
 
-// What React keeps for the one editor on the page, kept here by the stand-in hooks: its refs, by the
-// order the component asks for them, and its state; and what it asked for and dispatched.
+/** One useState's value, and its setter, which keeps each value it is handed for the next render and records it. */
+type StateSlot = { value: unknown; readonly set: jest.Mock };
+
+// What React keeps for the one editor on the page, kept here by the stand-in hooks: its refs and its
+// useState values, each by the order the component asks for them, and its state; and what it asked
+// for and dispatched.
 type Hooks = {
-  slots: Slot[]; next: number; state: State | undefined; reducer: Reducer | undefined;
+  slots: Slot[]; next: number; states: StateSlot[]; nextState: number; state: State | undefined; reducer: Reducer | undefined;
   reducerCalls: (readonly unknown[])[]; effects: AskedEffect[]; dispatched: Action[];
 };
-const freshHooks = (): Hooks => ({ slots: [], next: 0, state: undefined, reducer: undefined, reducerCalls: [], effects: [], dispatched: [] });
+const freshHooks = (): Hooks => ({
+  slots: [], next: 0, states: [], nextState: 0, state: undefined, reducer: undefined, reducerCalls: [], effects: [], dispatched: [],
+});
 const mockHooks: Hooks = freshHooks();
 
 /** React's dispatch: one function for the component's whole life, which runs the reducer the component handed useReducer. */
@@ -76,6 +89,15 @@ jest.mock("react", () => {
       const at = mockHooks.next++;
       return (mockHooks.slots[at] ??= { current: initial });
     },
+    // One setter for the value's whole life, as React's, holding its own slot, so an old editor's setter never writes a new one's.
+    useState: (initial: unknown): [unknown, jest.Mock] => {
+      const at = mockHooks.nextState++;
+      if (mockHooks.states[at] === undefined) {
+        const slot: StateSlot = { value: initial, set: jest.fn((value: unknown) => { slot.value = value; }) };
+        mockHooks.states[at] = slot;
+      }
+      return [mockHooks.states[at].value, mockHooks.states[at].set];
+    },
     useEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
   };
 });
@@ -97,7 +119,16 @@ jest.mock("@/components/tutor/lesson-video-editor-views", () => {
 });
 jest.mock("@/lib/video/edit-pauses", () => {
   const actual = jest.requireActual<typeof import("@/lib/video/edit-pauses")>("@/lib/video/edit-pauses");
-  return { ...actual, pausesCut: jest.fn(actual.pausesCut), storedStateOf: jest.fn(actual.storedStateOf) };
+  return { ...actual, pausesCut: jest.fn(actual.pausesCut), storedStateOf: jest.fn(actual.storedStateOf), pausesView: jest.fn(actual.pausesView) };
+});
+// PTc's two calls, whose answers never come here (beforeEach), so a reading the shell starts stays out.
+jest.mock("@/lib/video/editor-audio", () => {
+  const actual = jest.requireActual<typeof import("@/lib/video/editor-audio")>("@/lib/video/editor-audio");
+  return { ...actual, requestEditorAudio: jest.fn() };
+});
+jest.mock("@/lib/video/audio-envelope", () => {
+  const actual = jest.requireActual<typeof import("@/lib/video/audio-envelope")>("@/lib/video/audio-envelope");
+  return { ...actual, loudnessOfM4a: jest.fn() };
 });
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -142,6 +173,7 @@ function mount(): void {
 /** One render, as React calls the component: the tree it returned and the effects it asked for. */
 function render(props: LessonVideoEditorProps = PROPS): Rendered {
   mockHooks.next = 0;
+  mockHooks.nextState = 0;
   const before = mockHooks.effects.length;
   const tree = LessonVideoEditor(props);
   return { tree, effects: mockHooks.effects.slice(before) };
@@ -229,6 +261,10 @@ function frameShown(): EditorFrame {
   if (frame === null) throw new Error("no frame yet");
   return frame;
 }
+/** What the views were handed at the newest render, its handlers included: every handler starts from the newest edit. */
+const shown = (): EditorViewProps => lastInput(editorView) as unknown as EditorViewProps;
+/** The shell's second useState: the failure line, whose setter records each line. */
+const FAILED_LINE = 1;
 
 let fetchSpy: jest.SpyInstance;
 
@@ -238,8 +274,9 @@ beforeEach(() => {
   (browserLeaveTarget as jest.Mock).mockReturnValue(LEAVE_TARGET);
   answers = [];
   mount();
-  // The shell never calls fetch: a call would be a read of the copy's audio, which reopening never needs.
+  // The shell never calls fetch itself: it hands it to PTc's calls, which never answer here.
   fetchSpy = jest.spyOn(globalThis, "fetch").mockImplementation(() => Promise.reject(new TypeError("Failed to fetch")));
+  jest.mocked(requestEditorAudio).mockImplementation(() => new Promise(() => undefined));
 });
 
 // Only this file's own spy is put back: restoring every mock would empty the module stand-ins' implementations.
@@ -255,7 +292,8 @@ describe("reopening a version", () => {
     expect(frame.lengthLine).toBe(`New version runs 10:02 of the original 12:41${DOT}14 pauses cut${DOT}1 section cut`);
     expect(frame.pieces).toEqual(E1_PIECES.filter(({ kind }) => kind !== "selected"));
     expect([frame.canMake, frame.canGoBack]).toEqual([false, true]);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // No audio is read: PTc's request, a jest.fn here (PTd-2), is never made, and no fetch either.
+    expect([fetchSpy.mock.calls, jest.mocked(requestEditorAudio).mock.calls]).toEqual([[], []]);
   });
 
   it("PS2 no state, or one that does not rebuild the parts, opens by today's rule", () => {
@@ -306,6 +344,64 @@ describe("making the new version", () => {
     expect(jest.mocked(storedStateOf).mock.calls.map(([asked]) => asked === edit)).toEqual([true]);
     const body = makeVersion.mock.calls[0][2];
     expect([Object.keys(body as object), body]).toEqual([["kept"], editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS)]);
+  });
+
+  it("PS17 Make waits for the first reading", () => {
+    openWith(standIn(), session(LIVE_KEPT, null));
+    // A trim first, so Make would be on.
+    slide(render().tree, 0, 10);
+    shown().onPausesOn(true);
+    render();
+    expect([frameShown().makeHeld, frameShown().canMake, jest.mocked(requestEditorAudio).mock.calls.length]).toEqual([true, false, 1]);
+    // Make is off, and its handler sends nothing either while it waits (O1).
+    shown().onMake();
+    expect(makeVersion).not.toHaveBeenCalled();
+    shown().onPausesOn(false);
+    render();
+    expect([frameShown().makeHeld, frameShown().canMake]).toEqual([false, true]);
+    shown().onMake();
+    const edit = editNow();
+    const body = makeVersion.mock.calls[0][2] as { readonly kept: readonly KeptSpan[]; readonly editor: EditorState };
+    expect([body.kept, body.editor.pauses]).toEqual([editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS)?.kept, { on: false, level: 10, spans: [] }]);
+  });
+
+  it("PS18 a version made while a reopened version reads stores the shown level", () => {
+    openWith(standIn(), session(E1_KEPT, E1_STATE));
+    slide(render().tree, 0, 10);
+    shown().onPauseLevel(12);
+    render();
+    // The stored pauses stay cut while the new level is read, so nothing holds Make (PT-f).
+    expect([editNow().pauses.level, jest.mocked(requestEditorAudio).mock.calls.length, frameShown().makeHeld]).toEqual([12, 1, false]);
+    shown().onMake();
+    const edit = editNow();
+    const body = makeVersion.mock.calls[0][2] as { readonly kept: readonly KeptSpan[]; readonly editor: EditorState };
+    // The level the shown pauses were found at, with those pauses, and the very parts shown (O8).
+    expect(body.editor.pauses).toEqual({ on: true, level: 10, spans: PAUSES_MS });
+    expect(body.kept).toEqual(editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS)?.kept);
+    expect(readEditorState(body.editor)).toStrictEqual(body.editor);
+  });
+});
+
+describe("the Pauses group before any answer", () => {
+  it("PS16 before the first session the group is off and nothing reads", () => {
+    render();
+    const before = shown();
+    expect([before.frame, before.pauses, before.analysing, before.failedLine])
+      .toEqual([null, { on: false, level: 10, line: null, note: null, candidates: 0, long: false }, false, null]);
+    before.onPausesOn(true);
+    before.onPauseLevel(5);
+    expect([mockHooks.dispatched, jest.mocked(requestEditorAudio).mock.calls, mockHooks.states[FAILED_LINE].set.mock.calls]).toEqual([[], [], []]);
+  });
+
+  it("PS7d ticking a reopened version again reads nothing", () => {
+    openWith(standIn(), session(E1_KEPT, E1_STATE));
+    shown().onPausesOn(false);
+    render();
+    // Unticked, its pauses are kept but no longer cut.
+    expect([editNow().pauses.on, editNow().pauses.found, frameShown().canMake]).toEqual([false, PAUSES, true]);
+    shown().onPausesOn(true);
+    render();
+    expect([jest.mocked(requestEditorAudio).mock.calls, editNow().pauses.found, frameShown().canMake]).toEqual([[], PAUSES, false]);
   });
 });
 
@@ -369,5 +465,20 @@ describe("the pauses cut", () => {
     const trimmed = worked();
     render();
     expect([trimmed, worked()]).toEqual([2, 2]);
+  });
+
+  it("PC4 the Pauses view is worked out once per edit", () => {
+    const worked = (): number => jest.mocked(pausesView).mock.calls.length;
+    openWith(standIn(), session(E1_KEPT, E1_STATE));
+    expect(worked()).toBe(1);
+    // A poll moves the playhead and keeps the edit: the render takes the view it has.
+    mockDispatch({ type: "polled", time: 42, paused: true });
+    render();
+    expect([state().position, worked()]).toEqual([42, 1]);
+    // A pause step is a new edit: its view is worked out once, at the next render, and then kept.
+    shown().onPauseLevel(12);
+    render();
+    render();
+    expect([editNow().pauses.level, worked()]).toEqual([12, 2]);
   });
 });

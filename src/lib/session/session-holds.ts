@@ -2,7 +2,9 @@ import { useEffect } from "react";
 
 // Session holds (plan tasks 3.4 and 3.4-L3): something in this tab that must not be signed out for
 // inactivity while it lasts. The recorder holds the session while a take is recording or paused,
-// since the take lives only in that tab's memory.
+// and, with lecture video on, from Stop until the take is uploaded (3.R's F1), since the take
+// lives only in that tab's memory. The caption editor and the lesson video editor hold it too
+// (PAUSED_HOLD_MS) while they have unsaved work.
 // - Each hold has a limit: how long after the last input it may keep the session. The inactivity
 //   guard renews the session while a hold is taken and the last input is inside the longest limit
 //   taken, and a release inside that limit counts as activity. Past it the guard lets the hold go,

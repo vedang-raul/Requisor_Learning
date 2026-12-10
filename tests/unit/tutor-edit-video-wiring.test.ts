@@ -48,7 +48,7 @@ const editorsOf = (source: Source) => tagged(wizardOf(source), source, "LessonVi
   attributes: element.attributes.properties.map((attribute) => written(attribute, source)),
 }));
 const ATTRIBUTES = [
-  "assetId={editingAsset}", "lessonId={wizardLessonId}", "title={title}", "maxDurationSeconds={lectureVideo.maxDurationSeconds}",
+  "assetId={editingAsset}", "lessonId={wizardLessonId}", "title={savedLesson?.title ?? title}", "maxDurationSeconds={lectureVideo.maxDurationSeconds}",
   "makeVersion={uploads.makeVersion}", "onClose={() => setEditingAsset(null)}",
 ];
 const EDITOR = { guard: "editingAsset !== null && uploads !== null && lectureVideo !== null", attributes: ATTRIBUTES };
@@ -134,8 +134,9 @@ describe("Edit video opens the lesson video editor (plan task E2f-2)", () => {
     expect(changed(lines(2), `${ATTRIBUTES[2]}\n          maxDurationSeconds={1800}`)).toEqual([withAttribute(3, "maxDurationSeconds={1800}")]);
     // A lesson the automatic save made has no lesson prop, so the version would name no lesson.
     expect(changed(lines(0), `${ATTRIBUTES[0]}\n          lessonId={lesson?.id ?? ""}`)).toEqual([withAttribute(1, "lessonId={lesson?.id ?? \"\"}")]);
-    // The title as typed, as the paragraph writes it (overlap 17: the caption editor shows the saved one; E.R picks one).
-    expect(changed(lines(1), `${ATTRIBUTES[1]}\n          title={savedLesson?.title ?? title}`)).toEqual([withAttribute(2, "title={savedLesson?.title ?? title}")]);
+    // The saved title, as the caption editor shows it: the editing review (E.R) picked it for overlap 17, so the
+    // title as typed is now the change to catch.
+    expect(changed(lines(1), `${ATTRIBUTES[1]}\n          title={title}`)).toEqual([withAttribute(2, "title={title}")]);
   });
 
   it("W3 the editor is the wizard's own last child, outside the sliding step, with no key", () => {

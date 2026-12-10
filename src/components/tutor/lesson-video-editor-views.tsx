@@ -2,13 +2,17 @@
 // (editor.html:397-479), with E4's Failed and Daily limit cards (:576-601) in the make box, drawn
 // from E2c's frame. Plain functions with no hook, as upload-video-tab.tsx's parts are, so a test
 // reads every handler from the tree they return. Every word comes from E2c's and E2e's words
-// modules: the views hold none of their own. No Pauses group, no text controls, no export, no Stop.
+// modules: the views hold none of their own. The right column ends with the Pauses group
+// (editor.html:480-485), its state lines as the approved pauses states mock draws them (Open Design
+// project 'Requisor: removing pauses, the states (9 Dec)'). No text controls, no export, no Stop.
 import type { ReactElement, ReactNode } from "react";
-import { AlertCircle, Info, Play, Scissors, X } from "lucide-react";
+import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
+import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
 import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
+import type { PausesView } from "@/lib/video/edit-pauses";
 import type { CutRow, EditorFrame, TimelinePiece, TrimPoint } from "@/lib/video/editor-frame";
 import type { MakeBox } from "@/lib/video/editor-shell";
-import { DOT, EDITOR_WORDS, titlePart } from "@/lib/video/editor-words";
+import { DOT, EDITOR_WORDS, PAUSE_WORDS, titlePart } from "@/lib/video/editor-words";
 
 export type EditorViewProps = {
   readonly title: string;
@@ -35,6 +39,16 @@ export type EditorViewProps = {
   /** Called with the row's id (CutRow.id). */
   readonly onBringBack: (id: number) => void;
   readonly onUndo: (id: number) => void;
+  /** The Pauses group: the box, the level, the found line and the note under it, and whether the video is long (pausesView). */
+  readonly pauses: PausesView;
+  /** The shell's reading of the copy's audio is out: while the box is ticked the group is busy, with its listening line (P2). */
+  readonly analysing: boolean;
+  /** The line of the last reading that failed, until the next try (pausesFailedLine; O3); null otherwise. */
+  readonly failedLine: string | null;
+  /** Called with the box's new state. */
+  readonly onPausesOn: (on: boolean) => void;
+  /** Called with the slider's level, a whole number from 0 to PAUSE_LEVEL_MAX. */
+  readonly onPauseLevel: (level: number) => void;
 };
 
 const PIECE: Readonly<Record<TimelinePiece["kind"], string>> = {
@@ -57,6 +71,10 @@ const CARD_ICON = "mt-0.5 h-4 w-4 flex-none";
 const MARK = "focus-ring inline-flex h-8 items-center rounded-lg border border-border px-3 text-xs font-medium hover:bg-zinc-100";
 const ROW = "flex items-center justify-between gap-2 rounded-[10px] border border-border bg-white px-2.5 py-2 text-[13px]";
 const NEW_ROW = "flex items-center justify-between gap-2 rounded-[10px] border border-primary/40 bg-primary/[0.04] px-2.5 py-2 text-[13px]";
+// The Pauses group's found line and the note under it (the pauses states mock's t-xs c-500 mt-4).
+const PAUSE_LINE = "mt-1 text-xs text-zinc-500";
+// The sensitivity slider's label (the mock's lbl mt-12, editor.html:484), dimmed while the box is off.
+const SENSITIVITY = "mt-3 block text-xs text-zinc-500";
 
 // The first tick starts at its place and the last ends there, so neither runs past the timeline (editor.html:264-267).
 const tickClass = (index: number, count: number): string =>
@@ -154,7 +172,8 @@ function cardOf(props: EditorViewProps): ReactNode {
   return make.kind === "failed" ? failedCard(props.onTryAgain) : null;
 }
 
-// While a call is out both buttons are off and the box is busy.
+// While a call is out both buttons are off and the box is busy. While Make waits for the pauses, a line under the
+// buttons says so (the pauses states mock's P2, O1); the frame keeps Make off meanwhile.
 function makeBoxOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
   const sending = props.make.kind === "sending";
   return (
@@ -165,6 +184,7 @@ function makeBoxOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
         <button type="button" onClick={props.onMake} disabled={!frame.canMake || sending} className="focus-ring inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{EDITOR_WORDS.make}</button>
         <button type="button" onClick={props.onGoBack} disabled={!frame.canGoBack || sending} className="focus-ring inline-flex h-10 items-center rounded-lg px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50">{EDITOR_WORDS.goBack}</button>
       </div>
+      {frame.makeHeld ? <p className="text-xs text-zinc-500">{PAUSE_WORDS.makeHeld}</p> : null}
       {cardOf(props)}
       <p className="text-xs text-zinc-500">{EDITOR_WORDS.limit}</p>
     </div>
@@ -203,6 +223,7 @@ function cutRowOf(props: EditorViewProps, row: CutRow): ReactElement {
   );
 }
 
+// At the 100-part limit, a line under Cut this part says why it is off (the pauses states mock's P7, O6).
 function cutOf(props: EditorViewProps, frame: EditorFrame, sending: boolean): ReactElement {
   return (
     <fieldset disabled={sending} className="space-y-2">
@@ -217,7 +238,43 @@ function cutOf(props: EditorViewProps, frame: EditorFrame, sending: boolean): Re
           <Scissors className="h-3.5 w-3.5" aria-hidden="true" />{EDITOR_WORDS.cutThisPart}
         </button>
       </div>
+      {frame.cutAtLimit ? <p role="status" className="text-xs text-amber-700">{EDITOR_WORDS.cutAtLimit}</p> : null}
       {frame.rows.length === 0 ? null : <ul className="mt-3 space-y-1.5">{frame.rows.map((row) => cutRowOf(props, row))}</ul>}
+    </fieldset>
+  );
+}
+
+// While the box is ticked and the audio is read: the spinner and the listening line, with the long-video hint on a
+// video of an hour or more, the two as one line (the pauses states mock's P2).
+const listeningOf = (pauses: PausesView): ReactElement => (
+  <p role="status" className="mt-1 flex items-start gap-1.5 text-xs text-zinc-500">
+    <Loader2 className="mt-0.5 h-3.5 w-3.5 flex-none animate-spin" aria-hidden="true" />
+    <span>{pauses.long ? `${PAUSE_WORDS.listening} ${PAUSE_WORDS.longVideo}` : PAUSE_WORDS.listening}</span>
+  </p>
+);
+
+// Frame E2's Pauses group (editor.html:480-485) in the mock's order: the box, the found line and the note under it
+// (pausesView), the listening line while the box is ticked and the audio is read (P2), the failure line until the
+// next try (P3), then the slider, off and dimmed while the box is off (P1). Unticked while the audio is read, the
+// group looks as it does off. No space-y: it would outweigh the lines' own top margins.
+function pausesOf(props: EditorViewProps, sending: boolean): ReactElement {
+  const { pauses, failedLine } = props;
+  const listening = pauses.on && props.analysing;
+  return (
+    <fieldset disabled={sending} aria-busy={listening ? true : undefined}>
+      <legend className="text-sm font-semibold">{PAUSE_WORDS.legend}</legend>
+      <label className="mt-2 flex items-center gap-2 text-sm">
+        <input type="checkbox" className="accent-primary" checked={pauses.on} onChange={(event) => props.onPausesOn(event.target.checked)} />
+        {PAUSE_WORDS.remove}
+      </label>
+      {pauses.line === null ? null : <p className={PAUSE_LINE}>{pauses.line}</p>}
+      {pauses.note === null ? null : <p className={PAUSE_LINE}>{pauses.note}</p>}
+      {listening ? listeningOf(pauses) : null}
+      {failedLine === null ? null : <p role="alert" className="mt-1 text-xs text-amber-700">{failedLine}</p>}
+      <label className={pauses.on ? SENSITIVITY : `${SENSITIVITY} opacity-50`}>
+        {PAUSE_WORDS.sensitivity}
+        <input type="range" className="mt-1 block w-full accent-primary" min={0} max={PAUSE_LEVEL_MAX} step={1} value={pauses.level} disabled={!pauses.on} onChange={(event) => props.onPauseLevel(Number(event.target.value))} />
+      </label>
     </fieldset>
   );
 }
@@ -240,13 +297,14 @@ function leftOf(props: EditorViewProps): ReactElement {
   );
 }
 
-// The trim and the cuts wait while a call is out, so no change made during the wait is dropped unseen.
+// The trim, the cuts and the pauses wait while a call is out, so no change made during the wait is dropped unseen.
 function rightOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
   const sending = props.make.kind === "sending";
   return (
     <div className="space-y-5 rounded-2xl border border-border bg-white p-4 shadow-sm">
       {trimOf(props, frame, sending)}
       {cutOf(props, frame, sending)}
+      {pausesOf(props, sending)}
     </div>
   );
 }
