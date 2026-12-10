@@ -375,6 +375,8 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Next.js 16.4.6** (everyone): the framework moves from 16.4.2 to 16.4.6, the security release
+  main moved to on 7 Dec, pinned to that exact version. No database change.
 - **Captions area: automatic captions and edited videos** (tutors; only while lecture video is
   on): with `MEDIA_CAPTIONS=auto`, the area says while English captions are being made from the
   video's sound and when they are done. An automatic row is marked "Automatic", with a reminder to
