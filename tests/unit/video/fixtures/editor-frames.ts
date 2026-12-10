@@ -2,10 +2,11 @@
 // being marked) and frame E2 (the same lesson's video re-edited, with Cut 1 from the live version
 // and Cut 2 new). They are drawn in editor.html of the Open Design project
 // requisor-lecture-video-1119b, which is outside the repo, so the numbers are written out here with
-// each list's lines in that file. Five of this part's test files read this one copy. It takes only
-// types from src, so it loads whatever the modules under test hold.
+// each list's lines in that file, as is the state frame E1's version stores (plan task PTa). It
+// takes only types from src, so it loads whatever the modules under test hold. Tests share it.
 import type { KeptSpan } from "@/lib/media/clips";
 import type { Span } from "@/lib/video/video-editing";
+import type { EditorState } from "@/lib/media/editor-state";
 
 /** The heading's lesson title (editor.html:300, :398). */
 export const LESSON_TITLE = "Supply chains basics";
@@ -78,3 +79,11 @@ export const RULER: ReadonlyArray<{ readonly text: string; readonly left: number
   Object.freeze({ text: "9:00", left: 70.96 }),
   Object.freeze({ text: "12:41", left: 100 }),
 ]);
+
+/** The stored editor state behind E1_KEPT (plan task PTa): frame E1's trim, Cut 1 and its 14 pauses, the box ticked at level 10 (editor.html:366-371). */
+export const E1_STATE: EditorState = Object.freeze({
+  v: 1,
+  trim: Object.freeze({ startMs: 4_000, endMs: 751_000 }),
+  cuts: freezeSpans([[192_000, 245_000]]),
+  pauses: Object.freeze({ on: true, level: 10, spans: PAUSES_MS }),
+});

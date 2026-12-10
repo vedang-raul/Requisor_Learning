@@ -51,9 +51,6 @@ export type CaptionJobSnapshot = { readonly status: TranscribeJobStatus; readonl
 
 type Fields = Readonly<Record<string, unknown>>;
 type AwsJobStatus = "QUEUED" | "IN_PROGRESS" | "COMPLETED" | "FAILED";
-// Where a job's subtitle file may be named from: the three URI forms of our bucket in our Region,
-// and where the asset id sits in a key, all worked out from checked settings before anything is sent.
-type OutputPlace = { readonly origins: readonly string[]; readonly assetAt: number };
 
 // A record keyed by AWS's names, read with Object.hasOwn, so nothing inherited maps to a status.
 const JOB_STATUSES: Readonly<Record<AwsJobStatus, Exclude<TranscribeJobStatus, "missing">>> = Object.freeze({
@@ -201,44 +198,36 @@ export async function startCaptionJob(client: TranscribeSender, cfg: MediaConfig
   return "started";
 }
 
-function outputPlaceOf(cfg: MediaConfig, jobId: string): OutputPlace {
+// The job's own .vtt key under the row's asset, in each of the three URI forms of our bucket in our
+// Region, all built from checked settings before anything is sent. Real replies name the https forms.
+function subtitleUrisOf(cfg: MediaConfig, assetId: string, jobId: string): readonly string[] {
   const bucket = deliveryBucketOf(cfg);
   const region = checkedRegion(cfg);
-  // Every asset folder is as long as any other, so a job key's asset id starts here. Built through
-  // keys.ts, which checks the prefix.
-  const assetAt = assetPrefix(cfg, jobId).length - UUID_LENGTH - 1;
-  const origins = [`s3://${bucket}/`, `https://s3.${region}.amazonaws.com/${bucket}/`, `https://${bucket}.s3.${region}.amazonaws.com/`];
-  return { origins, assetAt };
+  const key = captionJobOutputKeys(cfg, assetId, jobId).vtt;
+  return [`s3://${bucket}/${key}`, `https://s3.${region}.amazonaws.com/${bucket}/${key}`, `https://${bucket}.s3.${region}.amazonaws.com/${key}`];
 }
 
-// True when the job lists no subtitle file, or exactly one that is the job's .vtt key in one of our
-// bucket's URI forms. The URI is never fetched. getCaptionJob is not told the asset, so the asset id
-// is read at its place in the key and the whole key rebuilt and compared: no other job, file, bucket
-// or Region matches, but the job's folder under another asset's would. 5.3b reads the output by the
-// row's own asset, never by this URI.
-function outputMatches(cfg: MediaConfig, jobId: string, job: Fields, place: OutputPlace): boolean {
+// True when the job lists no subtitle file, or exactly one that is, whole and exactly, one of ours:
+// no other asset, job, file, bucket or Region matches. The URI is never fetched; 5.3b reads the
+// output by the row's own asset and job, never by this URI.
+function outputMatches(job: Fields, ours: readonly string[]): boolean {
   const subtitles = own(job, "Subtitles");
   const uris = isObject(subtitles) ? own(subtitles, "SubtitleFileUris") : undefined;
   if (uris === undefined || (Array.isArray(uris) && uris.length === 0)) return true;
-  if (!Array.isArray(uris) || uris.length !== 1 || typeof uris[0] !== "string") return false;
-  const uri: string = uris[0];
-  const origin = place.origins.find((start) => uri.startsWith(start));
-  if (origin === undefined) return false;
-  const key = uri.slice(origin.length);
-  const assetId = key.slice(place.assetAt, place.assetAt + UUID_LENGTH);
-  return isUuid(assetId) && key === captionJobOutputKeys(cfg, assetId, jobId).vtt;
+  return Array.isArray(uris) && uris.length === 1 && typeof uris[0] === "string" && ours.includes(uris[0]);
 }
 
 /**
- * A caption job's Transcribe status, and whether its subtitle file is the job's own .vtt key;
- * missing when Transcribe no longer has the job. Reads the job's name, status and subtitle file
- * URIs only. Throws a TypeError for a bad value before anything is sent, and TranscribeReplyError
- * for a reply about another job or with no known status. Any other error is the caller's.
+ * A caption job's Transcribe status, and whether its subtitle file is the job's own .vtt key under
+ * the row's asset; missing when Transcribe no longer has the job. Reads the job's name, status and
+ * subtitle file URIs only. Throws a TypeError for a bad value before anything is sent, and
+ * TranscribeReplyError for a reply about another job or with no known status. Any other error is
+ * the caller's.
  */
-export async function getCaptionJob(client: TranscribeSender, cfg: MediaConfig, jobId: string): Promise<CaptionJobSnapshot> {
+export async function getCaptionJob(client: TranscribeSender, cfg: MediaConfig, assetId: string, jobId: string): Promise<CaptionJobSnapshot> {
   const sender = transcribeSenderOf(client);
   const name = captionJobName(cfg, jobId);
-  const place = outputPlaceOf(cfg, jobId);
+  const ours = subtitleUrisOf(cfg, assetId, jobId);
   let reply: unknown;
   try {
     reply = await sender.send(new GetTranscriptionJobCommand({ TranscriptionJobName: name }));
@@ -254,7 +243,7 @@ export async function getCaptionJob(client: TranscribeSender, cfg: MediaConfig, 
   if (typeof status !== "string" || !Object.hasOwn(JOB_STATUSES, status)) {
     throw new TranscribeReplyError("GetTranscriptionJob reply has no known job status");
   }
-  return Object.freeze({ status: JOB_STATUSES[status as AwsJobStatus], outputMatches: outputMatches(cfg, jobId, job, place) });
+  return Object.freeze({ status: JOB_STATUSES[status as AwsJobStatus], outputMatches: outputMatches(job, ours) });
 }
 
 /**

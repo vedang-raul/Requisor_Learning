@@ -7,6 +7,8 @@
 // takes the result; and normalizeKeptSpans then holds it to 100 spans, as the server would. It loads
 // clips.ts and nothing else, so an editor's chunk can hold it. render-request.ts must not import it:
 // part-uploader-boundary.test.ts pins what the shell chunk loads.
+// editSpans is the same list before that hold, which the editor counts so that no step on an edit
+// opened from at most 100 parts ever needs the server's merge (plan task PTa).
 import { MIN_KEPT_SPAN_MS, normalizeKeptSpans, type KeptSpan } from "./clips";
 
 /** A kept part as an editor holds it, in seconds of original time. Its own name: the core can't import the app's Span, and KeptSpan is in milliseconds. */
@@ -19,6 +21,7 @@ export type EditBody = { readonly kept: readonly KeptSpan[] };
 const LAST_MS = 100 * 3600 * 1000 - 1;
 
 const NO_PARTS: readonly KeptSeconds[] = Object.freeze([]);
+const NO_SPANS: readonly KeptSpan[] = Object.freeze([]);
 
 const isBound = (value: number): boolean => Number.isSafeInteger(value) && value >= 1;
 
@@ -48,6 +51,14 @@ function mergedSpans(spans: readonly KeptSpan[]): readonly KeptSpan[] {
   return merged;
 }
 
+/** The kept parts as editBody holds them before normalizeKeptSpans: clamped, merged and without parts under MIN_KEPT_SPAN_MS. Any number of spans; frozen; none when the bounds are not whole numbers from 1. The editor counts this list so that an edit opened from at most 100 parts never needs the server's merge (PTa). */
+export function editSpans(parts: readonly KeptSeconds[], originalMs: number, capSeconds: number): readonly KeptSpan[] {
+  if (!isBound(originalMs) || !isBound(capSeconds)) return NO_SPANS;
+  const limit = Math.min(originalMs, capSeconds * 1000, LAST_MS);
+  const kept = mergedSpans(clampedSpans(parts, limit)).filter(({ startMs, endMs }) => endMs - startMs >= MIN_KEPT_SPAN_MS);
+  return Object.freeze(kept.map(({ startMs, endMs }) => Object.freeze({ startMs, endMs })));
+}
+
 /**
  * The body for the kept parts, or null when nothing is kept or the bounds are not whole numbers
  * from 1. Times are rounded to whole milliseconds and held to the smallest of the original, the cap
@@ -56,9 +67,7 @@ function mergedSpans(spans: readonly KeptSpan[]): readonly KeptSpan[] {
  * the parts handed to normalizeKeptSpans pass its check.
  */
 export function editBody(parts: readonly KeptSeconds[], originalMs: number, capSeconds: number): EditBody | null {
-  if (!isBound(originalMs) || !isBound(capSeconds)) return null;
-  const limit = Math.min(originalMs, capSeconds * 1000, LAST_MS);
-  const kept = mergedSpans(clampedSpans(parts, limit)).filter(({ startMs, endMs }) => endMs - startMs >= MIN_KEPT_SPAN_MS);
+  const kept = editSpans(parts, originalMs, capSeconds);
   return kept.length === 0 ? null : Object.freeze({ kept: normalizeKeptSpans(kept) });
 }
 

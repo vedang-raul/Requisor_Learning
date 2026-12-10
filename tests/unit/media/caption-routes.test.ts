@@ -270,7 +270,7 @@ describe("GET /api/media/lessons/<lessonId>/captions/<language>/", () => {
     expect((await getCaption()).status).toBe(200);
   });
 
-  // Only off hides captions: auto serves the files as upload does, until automatic captions come.
+  // Only off hides captions: auto serves the files as upload does, automatic captions among them.
   it("serves the file under auto as under upload", async () => {
     useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto" });
     setUp({}, [fileReply(CAPTION_VTT)]);

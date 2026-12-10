@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   CLIP_FRAMES_PER_SECOND, keptFrameCount, keptMsOf, normalizeKeptSpans, readKeptSpans, type KeptSpan,
 } from "@/lib/media/clips";
-import { editBody, keptSecondsOf, sameKept, wholeBody, type EditBody, type KeptSeconds } from "@/lib/media/edit-request";
+import { editBody, editSpans, keptSecondsOf, sameKept, wholeBody, type EditBody, type KeptSeconds } from "@/lib/media/edit-request";
 import { LECTURE_V1_CLIP_MARGIN_SECONDS } from "@/lib/media/profiles/lecture-v1";
 import { CAP_SECONDS, E2_KEPT, ORIGINAL_MS } from "../video/fixtures/editor-frames";
 import { loadsFrom, SRC } from "./fixtures/module-graph";
@@ -124,6 +124,55 @@ describe("editBody", () => {
     const body = editBody([part(0, 400_000)], 400_000_000, 400_000) as EditBody;
     expect(body.kept).toEqual([span(0, 359_999_999)]);
     expect(readKeptSpans(body.kept)).not.toBeNull();
+  });
+});
+
+describe("editSpans", () => {
+  it("editSpans gives the clamped, merged list before the 100-span hold", () => {
+    const spans = editSpans(MANY_PARTS, 1_500_000, 14_400);
+    expect(spans).toHaveLength(150);
+    expect([spans[0], spans[spans.length - 1]]).toEqual([span(0, 9000), span(1_490_000, 1_499_000)]);
+    // The 100 ms part is dropped after the merge.
+    expect(editSpans([part(5, 10), part(0, 6), part(10, 12), part(20, 20.1)], ORIGINAL_MS, CAP_SECONDS)).toEqual([span(0, 12000)]);
+  });
+
+  it("editBody is normalizeKeptSpans of editSpans, and null exactly when editSpans is empty", () => {
+    const inputs: ReadonlyArray<readonly [readonly KeptSeconds[], number, number]> = [
+      [MANY_PARTS, 1_500_000, 14_400],
+      [inSeconds(E2_KEPT), ORIGINAL_MS, CAP_SECONDS],
+      [[part(4.0004, 191.9996)], ORIGINAL_MS, CAP_SECONDS],
+      [[part(0, 100), part(200, 761)], 761_000, 600],
+      [[part(650, 761)], 761_000, 600],
+      [[part(10, 10.199)], ORIGINAL_MS, CAP_SECONDS],
+      [[], ORIGINAL_MS, CAP_SECONDS],
+      [[part(0, 10)], 0, CAP_SECONDS],
+      [[part(0, 10)], 1.5, CAP_SECONDS],
+      [[part(0, 10)], NaN, CAP_SECONDS],
+    ];
+    const expected = inputs.map(([parts, originalMs, capSeconds]) => {
+      const spans = editSpans(parts, originalMs, capSeconds);
+      return spans.length === 0 ? null : { kept: normalizeKeptSpans(spans) };
+    });
+    expect(inputs.map(([parts, originalMs, capSeconds]) => editBody(parts, originalMs, capSeconds))).toEqual(expected);
+    // Both kinds of answer are among them.
+    expect(expected.filter((body) => body === null)).toHaveLength(6);
+  });
+
+  it("editSpans is frozen, refuses the bounds editBody refuses, and leaves the parts as they were", () => {
+    // Each bad bound comes with a part that good bounds would keep.
+    const kept = [part(0, 10)];
+    expect(editSpans(kept, ORIGINAL_MS, CAP_SECONDS)).toEqual([span(0, 10000)]);
+    const refused = [
+      ...[0, -1, 1.5, NaN, Infinity].map((originalMs) => editSpans(kept, originalMs, CAP_SECONDS)),
+      ...[0, 1.5, NaN].map((capSeconds) => editSpans(kept, ORIGINAL_MS, capSeconds)),
+    ];
+    expect(refused.map((spans) => [spans.length, Object.isFrozen(spans)])).toEqual(refused.map(() => [0, true]));
+    const spans = editSpans(MANY_PARTS, 1_500_000, 14_400);
+    expect([Object.isFrozen(spans), spans.every((each) => Object.isFrozen(each))]).toEqual([true, true]);
+    const given = Object.freeze([Object.freeze(part(5, 10)), Object.freeze(part(0, 6)), Object.freeze(part(20, 30))]);
+    const copy = given.map((each) => ({ ...each }));
+    editSpans(given, ORIGINAL_MS, CAP_SECONDS);
+    expect(given).toEqual(copy);
   });
 });
 

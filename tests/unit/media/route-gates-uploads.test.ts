@@ -2,7 +2,8 @@
 // seven new route names, the 409, 413 and 502 answers, the fields a refusal may carry besides its
 // message, the answer to a failed AWS call, and the JSON body check. A log line still holds a fixed
 // event, the route and an error's name, plus S3's HTTP status for an AWS failure: never a message,
-// which for AWS names the account, buckets and ARNs.
+// which for AWS names the account, buckets and ARNs. Task 5.3b adds Try again's route,
+// auto_captions, and its four codes: auto_captions_off, _active, _limit and _exists.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import { DeliveryTextError } from "@/lib/media/delivery";
@@ -58,6 +59,13 @@ describe("the upload routes' names", () => {
     expect(consoleLines().map((line) => JSON.parse(line) as unknown)).toEqual(
       names.map((route) => ({ event: "media_route_failed", route, error: "Error" })),
     );
+  });
+
+  // Task 5.3b's Try again: POST /api/media/lessons/<lessonId>/auto-captions/.
+  it("knows the automatic captions route's name", () => {
+    expect(isMediaRoute("auto_captions")).toBe(true);
+    routeFailure("auto_captions", new Error("x"));
+    expect(onlyLine()).toEqual({ event: "media_route_failed", route: "auto_captions", error: "Error" });
   });
 
   it.each([["upload"], ["UPLOAD_CREATE"], [""], ["toString"], ["constructor"], ["__proto__"], [null], [7], [undefined], [{}]])(
@@ -122,12 +130,22 @@ describe("refusal: the fields a refusal may carry", () => {
     expect(await bodyOf(refusal(409, "No.", { code }))).toEqual({ error: "No.", code });
   });
 
+  // Task 5.3b adds Try again's four: automatic captions are off, being made, over the day's cap, or
+  // already there or made. The Captions area picks its own words by the code (5.3d).
+  it.each(["auto_captions_off", "auto_captions_active", "auto_captions_limit", "auto_captions_exists"] as const)(
+    "carries the automatic captions code %s alone",
+    async (code) => {
+      expect(await bodyOf(refusal(409, "No.", { code }))).toEqual({ error: "No.", code });
+    },
+  );
+
   it("lists every code it knows when it refuses one", () => {
     expect(() => refusal(409, "No.", loose<RefusalExtra>({ code: "conflict" }))).toThrow(new TypeError(
       "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
         + "edit_not_available, not_pending, not_retryable, render_in_progress, stale, caption_bad_name, caption_not_utf8, caption_no_cues, "
         + "caption_none_inside, caption_too_many_cues, caption_long_text, caption_too_large, caption_too_many_languages, "
-        + "caption_edited_video, caption_not_uploader or captions_off",
+        + "caption_edited_video, caption_not_uploader, captions_off, auto_captions_off, auto_captions_active, auto_captions_limit "
+        + "or auto_captions_exists",
     ));
   });
 

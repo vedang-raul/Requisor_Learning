@@ -2,10 +2,12 @@
 // (requisor-lecture-video-1119b: R1 and its two variants, R2 and its cards, R3, the first screen and R1's
 // notes), so the recorder renders strings that are tested here. Wordings the mock doesn't draw are named
 // compositions, which the product owner may veto: C-R3 for a refused start's red line and C-R4 for a take's
-// upload that ended any other way. Apostrophes are straight, as the mock writes them; the middle dot and the
-// ellipsis are written as escapes, so the file stays ASCII.
+// upload that ended any other way. 3.3c adds R4's second line and R1's two questions, which C-R2 splits into a
+// title and a message as U6 m is; the rest of R4's and R2's words are the Upload tab's own (upload-words.ts).
+// Apostrophes are straight, as the mock writes them; the middle dot and the ellipsis are written as escapes, so
+// the file stays ASCII.
 import type { CreateRefusal } from "@/lib/uploads/types";
-import { ENDED_CARD, startRefusalLine, START_REFUSED } from "@/lib/uploads/upload-words";
+import { ENDED_CARD, retryLine, startRefusalLine, START_REFUSED } from "@/lib/uploads/upload-words";
 
 /** The mock's separator between the parts of a line. */
 export const DOT = " \u00b7 ";
@@ -56,6 +58,18 @@ export const TAKE_ENDED_CARD = Object.freeze({
 
 /** R2's Try again, on the limit's card, and C-R4's. */
 export const TAKE_TRY_AGAIN = "Try again";
+
+/** R4's second line (recorder.html:672): where Retry carries on from, the share the server holds, then C-R4's sentence. */
+export const r4Line = (percent: number): string => `${retryLine(percent)} ${TAKE_ENDED_CARD.body}`;
+
+// What both of R1's questions say of a take that isn't uploaded (recorder.html:425, :426).
+const TAKE_LOST = "This take hasn't been uploaded and will be lost.";
+
+/** C-R2: Record again's question while the take isn't uploaded, with today's confirm label. */
+export const RECORD_AGAIN_QUESTION = Object.freeze({ title: "Record again?", message: TAKE_LOST, confirm: "Discard" });
+
+/** C-R2: Back to the lesson's question while the take isn't uploaded, confirmed with the first screen's X button's label. */
+export const CLOSE_QUESTION = Object.freeze({ title: "Close the recorder?", message: TAKE_LOST, confirm: "Close the recorder" });
 
 /** C-R3: the Upload tab's red lines whose next step is to choose the file again or reload the page, with the take's instead. */
 export const TAKE_START_REFUSED = Object.freeze({

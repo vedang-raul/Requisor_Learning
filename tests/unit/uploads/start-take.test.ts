@@ -1,10 +1,11 @@
 // What "Use this take for the lesson" does (plan task 3.3a, decision 7): U6 m's question for a lesson that already
 // has a video, then the start from the recorder tab's own uploads provider, as a recording, then the create's answer
-// mapped to what the recorder draws. Nothing goes on once the recorder has closed. The steps are stand-ins that write
-// down each call, so the order is checked as a list, as choose-video.test.ts does for a file.
-import { startTake, type TakeDeps } from "@/lib/uploads/start-take";
+// mapped to what the recorder draws. Nothing goes on once the recorder has closed. 3.3c refuses a take over either of
+// the server's caps before the question and before anything starts. The steps are stand-ins that write down each
+// call, so the order is checked as a list, as choose-video.test.ts does for a file.
+import { startTake, type Take, type TakeDeps } from "@/lib/uploads/start-take";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
-import { openUploadsLines } from "@/lib/uploads/upload-words";
+import { openUploadsLines, tooBigLines, tooLongLines } from "@/lib/uploads/upload-words";
 
 const LESSON = "intro-course-1764936000000";
 const ASSET = "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607";
@@ -18,6 +19,8 @@ const LESSONS = [
   { title: "Inventory basics", courseTitle: "Supply chains" },
   { title: "Course welcome", courseTitle: "Operations" },
 ];
+/** The server's two caps as the dev account's settings give them: 16 GB and 30 minutes. */
+const LIMITS = Object.freeze({ maxUploadBytes: 16 * 1024 ** 3, maxDurationSeconds: 1800 });
 
 const refusal = (httpStatus: number, error: string, code: string | null = null, extra: Record<string, unknown> = {}): CreateRefusal =>
   ({ httpStatus, error, code, retryAfterMs: null, extra });
@@ -37,7 +40,7 @@ function setUp(over: Partial<TakeDeps> = {}) {
     calls.push(`start ${job.source}`);
     return { ok: true, assetId: ASSET };
   });
-  const deps: TakeDeps = { lessonId: LESSON, askReplace: null, replaces: null, isOpen: () => open, start, ...over };
+  const deps: TakeDeps = { lessonId: LESSON, limits: LIMITS, askReplace: null, replaces: null, isOpen: () => open, start, ...over };
   return { deps, calls, close, askReplace, start };
 }
 
@@ -124,5 +127,32 @@ describe("using a take for the lesson", () => {
       });
       await expect(startTake(MP4, starting.deps)).resolves.toEqual({ kind: "closed" });
     }
+  });
+
+  it("a take over a cap is refused before U6 m and before anything starts", async () => {
+    // Caps a few bytes long, so a take can be a byte over the size cap; the length cap is the dev account's 30 minutes.
+    const caps = { maxUploadBytes: 3000, maxDurationSeconds: 1800 };
+    const take = (bytes: number, seconds: number): Take => ({ file: new File([new Uint8Array(bytes)], "pricing-bread-recording.webm", { type: "video/webm" }), seconds });
+    // Each press here would ask U6 m first, so a refusal that came after the question would show in the calls.
+    const press = async (given: Take) => {
+      const run = setUp({ limits: caps });
+      const outcome = await startTake(given, { ...run.deps, askReplace: run.askReplace });
+      return { outcome, calls: run.calls };
+    };
+    const STARTED = { outcome: { kind: "started", assetId: ASSET }, calls: ["ask", "start recording"] };
+    // A byte over the size cap: U6 c's lines (C-R15), and nothing is asked or started. Exactly the cap goes on.
+    await expect(press(take(3001, 60))).resolves.toEqual({ outcome: { kind: "over_cap", lines: tooBigLines(3001, caps) }, calls: [] });
+    await expect(press(take(3000, 60))).resolves.toEqual(STARTED);
+    // The take's own size, rounded up, not the cap's: 2 MiB and a byte reads 3 MB, where the cap reads 1 MB.
+    const big = 2 * 1024 ** 2 + 1;
+    expect(tooBigLines(big, caps)).not.toEqual(tooBigLines(caps.maxUploadBytes, caps));
+    await expect(press(take(big, 60))).resolves.toEqual({ outcome: { kind: "over_cap", lines: tooBigLines(big, caps) }, calls: [] });
+    // The length on the recorder's clock: half a second past the cap goes on, as the server allows; past that, U6 b's lines.
+    await expect(press(take(3000, 1800.5))).resolves.toEqual(STARTED);
+    await expect(press(take(3000, 1800.6))).resolves.toEqual({ outcome: { kind: "over_cap", lines: tooLongLines(1800.6, caps) }, calls: [] });
+    // Over both, the size is told first, as the Upload tab checks a file.
+    await expect(press(take(3001, 1801))).resolves.toEqual({ outcome: { kind: "over_cap", lines: tooBigLines(3001, caps) }, calls: [] });
+    // An empty take, which onstop never makes, starts nothing and asks nothing, as a take naming no container.
+    await expect(press({ file: new File([], "take.webm", { type: "video/webm" }), seconds: 0 })).resolves.toEqual({ outcome: { kind: "start_failed", refusal: null }, calls: [] });
   });
 });

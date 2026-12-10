@@ -69,7 +69,7 @@ const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
 // The fixture's database answers no asset row for the read of who may edit, so canEdit is false here.
 const OLD_LIVE = {
   status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-  edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
+  edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
 };
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
@@ -133,7 +133,7 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null,
-        edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
+        edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
       },
       pending: null,
     });
@@ -195,7 +195,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null,
-        edited: true, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null,
+        edited: true, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
       },
       pending: null,
     });

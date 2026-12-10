@@ -2,7 +2,8 @@
 // lesson status route. This file covers its checks, in order (the dev guard, the session and role,
 // the path's id, the settings, who may manage the lesson, the rate limit), and what it answers:
 // exactly the plan's keys, the render's error as its fixed message, mine for the uploader alone,
-// and whether the live video's version is an edit and this person may edit it (E2a).
+// and whether the live video's version is an edit and this person may edit it (E2a). Task 5.3b
+// adds each caption entry's source and the caption part's autoCaptions, null outside captions auto.
 // A read reconciles only a render the reader marks due, the pending upload's or the live video's
 // new version (E3); lesson-status-reconcile.test.ts covers those reads, and
 // lesson-status-captions.test.ts the live video's captions (5.2s), which are off here. The real
@@ -190,7 +191,7 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
         lesson: { title: "Week 1", courseTitle: "Intro" },
         live: {
           status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-          edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null,
+          edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
         },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -217,17 +218,19 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
     expect(Object.keys(body.live ?? {})).toEqual([
       "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "captions", "captionLengthMs", "canChangeCaptions",
+      "autoCaptions",
     ]);
     expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
     expect((body.live?.captions as readonly object[]).map((entry) => Object.keys(entry))).toEqual([
-      ["language", "label", "cueCount", "updatedAt", "revision"],
+      ["language", "label", "cueCount", "updatedAt", "revision", "source"],
     ]);
     expect(Object.keys(body.pending ?? {})).toEqual([
       "assetId", "status", "renderStatus", "error", "source", "fileName", "sizeBytes", "uploadedBytes", "createdAt", "expired", "mine",
     ]);
     const hiddenKeys = [
       "ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error", '"kept"', "startMs", "endMs",
-      "fileId", "file_id",
+      // Quoted, as "uploadedBytes" is a pending key the browser does get.
+      "fileId", "file_id", "uploaded_by", '"uploadedBy"',
     ];
     for (const hidden of hiddenKeys) expect(text).not.toContain(hidden);
     const hiddenValues = [

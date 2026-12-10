@@ -18,9 +18,10 @@ import { firstScreenNote, TakePanel } from "@/components/tutor/take-panel";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { startTake } from "@/lib/uploads/start-take";
 import {
-  freshSince, lessonFind, takeAfter, takeAsksFirst, takeAtRisk, takeFrame, takePressed, takeReplaces, takeUpload, watchingLesson, NO_TAKE, type TakeState,
+  freshSince, lessonFind, takeAfter, takeAfterCancel, takeAsksFirst, takeAtRisk, takeFrame, takeHeldNow, takeHold, takePressed, takeReplaces, takeUpload,
+  watchingLesson, NO_TAKE, type TakeState,
 } from "@/lib/uploads/take-frame";
-import { DOT, TAKE_FRAME } from "@/lib/uploads/take-words";
+import { CLOSE_QUESTION, DOT, RECORD_AGAIN_QUESTION, TAKE_FRAME } from "@/lib/uploads/take-words";
 import { lessonEntryOf } from "@/lib/uploads/upload-tab-frame";
 import { REPLACE_QUESTION } from "@/lib/uploads/upload-words";
 
@@ -408,12 +409,14 @@ export function VideoRecorder({
   const [writing, setWriting] = useState(false);
   const [scriptError, setScriptError] = useState<string | null>(null);
   // The take with lecture video on (plan task 3.3a): when the lesson's first watch began, for the 10-second find; when
-  // the take was stopped, so Use this take decides from a read sent since (S12); the take's upload, card and red line;
-  // a press out; and whether the lesson as saved has a YouTube video, from the wizard's brief (S4).
+  // the take was stopped, so Use this take decides from a read sent since (S12); the take's upload, card, red lines and
+  // whether the server was seen to hold it (3.3c); a press out; a Cancel's DELETE out; and whether the lesson as saved
+  // has a YouTube video, from the wizard's brief (S4).
   const [watchedAt, setWatchedAt] = useState<number | null>(null);
   const [stoppedAt, setStoppedAt] = useState<number | null>(null);
   const [takeState, setTakeState] = useState<TakeState>(NO_TAKE);
   const [starting, setStarting] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [briefYoutube, setBriefYoutube] = useState(false);
   // Set on every mount, as Strict Mode mounts twice in development; a press that answers after the tab closed changes nothing.
   const mountedRef = useRef(false);
@@ -551,10 +554,12 @@ export function VideoRecorder({
     setWatchedAt((current) => current ?? Date.now());
     return watchLesson(lessonId);
   }, [watching, watchLesson, lessonId]);
-  // From Stop until the take is uploaded, closing or reloading this tab asks first (decision 6). A listener of its own,
-  // beside the provider's while the take sends; its stop is kept for Back to the lesson's own question (3.3c).
+  // From Stop until the take is uploaded, by its run or by the server's word (takeUploaded), closing or reloading this
+  // tab asks first (decision 6). A listener of its own, beside the provider's while the take sends; its stop is kept for
+  // Back to the lesson, which asks its own question first.
   const takeEntry = uploads === null ? null : takeUpload(uploads.state, takeState.assetId);
-  const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null, upload: takeEntry });
+  const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null,
+    upload: takeEntry, lesson: lessonEntry, held: takeState.held });
   const stopWarningRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!atRisk) return undefined;
@@ -562,6 +567,10 @@ export function VideoRecorder({
     stopWarningRef.current = stop;
     return stop;
   }, [atRisk]);
+  // A read since the take's run started that shows the server holding it is kept (3.3c), as go-live then clears the
+  // pending upload: R3 stays R3, and the warning stays off.
+  const serverHolds = takeHeldNow(takeEntry, lessonEntry);
+  useEffect(() => { if (serverHolds) setTakeState(takeHold); }, [serverHolds]);
 
   function track(stream: MediaStream) {
     cleanupRef.current.push(() => stream.getTracks().forEach((t) => t.stop()));
@@ -716,7 +725,11 @@ export function VideoRecorder({
   async function recordAgain() {
     // Not while a press is out: its upload would carry on for a take the tutor discarded.
     if (starting) return;
-    if (!(await askConfirm("Discard this recording and start again? Download it first if you want to keep it.", { confirmLabel: "Discard", danger: true }))) return;
+    // C-R2's question while the take isn't uploaded (recorder.html:425); today's otherwise, as with lecture video off.
+    const discard = atRisk
+      ? askConfirm(RECORD_AGAIN_QUESTION.message, { title: RECORD_AGAIN_QUESTION.title, confirmLabel: RECORD_AGAIN_QUESTION.confirm, danger: true })
+      : askConfirm("Discard this recording and start again? Download it first if you want to keep it.", { confirmLabel: "Discard", danger: true });
+    if (!(await discard)) return;
     setRecording(null);
     setError(null);
     setTakeState(NO_TAKE);
@@ -727,12 +740,13 @@ export function VideoRecorder({
   // U6 m's question, as the app's confirm box, Cancel first, asked here in the recorder's tab (recorder.html:431).
   const askToReplace = () => askConfirm(REPLACE_QUESTION.message, { title: REPLACE_QUESTION.title, confirmLabel: REPLACE_QUESTION.confirm, cancelLabel: REPLACE_QUESTION.cancel });
   // Use this take for the lesson, or a card's button that starts again (decision 7): one press at a time, clearing the
-  // last card and red line first. A recorder closed meanwhile is told nothing.
+  // last card and red lines first, with lecture video's caps as the tutor layout read them (3.3c). A recorder closed
+  // meanwhile is told nothing.
   async function sendTake(replaces: string | null, ask: (() => Promise<boolean>) | null) {
-    if (uploads === null || recording === null || starting) return;
+    if (uploads === null || recording === null || lectureVideo === null || starting) return;
     setTakeState(takePressed);
     setStarting(true);
-    const outcome = await startTake(recording, { lessonId, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });
+    const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });
     if (outcome.kind === "closed") return;
     setStarting(false);
     setTakeState((current) => takeAfter(current, outcome));
@@ -740,10 +754,37 @@ export function VideoRecorder({
   // The question and what the take replaces come only from a read sent since Stop (S12), which the button waits for.
   const lessonStatus = find.kind === "found" ? find.status : null;
   const putTake = () => void sendTake(takeReplaces(lessonStatus), takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);
+  // The ended card's Try again, and Retry with no job kept to carry on (C-R16): decided as Use this take is, from a read
+  // since Stop, replacing the ended upload when the read names none to replace (3.3c).
+  const tryAgain = (assetId: string) => void sendTake(takeReplaces(lessonStatus) ?? assetId, takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);
+  // R4's Retry: the take's stopped upload carries on in this tab's provider from what the server holds.
+  function retryTake(assetId: string) {
+    if (uploads === null || starting) return;
+    setTakeState(takePressed);
+    if (!uploads.retry(assetId)) tryAgain(assetId);
+  }
+  // R2's Cancel upload: the DELETE, one at a time. A refused answer leaves C9's line under the row (C-R14); a discarded
+  // one turns the take's upload canceled, which draws R1 with the take. A recorder closed meanwhile is told nothing.
+  async function cancelTake(assetId: string) {
+    if (uploads === null || discarding) return;
+    setDiscarding(true);
+    setTakeState(takePressed);
+    const answer = await uploads.discard(assetId, lessonId);
+    if (!mountedRef.current) return;
+    setDiscarding(false);
+    setTakeState((current) => takeAfterCancel(current, answer));
+  }
 
   const live = phase === "ready" || phase === "recording" || phase === "paused";
   const hasScript = script.trim().length > 0;
   const closeTab = () => { window.close(); };
+  // TakePanel's Back to the lesson: C-R2's question while the take isn't uploaded (recorder.html:426), then the tab
+  // closes with this tab's own warning stopped first, so the browser doesn't ask a second time.
+  async function backToLesson() {
+    if (atRisk && !(await askConfirm(CLOSE_QUESTION.message, { title: CLOSE_QUESTION.title, confirmLabel: CLOSE_QUESTION.confirm, danger: true }))) return;
+    stopWarningRef.current?.();
+    closeTab();
+  }
 
   return (
     // Covers the whole tab (app sidebar, top bar and assistant included) so nothing distracts while recording.
@@ -879,11 +920,13 @@ export function VideoRecorder({
 
       {phase === "review" && recording && lectureVideo !== null && (
         <TakePanel
-          frame={takeFrame({ card: takeState.card, upload: takeEntry, find, starting, fresh: freshSince(lessonEntry, stoppedAt), linkTitle: lessonTitle })}
+          frame={takeFrame({ card: takeState.card, upload: takeEntry, find, starting, fresh: freshSince(lessonEntry, stoppedAt), linkTitle: lessonTitle,
+            lesson: lessonEntry, held: takeState.held })}
           take={{ url: recording.url, fileName: recording.file.name, line: clock(recording.seconds) + DOT + formatBytes(recording.file.size) }}
           now={now} refusal={takeState.refusal}
           onUse={putTake} onUseInstead={(otherAssetId) => void sendTake(otherAssetId, null)} onKeepOther={() => setTakeState(NO_TAKE)}
-          onTryAgain={(assetId) => void sendTake(assetId, null)} onBack={closeTab} onRecordAgain={recordAgain} onClose={closeTab}
+          onTryAgain={tryAgain} onBack={backToLesson} onRecordAgain={recordAgain} onClose={closeTab}
+          onRetry={retryTake} onCancelUpload={cancelTake} discarding={discarding} cancelRefusal={takeState.cancelRefusal}
         />
       )}
 

@@ -13,10 +13,15 @@
 // live part also says whether learners see an edited version and whether this caller may edit the
 // video (E2a): canManageAsset, the renders route's and the caption PUT's own rule, in one read for
 // any live video, once any reconcile is done and before the list. Whether this caller may change
-// the captions (task 5.1f) is that same answer, null with the list.
+// the captions (task 5.1f) is that same answer, null with the list. With captions auto, a read
+// first brings the live video's automatic captions one step on (caption-reconcile.ts, task 5.3b),
+// logged by the error's name when that fails. The caption part says how they stand, and each entry
+// its source.
 import { requireAccess } from "@/lib/server/access";
 import { canManageAsset, canManageLessonMedia } from "@/lib/server/media/authorization";
-import { listCaptions } from "@/lib/server/media/caption-records";
+import { latestCaptionJob } from "@/lib/server/media/caption-jobs";
+import { listCaptions, type CaptionSource } from "@/lib/server/media/caption-records";
+import { autoCaptionsBody, reconcileCaptions, type AutoCaptionsBody } from "@/lib/server/media/caption-reconcile";
 import { captionBoundMs } from "@/lib/server/media/caption-text";
 import { isLessonId } from "@/lib/server/media/fields";
 import {
@@ -46,7 +51,7 @@ type PendingBody = Pick<
   PendingUploadState, "assetId" | "status" | "renderStatus" | "source" | "fileName" | "sizeBytes" | "uploadedBytes" | "createdAt" | "expired"
 > & { readonly error: string | null; readonly mine: boolean };
 
-/** One of the live video's caption files as its managers see it (5.2s): never its file id, source or uploader. */
+/** One of the live video's caption files as its managers see it (5.2s): never its file id or uploader. Its source, upload or transcribe, since task 5.3b. */
 type CaptionEntry = {
   readonly language: string;
   readonly label: string;
@@ -60,6 +65,8 @@ type CaptionEntry = {
    * made between the two reads would then be overwritten with no 409.
    */
   readonly revision: string;
+  /** Where the file came from: a tutor's upload, or automatic captions; an upload or an editor save makes it the tutor's (Q5). */
+  readonly source: CaptionSource;
 };
 
 /**
@@ -70,7 +77,7 @@ type CaptionEntry = {
  * captions area with none in it. Captions don't switch off while the server runs (getMediaSettings
  * keeps the settings it first reads), so a null after a list for the same live assetId, still
  * ready, means only that this read couldn't list them: the browser keeps the last list and any
- * open editor.
+ * open editor. With captions auto it also says how the automatic captions stand (task 5.3b).
  */
 type CaptionPart = {
   readonly captions: readonly CaptionEntry[] | null;
@@ -83,6 +90,11 @@ type CaptionPart = {
    * captions is.
    */
   readonly canChangeCaptions: boolean | null;
+  /**
+   * The newest automatic-captions job as the Captions area reads it (5.3d). Null when captions is
+   * not auto, when captions is null, and when the job read fails, which costs only this part.
+   */
+  readonly autoCaptions: AutoCaptionsBody | null;
 };
 
 /**
@@ -123,6 +135,7 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   if (limited !== null) return limited;
   const state = await currentState(lessonId);
   if (state === null) return refusal(404, NO_SUCH_LESSON);
+  await autoCaptionStep(settings, state.live);
   // One read, about the live video this read answers. Not caught: canManageAsset answers false for
   // a missing, deleted or damaged asset row, so only a database fault can fail it, and that gets the
   // route's generic 500 as the lesson check's does.
@@ -134,7 +147,8 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
 /** The stored state, read again after the reconcile moved a render on. */
 async function currentState(lessonId: string): Promise<LessonMediaState | null> {
   const stored = await getLessonMediaState(lessonId);
-  // At most one check, so one GetJob, per read: the pending upload's render first.
+  // At most one check, so one GetJob, per read: the pending upload's render first. With captions
+  // auto, at most one Start or GetTranscriptionJob too, in autoCaptionStep.
   const due = stored === null ? null : (dueRender(stored.pending) ?? dueLiveRender(stored.live));
   if (due === null) return stored;
   return (await reconciled(due)) ? getLessonMediaState(lessonId) : stored;
@@ -171,7 +185,19 @@ async function reconciled(target: ReconcileTarget): Promise<boolean> {
   }
 }
 
-const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null });
+// Automatic captions (task 5.3b), once the render reconcile is done, so a read that made a video live starts
+// its job. Only with captions auto, for a ready live video on a current render; otherwise no job statement
+// runs. Any error is logged by its name alone, as AWS's text can name buckets, keys and ARNs, and the read goes on.
+async function autoCaptionStep(settings: MediaSettings, live: LiveVideoState | null): Promise<void> {
+  if (settings.media.captions !== "auto" || live === null || live.status !== "ready" || live.currentRenderId === null) return;
+  try {
+    await reconcileCaptions({ assetId: live.assetId, status: live.status, currentRenderId: live.currentRenderId });
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_caption_job_failed", route: ROUTE, error: errorNameOf(error) }));
+  }
+}
+
+const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null });
 
 // The live video's caption part (5.2s; 5.1f), once any reconcile is done: only for a ready video
 // with a current render while captions are on, and otherwise no query runs. Each revision is built
@@ -186,7 +212,20 @@ async function captionPart(settings: MediaSettings, live: LiveVideoState | null,
     captions,
     captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
     canChangeCaptions: canEdit,
+    autoCaptions: settings.media.captions === "auto" ? await autoCaptionsFor(live.assetId, canEdit, captions) : null,
   };
+}
+
+// The newest automatic-captions job as the Captions area reads it, in its own try: a damaged job row costs
+// the automatic part, never the list, and is logged by the error's name alone. The list's languages tell
+// Try again apart from a video whose English is already there, which the POST would refuse.
+async function autoCaptionsFor(assetId: string, canChangeCaptions: boolean, captions: readonly CaptionEntry[]): Promise<AutoCaptionsBody | null> {
+  try {
+    return autoCaptionsBody(await latestCaptionJob(assetId), canChangeCaptions, captions.map((entry) => entry.language));
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_caption_job_read_failed", route: ROUTE, error: errorNameOf(error) }));
+    return null;
+  }
 }
 
 // The live video's caption files, or null when the list fails, as a damaged row makes it: logged
@@ -194,8 +233,8 @@ async function captionPart(settings: MediaSettings, live: LiveVideoState | null,
 async function captionEntries(assetId: string, renderId: string): Promise<readonly CaptionEntry[] | null> {
   try {
     const records = await listCaptions(assetId);
-    return records.map(({ language, label, cueCount, updatedAt, fileId }) => ({
-      language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId),
+    return records.map(({ language, label, cueCount, updatedAt, fileId, source }) => ({
+      language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId), source,
     }));
   } catch (error) {
     console.error(JSON.stringify({ event: "media_captions_list_failed", route: ROUTE, error: errorNameOf(error) }));
@@ -217,12 +256,12 @@ function statusBody(state: LessonMediaState, userId: number, canEdit: boolean, c
 }
 
 // No error text for an edit: the browser words a failed new version itself.
-function liveBody(live: LiveVideoState, canEdit: boolean, { captions, captionLengthMs, canChangeCaptions }: CaptionPart): LiveBody {
+function liveBody(live: LiveVideoState, canEdit: boolean, { captions, captionLengthMs, canChangeCaptions, autoCaptions }: CaptionPart): LiveBody {
   const { status, source, fileName, durationMs, assetId, newVersion, edited } = live;
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
-    edited, canEdit, captions, captionLengthMs, canChangeCaptions,
+    edited, canEdit, captions, captionLengthMs, canChangeCaptions, autoCaptions,
   };
 }
 

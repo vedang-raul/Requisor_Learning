@@ -2,19 +2,20 @@
 
 // The recorder's review panel with lecture video on (plan task 3.3a, decision 12): R1 after Stop, R2 while the take
 // uploads from this tab, R3 once it is uploaded, and the cards for another upload, a newer video, the limit of 3 and
-// any other end (C-R4). It only draws: the frame comes from take-frame.ts, the words from take-words.ts and
-// upload-words.ts, and every button calls back into VideoRecorder, which keeps video-recorder.tsx to its wiring. The
-// look follows the approved recorder mock (requisor-lecture-video-1119b) in Tailwind, as today's review card does,
-// with the brand as the primary colour. The parts are plain functions that call no hooks, so a test can call
-// TakePanel itself and read every handler from the tree it returns.
+// any other end (C-R4). 3.3c adds R4 with Retry for a stopped upload, R2's Cancel upload with a refused cancel's red
+// line (C-R14), and the card for a take over a cap (C-R15). It only draws: the frame comes from take-frame.ts, the
+// words from take-words.ts and upload-words.ts, and every button calls back into VideoRecorder, which keeps
+// video-recorder.tsx to its wiring. The look follows the approved recorder mock (requisor-lecture-video-1119b) in
+// Tailwind, as today's review card does, with the brand as the primary colour. The parts are plain functions that call
+// no hooks, so a test can call TakePanel itself and read every handler from the tree it returns.
 import type { ReactNode } from "react";
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, RotateCcw, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
+  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
-import { progressLine, uploadedPercent, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
+import { progressLine, signedOutLines, uploadedPercent, STOPPED_FRAME, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
 
 /** The take as the panel shows it: its object URL and file name, for Download a copy, and its length and size line. */
 export type TakeShown = { readonly url: string; readonly fileName: string; readonly line: string };
@@ -26,14 +27,22 @@ export type TakePanelProps = {
   readonly now: number;
   /** A refused start's red line (C-R3), or null. */
   readonly refusal: string | null;
+  /** A refused cancel's red line (C-R14), which only R2 shows, or null. */
+  readonly cancelRefusal: string | null;
+  /** A Cancel's DELETE is out, so R2's Cancel upload is off. */
+  readonly discarding: boolean;
   /** Use this take for the lesson, and the limit card's Try again, which repeats it. */
   readonly onUse: () => void;
   /** R2's first card's Use this take: the take replaces the upload that waits. */
   readonly onUseInstead: (otherAssetId: string) => void;
   /** R2's first card's Keep the other one: back to R1 with the take (C-R6). */
   readonly onKeepOther: () => void;
-  /** The ended card's Try again: a new upload, replacing the one that ended. */
+  /** The ended card's Try again: a new upload, replacing the upload the latest read names, else the one that ended. */
   readonly onTryAgain: (assetId: string) => void;
+  /** R4's Retry: the take's stopped upload carries on from what the server holds. */
+  readonly onRetry: (assetId: string) => void;
+  /** R2's Cancel upload: the take's upload is discarded. */
+  readonly onCancelUpload: (assetId: string) => void;
   readonly onBack: () => void;
   readonly onRecordAgain: () => void;
   readonly onClose: () => void;
@@ -100,7 +109,7 @@ function alertCard([title, ...rest]: readonly string[]): ReactNode {
   );
 }
 
-/** A refused start's red line (C-R3), read out as an alert; nothing for none. */
+/** A refused start's or cancel's red line (C-R3, C-R14), read out as an alert; nothing for none. */
 function refusalLine(refusal: string | null): ReactNode {
   return refusal === null ? null : <p role="alert" className="mt-2 text-sm text-red-700">{refusal}</p>;
 }
@@ -155,7 +164,10 @@ function chooseView({ find, busy }: Extract<TakeFrame, { readonly kind: "choose"
   );
 }
 
-/** R2: the take uploading, with U2's bar and progress line, and the keep-open note. Cancel upload comes with 3.3c. */
+/**
+ * R2: the take uploading, with U2's bar, its progress line and Cancel upload, off while a Cancel's DELETE is out, a
+ * refused cancel's red line under them (C-R14), and the keep-open note.
+ */
 function uploadingView({ upload, title }: Extract<TakeFrame, { readonly kind: "uploading" }>, props: TakePanelProps): ReactNode {
   const percent = uploadedPercent(upload);
   return (
@@ -169,7 +181,13 @@ function uploadingView({ upload, title }: Extract<TakeFrame, { readonly kind: "u
         >
           <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
         </div>
-        <p className="mt-2 text-xs text-zinc-600">{progressLine(upload, props.now)}</p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-zinc-600">{progressLine(upload, props.now)}</p>
+          <Button type="button" size="sm" variant="outline" disabled={props.discarding} onClick={() => props.onCancelUpload(upload.assetId)}>
+            {UPLOADING_FRAME.cancel}
+          </Button>
+        </div>
+        {refusalLine(props.cancelRefusal)}
       </div>
       <p role="status" className={AMBER_NOTE}>{TAKE_FRAME.keepOpen}</p>
       <p>{downloadCopy(props.take, "link")}</p>
@@ -199,17 +217,33 @@ function uploadedView({ title }: Extract<TakeFrame, { readonly kind: "uploaded" 
   );
 }
 
-/** Try again on the limit's card and the ended card, off and spinning while its press is out. */
-function tryAgainButton(busy: boolean, onClick: () => void): ReactNode {
+/** Try again on the limit's card and the ended card, or R4's Retry, off and spinning while its press is out. */
+function tryAgainButton(busy: boolean, onClick: () => void, label: string): ReactNode {
   return (
     <Button type="button" disabled={busy} onClick={onClick}>
-      {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{TAKE_TRY_AGAIN}
+      {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}{label}
     </Button>
   );
 }
 
-/** R2's three cards and the ended card (C-R4), each with Download a copy. */
-function cardView(frame: Extract<TakeFrame, { readonly kind: "conflict" | "too_many" | "replaced" | "ended" }>, props: TakePanelProps): ReactNode {
+/**
+ * R4 (recorder.html:662-679): the take's upload stopped, in an amber card with the connection's or the server's line
+ * (C-R13) and R4's line, or U6 e's two lines for a sign-out (C-R12). Retry carries it on, off and spinning while its
+ * fallback press is out (C-R16), and a refused start's red line shows under the buttons, as the frame stays R4.
+ */
+function stoppedView({ assetId, why, server, percent, busy }: Extract<TakeFrame, { readonly kind: "stopped" }>, props: TakePanelProps): ReactNode {
+  const lines = why === "signed_out" ? signedOutLines(percent) : [server ? STOPPED_FRAME.server : STOPPED_FRAME.connection, r4Line(percent)];
+  return (
+    <>
+      {alertCard(lines)}
+      <div className="flex flex-wrap gap-2">{tryAgainButton(busy, () => props.onRetry(assetId), STOPPED_FRAME.retry)}{downloadCopy(props.take, "md")}</div>
+      {refusalLine(props.refusal)}
+    </>
+  );
+}
+
+/** R2's three cards, the cap's card (C-R15) and the ended card (C-R4), each with Download a copy. */
+function cardView(frame: Extract<TakeFrame, { readonly kind: "conflict" | "too_many" | "over_cap" | "replaced" | "ended" }>, props: TakePanelProps): ReactNode {
   const { take } = props;
   switch (frame.kind) {
     case "conflict":
@@ -235,7 +269,15 @@ function cardView(frame: Extract<TakeFrame, { readonly kind: "conflict" | "too_m
       return (
         <>
           {alertCard(frame.lines)}
-          <div className="flex flex-wrap gap-2">{tryAgainButton(false, props.onUse)}{downloadCopy(take, "md")}</div>
+          <div className="flex flex-wrap gap-2">{tryAgainButton(false, props.onUse, TAKE_TRY_AGAIN)}{downloadCopy(take, "md")}</div>
+        </>
+      );
+    case "over_cap":
+      // U6 b's or U6 c's lines: nothing started, and the take can't go as it is, so Download a copy is all the card offers.
+      return (
+        <>
+          {alertCard(frame.lines)}
+          <div className="flex flex-wrap gap-2">{downloadCopy(take, "md")}</div>
         </>
       );
     case "ended":
@@ -243,7 +285,7 @@ function cardView(frame: Extract<TakeFrame, { readonly kind: "conflict" | "too_m
       return (
         <>
           {alertCard([TAKE_ENDED_CARD.title, TAKE_ENDED_CARD.body])}
-          <div className="flex flex-wrap gap-2">{tryAgainButton(frame.busy, () => props.onTryAgain(frame.assetId))}{downloadCopy(take, "md")}</div>
+          <div className="flex flex-wrap gap-2">{tryAgainButton(frame.busy, () => props.onTryAgain(frame.assetId), TAKE_TRY_AGAIN)}{downloadCopy(take, "md")}</div>
           {refusalLine(props.refusal)}
         </>
       );
@@ -255,6 +297,7 @@ function frameView(frame: TakeFrame, props: TakePanelProps): ReactNode {
   if (frame.kind === "choose") return chooseView(frame, props);
   if (frame.kind === "uploading") return uploadingView(frame, props);
   if (frame.kind === "uploaded") return uploadedView(frame, props);
+  if (frame.kind === "stopped") return stoppedView(frame, props);
   return cardView(frame, props);
 }
 

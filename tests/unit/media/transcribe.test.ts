@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TranscribeClient } from "@aws-sdk/client-transcribe";
 import * as ts from "typescript";
@@ -7,7 +7,7 @@ import { audioPrefix, hlsPrefix } from "@/lib/media/keys";
 import { KMS_KEY_RULE, LABEL_RULE, MIB, UUID_RULE } from "@/lib/media/rules";
 import {
   captionJobName, captionJobOutputKeys, createTranscribeClient, deleteCaptionJob, deleteCaptionJobOutputs, getCaptionJob, readCaptionJobVtt,
-  startCaptionJob, TRANSCRIBE_LANGUAGE_CODE, type CaptionJobInput, type TranscribeClientOptions, TranscribeReplyError,
+  startCaptionJob, TRANSCRIBE_LANGUAGE_CODE, type CaptionJobInput, type TranscribeClientOptions, TranscribeReplyError, type TranscribeSender,
 } from "@/lib/media/transcribe";
 import type { MediaConfig, MediaRegion } from "@/lib/media/types";
 import { CAPTION_VTT } from "./fixtures/captions";
@@ -22,7 +22,8 @@ import {
 } from "./fixtures/transcribe";
 
 // Automatic captions' Transcribe core (plan task 5.3a). Requests go to a recorder fake or, through
-// a real client, to a capturing handler. The credentials are made up, so nothing reaches AWS.
+// a real client, to a capturing handler. The credentials are made up, so nothing reaches AWS. Task
+// 5.3b tells getCaptionJob the row's asset, and keeps the paid commands' names in this one module.
 
 isolateAwsEnvironment();
 
@@ -56,13 +57,13 @@ const start = (job: unknown = JOB_INPUT, cfg: MediaConfig = TEST_MEDIA_CONFIG) =
   return { fake, result: settled(startCaptionJob(fake.client, cfg, loose<CaptionJobInput>(job))) };
 };
 const get = (reply: unknown, cfg: MediaConfig = TEST_MEDIA_CONFIG) =>
-  getCaptionJob(fakeTranscribe({ GetTranscriptionJobCommand: [reply] }).client, cfg, JOB);
+  getCaptionJob(fakeTranscribe({ GetTranscriptionJobCommand: [reply] }).client, cfg, ASSET_ID, JOB);
 const subtitled = (uris: unknown) => jobReply("COMPLETED", { Subtitles: { Formats: ["vtt"], SubtitleFileUris: uris } });
 
 describe("createTranscribeClient", () => {
   it.each(REGIONS)("sends %s requests to the Regional endpoint, offline", async (region) => {
     const capture = originCapturingHandler(jsonReply(jobReply("QUEUED")));
-    await getCaptionJob(offline(capture.handler, { region }), { ...TEST_MEDIA_CONFIG, region }, JOB);
+    await getCaptionJob(offline(capture.handler, { region }), { ...TEST_MEDIA_CONFIG, region }, ASSET_ID, JOB);
     expect(capture.origins).toEqual([{ protocol: "https:", hostname: `transcribe.${region}.amazonaws.com`, port: undefined }]);
     expect(capture.requests.map((request) => [request.method, request.path, request.headers["x-amz-target"]]))
       .toEqual([["POST", "/", "Transcribe.GetTranscriptionJob"]]);
@@ -77,10 +78,10 @@ describe("createTranscribeClient", () => {
     process.env[name] = value;
     const control = originCapturingHandler(jsonReply(jobReply("QUEUED")));
     const unpinned = new TranscribeClient({ region: "us-east-2", credentials: { ...TEST_CREDENTIALS }, requestHandler: control.handler });
-    await getCaptionJob(unpinned, TEST_MEDIA_CONFIG, JOB);
+    await getCaptionJob(unpinned, TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     expect(control.origins[0]?.hostname).not.toBe(REGIONAL);
     const capture = originCapturingHandler(jsonReply(jobReply("QUEUED")));
-    await getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, JOB);
+    await getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     expect(capture.origins.map((origin) => origin.hostname)).toEqual([REGIONAL]);
   });
 
@@ -94,13 +95,13 @@ describe("createTranscribeClient", () => {
   it("gives the SDK a copy of the credentials, which it writes into", async () => {
     const credentials = { ...TEST_CREDENTIALS };
     const capture = originCapturingHandler(jsonReply(jobReply("QUEUED")));
-    await getCaptionJob(createTranscribeClient(TEST_MEDIA_CONFIG, { credentials, requestHandler: capture.handler }), TEST_MEDIA_CONFIG, JOB);
+    await getCaptionJob(createTranscribeClient(TEST_MEDIA_CONFIG, { credentials, requestHandler: capture.handler }), TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     expect(credentials).toStrictEqual({ ...TEST_CREDENTIALS });
   });
 
   it("signs with the static credentials it is given, and sends no session token when it has none", async () => {
     const capture = originCapturingHandler(jsonReply(jobReply("QUEUED")));
-    await getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, JOB);
+    await getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     const headers = capture.requests[0]?.headers ?? {};
     expect(headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TESTACCESSKEYID\/\d{8}\/us-east-2\/transcribe\/aws4_request,/);
     expect(headers).not.toHaveProperty("x-amz-security-token");
@@ -109,7 +110,7 @@ describe("createTranscribeClient", () => {
   it("keeps a session token, which temporary credentials need", async () => {
     const credentials = { ...TEST_CREDENTIALS, sessionToken: "test-session-token" };
     const capture = originCapturingHandler(jsonReply(jobReply("QUEUED")));
-    await getCaptionJob(createTranscribeClient(TEST_MEDIA_CONFIG, { credentials, requestHandler: capture.handler }), TEST_MEDIA_CONFIG, JOB);
+    await getCaptionJob(createTranscribeClient(TEST_MEDIA_CONFIG, { credentials, requestHandler: capture.handler }), TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     expect(capture.requests[0]?.headers["x-amz-security-token"]).toBe("test-session-token");
   });
 
@@ -160,7 +161,7 @@ describe("createTranscribeClient: network limits", () => {
     expect(failure).toMatchObject({ name: "InternalFailureException" });
     expect(started.requests).toHaveLength(1);
     const read = originCapturingHandler(...Array.from({ length: 3 }, () => wireError("InternalFailureException", 500)));
-    expect(await failureOf(getCaptionJob(offline(read.handler), TEST_MEDIA_CONFIG, JOB))).toMatchObject({ name: "InternalFailureException" });
+    expect(await failureOf(getCaptionJob(offline(read.handler), TEST_MEDIA_CONFIG, ASSET_ID, JOB))).toMatchObject({ name: "InternalFailureException" });
     expect(read.requests).toHaveLength(3);
   });
 });
@@ -338,7 +339,7 @@ describe("getCaptionJob", () => {
     ["FAILED", "failed"],
   ])("maps %s to %s", async (status, mapped) => {
     const fake = fakeTranscribe({ GetTranscriptionJobCommand: [jobReply(status)] });
-    const result = await getCaptionJob(fake.client, TEST_MEDIA_CONFIG, JOB);
+    const result = await getCaptionJob(fake.client, TEST_MEDIA_CONFIG, ASSET_ID, JOB);
     expect(result).toStrictEqual({ status: mapped, outputMatches: true });
     expect(Object.isFrozen(result)).toBe(true);
     expect(fake.sent).toStrictEqual([{ name: "GetTranscriptionJobCommand", input: { TranscriptionJobName: JOB_NAME } }]);
@@ -347,7 +348,7 @@ describe("getCaptionJob", () => {
   it("answers missing for a job AWS no longer has", async () => {
     await expect(get(transcribeException("NotFoundException", 400))).resolves.toStrictEqual({ status: "missing", outputMatches: true });
     const capture = originCapturingHandler(wireError("NotFoundException"));
-    await expect(getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, JOB)).resolves.toStrictEqual({ status: "missing", outputMatches: true });
+    await expect(getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, ASSET_ID, JOB)).resolves.toStrictEqual({ status: "missing", outputMatches: true });
     expect(capture.requests).toHaveLength(1);
   });
 
@@ -369,10 +370,6 @@ describe("getCaptionJob", () => {
     ["an empty list", subtitled([]), TEST_MEDIA_CONFIG],
     ["our key without a prefix, as in production", subtitled([`s3://test-delivery/assets/${ASSET_ID}/captions/auto/${JOB}/${JOB_NAME}.vtt`]), PROD],
     ["the production https URL", subtitled([`https://s3.us-east-2.amazonaws.com/test-delivery/assets/${ASSET_ID}/captions/auto/${JOB}/${JOB_NAME}.vtt`]), PROD],
-    // getCaptionJob is not told the asset, so the asset id is read from the key: our job's own
-    // folder and name under any asset's folder match. The job id is new for every row, and 5.3b
-    // reads the job's own key (captionJobOutputKeys with the row's asset), never this URI.
-    ["our job's folder and name under another asset's folder", subtitled([`s3://test-delivery/dev-test/assets/${RENDER_ID}/captions/auto/${JOB}/${JOB_NAME}.vtt`]), TEST_MEDIA_CONFIG],
     // Own properties only: an inherited subtitle field lists no file, so 5.3b reads the job's own key.
     ["an inherited Subtitles, which lists no file", {
       TranscriptionJob: Object.assign(Object.create({ Subtitles: { SubtitleFileUris: ["s3://other-delivery/x.vtt"] } }), {
@@ -392,6 +389,8 @@ describe("getCaptionJob", () => {
     ["our name in a render's audio/ folder", subtitled([other(`dev-test/assets/${ASSET_ID}/renders/${RENDER_ID}/audio/`)]), TEST_MEDIA_CONFIG],
     ["an asset segment that is not a UUID", subtitled([other(`dev-test/assets/${"x".repeat(36)}/captions/auto/${JOB}/`)]), TEST_MEDIA_CONFIG],
     ["the .vtt one level up, without auto/", subtitled([other(`dev-test/assets/${ASSET_ID}/captions/${JOB}/`)]), TEST_MEDIA_CONFIG],
+    // getCaptionJob is told the row's asset (task 5.3b), so only that asset's folder holds our key.
+    ["our job's folder and name under another asset's folder", subtitled([other(`dev-test/assets/${RENDER_ID}/captions/auto/${JOB}/`)]), TEST_MEDIA_CONFIG],
     ["another bucket", subtitled([`s3://other-delivery/${VTT_KEY}`]), TEST_MEDIA_CONFIG],
     ["us-west-2, path-style", subtitled([`https://s3.us-west-2.amazonaws.com/test-delivery/${VTT_KEY}`]), TEST_MEDIA_CONFIG],
     ["us-west-2, virtual-hosted", subtitled([`https://test-delivery.s3.us-west-2.amazonaws.com/${VTT_KEY}`]), TEST_MEDIA_CONFIG],
@@ -441,7 +440,7 @@ describe("getCaptionJob", () => {
   it("a completed job read through a real client", async () => {
     const reply = subtitled([`https://s3.us-east-2.amazonaws.com/test-delivery/${VTT_KEY}`]);
     const capture = originCapturingHandler(jsonReply(reply));
-    await expect(getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, JOB)).resolves.toStrictEqual({ status: "completed", outputMatches: true });
+    await expect(getCaptionJob(offline(capture.handler), TEST_MEDIA_CONFIG, ASSET_ID, JOB)).resolves.toStrictEqual({ status: "completed", outputMatches: true });
     expect(JSON.parse(capture.requests[0]?.body ?? "")).toStrictEqual({ TranscriptionJobName: JOB_NAME });
   });
 });
@@ -466,11 +465,12 @@ describe("deleteCaptionJob", () => {
 
 describe("refusals before Get or Delete", () => {
   const calls: readonly (readonly [string, (client: ReturnType<typeof fakeTranscribe>["client"]) => Promise<unknown>, string])[] = [
-    ["Get, a bad job id", (client) => getCaptionJob(client, TEST_MEDIA_CONFIG, "x"), "jobId"],
-    ["Get, a bad env", (client) => getCaptionJob(client, withSettings({ env: "" }), JOB), "env"],
-    ["Get, a bad bucket", (client) => getCaptionJob(client, withSettings({ deliveryBucket: "Bad_Bucket" }), JOB), "deliveryBucket"],
-    ["Get, a bad Region", (client) => getCaptionJob(client, withSettings({ region: "eu-west-1" }), JOB), "region"],
-    ["Get, a bad keyPrefix", (client) => getCaptionJob(client, withSettings({ keyPrefix: "Dev/" }), JOB), "keyPrefix"],
+    ["Get, a bad job id", (client) => getCaptionJob(client, TEST_MEDIA_CONFIG, ASSET_ID, "x"), "jobId"],
+    ["Get, a bad asset id", (client) => getCaptionJob(client, TEST_MEDIA_CONFIG, "x", JOB), "assetId"],
+    ["Get, a bad env", (client) => getCaptionJob(client, withSettings({ env: "" }), ASSET_ID, JOB), "env"],
+    ["Get, a bad bucket", (client) => getCaptionJob(client, withSettings({ deliveryBucket: "Bad_Bucket" }), ASSET_ID, JOB), "deliveryBucket"],
+    ["Get, a bad Region", (client) => getCaptionJob(client, withSettings({ region: "eu-west-1" }), ASSET_ID, JOB), "region"],
+    ["Get, a bad keyPrefix", (client) => getCaptionJob(client, withSettings({ keyPrefix: "Dev/" }), ASSET_ID, JOB), "keyPrefix"],
     ["Delete, a bad job id", (client) => deleteCaptionJob(client, TEST_MEDIA_CONFIG, JOB.toUpperCase()), "jobId"],
     ["Delete, a bad env", (client) => deleteCaptionJob(client, withSettings({ env: undefined }), JOB), "env"],
   ];
@@ -481,8 +481,11 @@ describe("refusals before Get or Delete", () => {
     expect(fake.sent).toEqual([]);
   });
 
-  it.each([getCaptionJob, deleteCaptionJob])("refuses a client without send", async (call) => {
-    await expect(call(loose({ send: "x" }), TEST_MEDIA_CONFIG, JOB)).rejects.toThrow("client must be a Transcribe client with a send method");
+  it.each<readonly [string, (client: TranscribeSender) => Promise<unknown>]>([
+    ["Get", (client) => getCaptionJob(client, TEST_MEDIA_CONFIG, ASSET_ID, JOB)],
+    ["Delete", (client) => deleteCaptionJob(client, TEST_MEDIA_CONFIG, JOB)],
+  ])("refuses a client without send: %s", async (_label, call) => {
+    await expect(call(loose({ send: "x" }))).rejects.toThrow("client must be a Transcribe client with a send method");
   });
 });
 
@@ -575,5 +578,19 @@ describe("the source text", () => {
     const code = ts.transpileModule(readFileSync(file, "utf8"), { compilerOptions: { removeComments: true } }).outputText;
     expect(["FailureReason", "TranscriptFileUri", "console."].filter((text) => code.includes(text))).toEqual([]);
     expect(code).toContain("TranscriptionJobName");
+  });
+
+  // Every paid Start goes through startCaptionJob's one-try rule, and every Delete through its own
+  // function, so no other file may name the two commands, even in a comment (5.3a's security review).
+  it("no file under src/ but transcribe.ts names StartTranscriptionJobCommand or DeleteTranscriptionJobCommand", () => {
+    const src = join(__dirname, "..", "..", "..", "src");
+    const core = join(src, "lib", "media", "transcribe.ts");
+    const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name));
+    const names = ["StartTranscriptionJobCommand", "DeleteTranscriptionJobCommand"];
+    const naming = files.filter((file) => file !== core && names.some((name) => readFileSync(file, "utf8").includes(name)));
+    expect(naming).toEqual([]);
+    expect(files.length).toBeGreaterThan(100);
+    expect(names.filter((name) => readFileSync(core, "utf8").includes(name))).toEqual(names);
   });
 });

@@ -1,14 +1,15 @@
 // The recorder's words for a take with lecture video on (plan task 3.3a), from the approved recorder mock
 // (requisor-lecture-video-1119b: R1 and its two variants, R2 and its cards, R3, the first screen and R1's notes),
-// with the named compositions C-R3 and C-R4 for what the mock doesn't draw. Apostrophes are straight, as the
-// mock writes them; the two characters past ASCII are written in the source as escapes.
+// with the named compositions C-R3 and C-R4 for what the mock doesn't draw. 3.3c adds R4's second line and R1's
+// two questions, which C-R2 splits into a title and a message. Apostrophes are straight, as the mock writes them;
+// the two characters past ASCII are written in the source as escapes.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CreateRefusal } from "@/lib/uploads/types";
-import { ENDED_CARD, START_REFUSED } from "@/lib/uploads/upload-words";
+import { ENDED_CARD, retryLine, START_REFUSED } from "@/lib/uploads/upload-words";
 import {
-  DOT, lessonLine, takeStartRefusalLine, uploadedTo, uploadingTo, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD,
-  TAKE_START_REFUSED, TAKE_TRY_AGAIN,
+  CLOSE_QUESTION, DOT, lessonLine, r4Line, takeStartRefusalLine, uploadedTo, uploadingTo, RECORD_AGAIN_QUESTION, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD,
+  TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_START_REFUSED, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 
 const MIDDLE_DOT = String.fromCharCode(0x00b7);
@@ -21,7 +22,8 @@ const refusal = (httpStatus: number, error: string, code: string | null = null, 
 /** Every string the module hands out, so one check covers them all. */
 const allWords = (): readonly string[] => [
   ...Object.values(TAKE_FRAME), ...Object.values(TAKE_CONFLICT_CARD), ...Object.values(TAKE_REPLACED_CARD), ...Object.values(TAKE_ENDED_CARD),
-  ...Object.values(TAKE_START_REFUSED), TAKE_TRY_AGAIN, DOT, lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"),
+  ...Object.values(TAKE_START_REFUSED), ...Object.values(RECORD_AGAIN_QUESTION), ...Object.values(CLOSE_QUESTION), TAKE_TRY_AGAIN, DOT,
+  lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"), r4Line(38),
 ];
 
 describe("the recorder's words for a take", () => {
@@ -62,8 +64,22 @@ describe("the recorder's words for a take", () => {
     expect(TAKE_ENDED_CARD.title).toBe("The upload stopped because of a problem.");
     expect(TAKE_TRY_AGAIN).toBe("Try again");
     // Frozen, so no caller can change the words another reads; straight apostrophes only.
-    expect([TAKE_FRAME, TAKE_CONFLICT_CARD, TAKE_REPLACED_CARD, TAKE_ENDED_CARD, TAKE_START_REFUSED].map((words) => Object.isFrozen(words))).toEqual([true, true, true, true, true]);
+    const frozen = [TAKE_FRAME, TAKE_CONFLICT_CARD, TAKE_REPLACED_CARD, TAKE_ENDED_CARD, TAKE_START_REFUSED, RECORD_AGAIN_QUESTION, CLOSE_QUESTION];
+    expect(frozen.map((words) => Object.isFrozen(words))).toEqual(frozen.map(() => true));
     expect(allWords().filter((words) => /[\u2018\u2019\u201c\u201d]/.test(words))).toEqual([]);
+  });
+
+  it("R4's lines and the questions in the approved words", () => {
+    // R4's second line (recorder.html:672): where Retry carries on from, then C-R4's sentence, as the ended card has it.
+    expect(r4Line(38)).toBe("Retry carries on from 38%. Your recording is still here: keep this tab open until it's uploaded, or download a copy.");
+    expect(r4Line(0)).toBe(`${retryLine(0)} ${TAKE_ENDED_CARD.body}`);
+    // C-R2: R1's two notes (:425, :426), split into a title and a message as U6 m is, so each reads as the mock's whole sentence.
+    expect(`${RECORD_AGAIN_QUESTION.title} ${RECORD_AGAIN_QUESTION.message}`).toBe("Record again? This take hasn't been uploaded and will be lost.");
+    expect(`${CLOSE_QUESTION.title} ${CLOSE_QUESTION.message}`).toBe("Close the recorder? This take hasn't been uploaded and will be lost.");
+    // The confirm labels: today's Record again question's "Discard", and the first screen's X button's "Close the recorder".
+    expect(RECORD_AGAIN_QUESTION).toEqual({ title: "Record again?", message: "This take hasn't been uploaded and will be lost.", confirm: "Discard" });
+    expect(CLOSE_QUESTION).toEqual({ title: "Close the recorder?", message: "This take hasn't been uploaded and will be lost.", confirm: "Close the recorder" });
+    expect([RECORD_AGAIN_QUESTION, CLOSE_QUESTION].map((words) => Object.isFrozen(words))).toEqual([true, true]);
   });
 
   it("a refused start reads the Upload tab's line with the take's next step", () => {

@@ -3,11 +3,12 @@
 // answer mapped to what the recorder draws: R2's conflict card for another upload that waits, U6 f's lines at the
 // limit of 3, or the red line. Nothing starts after a "Keep the current video", and a recorder closed meanwhile is
 // told nothing. Each step is handed in, so the recorder keeps its state, and this module names neither a page nor
-// the uploader, as chooseVideo does for a file (choose-video.ts).
+// the uploader, as chooseVideo does for a file (choose-video.ts). 3.3c checks the take against the caps first, as the
+// Upload tab checks a file, so a take over one is told U6 c's or U6 b's lines before U6 m asks anything (C-R15).
 import { isUuid } from "@/lib/media/keys";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
-import { openUploadsLines } from "@/lib/uploads/upload-words";
-import { containerOf } from "@/lib/uploads/video-file";
+import { openUploadsLines, tooBigLines, tooLongLines } from "@/lib/uploads/upload-words";
+import { containerOf, fileRefusal, lengthRefusal, type LectureVideoLimits } from "@/lib/uploads/video-file";
 
 /** The take the recorder made at Stop: its file and its length on the recorder's clock. */
 export type Take = { readonly file: File; readonly seconds: number };
@@ -16,6 +17,8 @@ export type Take = { readonly file: File; readonly seconds: number };
 export type TakeDeps = {
   /** The lesson the recorder's link names. */
   readonly lessonId: string;
+  /** The caps the server set, which the recorder's page hands it with lecture video on. */
+  readonly limits: LectureVideoLimits;
   /** U6 m's question, for a lesson that already has a video; true to replace it. Null once a card has asked. */
   readonly askReplace: (() => Promise<boolean>) | null;
   /** The pending upload this take replaces (S5), or null. */
@@ -32,6 +35,8 @@ export type TakeOutcome =
   | { readonly kind: "conflict"; readonly otherAssetId: string }
   /** U6 f's lines, at the limit of 3 unfinished uploads. */
   | { readonly kind: "too_many"; readonly lines: readonly string[] }
+  /** U6 c's lines for a take over the size cap, else U6 b's for one over the length cap (C-R15); nothing started. */
+  | { readonly kind: "over_cap"; readonly lines: readonly string[] }
   /** The red line's refusal; null for a start the provider couldn't make at all. */
   | { readonly kind: "start_failed"; readonly refusal: CreateRefusal | null }
   | { readonly kind: "closed" };
@@ -55,11 +60,24 @@ function refusedTake(refusal: CreateRefusal | null): TakeOutcome {
   return lines === null ? { kind: "start_failed", refusal } : { kind: "too_many", lines };
 }
 
+/**
+ * A take over a cap, by the Upload tab's checks (video-file.ts), the size first: U6 c's lines, else U6 b's from the
+ * length on the recorder's clock. An empty take, which onstop never makes, starts nothing. Null for a take within both.
+ */
+function overCap(take: Take, limits: LectureVideoLimits): TakeOutcome | null {
+  const file = fileRefusal(take.file, limits);
+  if (file !== null) return file.kind === "too_big" ? { kind: "over_cap", lines: tooBigLines(file.sizeBytes, limits) } : NOT_STARTED;
+  const length = lengthRefusal(take.seconds, limits);
+  return length === null ? null : { kind: "over_cap", lines: tooLongLines(length.seconds, limits) };
+}
+
 /** A press of Use this take, or a card's button that starts again. */
 export async function startTake(take: Take, deps: TakeDeps): Promise<TakeOutcome> {
   // The recorder names every take .mp4 or .webm (video-recorder.tsx's onstop), so this can't miss; if it did, nothing starts.
   const container = containerOf(take.file.name, take.file.type);
   if (container === null) return NOT_STARTED;
+  const capped = overCap(take, deps.limits);
+  if (capped !== null) return capped;
   if (deps.askReplace !== null) {
     const replace = await deps.askReplace();
     if (!deps.isOpen()) return CLOSED;

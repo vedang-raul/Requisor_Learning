@@ -2,7 +2,8 @@
 // written by one statement or one transaction and never around an AWS call. Each transaction locks
 // the asset's row first; a job starts only for a ready video with a full-length copy and no English
 // caption, at most 3 a day per video and 50 a day across the app; a finished job never replaces a
-// tutor's file. None of it calls AWS: 5.3b makes its calls between these statements.
+// tutor's file. None of it calls AWS: 5.3b makes its calls between these statements. Task 5.3b adds
+// no_audio, and has the status read's own first job leave a skipped row when English is there.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import { readFileSync } from "node:fs";
@@ -34,11 +35,17 @@ const {
   copy: COPY, assetCounts: ASSET_COUNTS, jobsLock: JOBS_LOCK, appCounts: APP_COUNTS, insert: INSERT, skip: SKIP, latest: LATEST, claim: CLAIM,
   mark: MARK, fail: FAIL, failGone: FAIL_GONE, lockJob: LOCK_JOB, finish: FINISH, transcribed: TRANSCRIBED,
 } = CAPTION_JOB_SQL;
+// markCaptionsSkipped's own lock on the asset's row (task 5.3b, from 5.3a's security review).
+const SKIP_LOCK = "SELECT 1 FROM media_assets WHERE id = $1 FOR UPDATE";
+// The status read's one job per asset, ever, checked under the asset's lock (task 5.3b, the review's R1).
+const ANY_JOB = "SELECT 1 FROM media_caption_jobs WHERE asset_id = $1 LIMIT 1";
 const COPY_ROW = Object.freeze({ id: RENDER, duration_ms: 761000 });
 const OPEN = Object.freeze({ active: "0", today: "0", retry_ms: 1 });
 
 type World = {
   readonly asset?: Row | null;
+  /** ANY_JOB's answer: a row when the asset already has a caption job row of any kind. */
+  readonly anyJob?: readonly Row[];
   readonly copy?: readonly Row[];
   readonly caption?: readonly Row[];
   readonly assetCounts?: Answer;
@@ -51,13 +58,16 @@ type World = {
 
 /** A connection that answers every statement of a create or a finish as given. */
 function world({
-  asset = READY, copy = [COPY_ROW], caption = [], assetCounts = [OPEN], appCounts = [{ today: "0", retry_ms: 1 }],
+  asset = READY, anyJob = [], copy = [COPY_ROW], caption = [], assetCounts = [OPEN], appCounts = [{ today: "0", retry_ms: 1 }],
   insert = [{ created_at: CREATED }], lockJob = [{ status: "submitted" }], held = [], transcribed = [{ file_id: CAPTION_FILE }],
 }: World = {}): FakeClient {
   return connectTo(fakeClient([
     [LOCK_ASSET, asset === null ? [] : [asset]],
+    [ANY_JOB, anyJob],
     [COPY, copy],
     [FIND, caption],
+    [SKIP_LOCK, asset === null ? [] : [{ "?column?": 1 }]],
+    [SKIP, [{ id: JOB }]],
     [ASSET_COUNTS, assetCounts],
     [JOBS_LOCK, [{}]],
     [APP_COUNTS, appCounts],
@@ -90,8 +100,8 @@ describe("createCaptionJob", () => {
   it("createCaptionJob locks the asset, finds the copy, checks English, counts, and inserts a starting row", async () => {
     const client = world();
     const result = await createCaptionJob(request());
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS, INSERT, "COMMIT"]);
-    expect([LOCK_ASSET, COPY, FIND, ASSET_COUNTS].map((sql) => callWith(client, sql).params)).toEqual([[ASSET], [ASSET], [ASSET, "en"], [ASSET]]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS, INSERT, "COMMIT"]);
+    expect([LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS].map((sql) => callWith(client, sql).params)).toEqual([[ASSET], [ASSET], [ASSET], [ASSET, "en"], [ASSET]]);
     const params = callWith(client, INSERT).params;
     const id = params[0] as string;
     expect(isUuid(id)).toBe(true);
@@ -111,13 +121,12 @@ describe("createCaptionJob", () => {
   const everyRefusal = { copy: [], caption: [captionRow()], assetCounts: [{ active: "1", today: "3", retry_ms: 9 }], appCounts: [{ today: "50", retry_ms: 9 }] };
   it.each<readonly [string, World, unknown, readonly string[]]>([
     ["not_ready", { ...everyRefusal, asset: { status: "processing", deleted_at: null } }, { kind: "not_ready" }, [LOCK_ASSET]],
-    ["no_copy", everyRefusal, { kind: "no_copy" }, [LOCK_ASSET, COPY]],
-    ["has_captions", { ...everyRefusal, copy: [COPY_ROW] }, { kind: "has_captions" }, [LOCK_ASSET, COPY, FIND]],
-    ["active", { ...everyRefusal, copy: [COPY_ROW], caption: [] }, { kind: "active" }, [LOCK_ASSET, COPY, FIND, ASSET_COUNTS]],
+    ["no_copy", everyRefusal, { kind: "no_copy" }, [LOCK_ASSET, ANY_JOB, COPY]],
+    ["active", { ...everyRefusal, copy: [COPY_ROW], caption: [] }, { kind: "active" }, [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS]],
     ["limit, the video's", { ...everyRefusal, copy: [COPY_ROW], caption: [], assetCounts: [{ active: "0", today: "3", retry_ms: 9 }] },
-      { kind: "limit", retryAfterMs: 9 }, [LOCK_ASSET, COPY, FIND, ASSET_COUNTS]],
+      { kind: "limit", retryAfterMs: 9 }, [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS]],
     ["limit, the app's", { ...everyRefusal, copy: [COPY_ROW], caption: [], assetCounts: [OPEN] },
-      { kind: "limit", retryAfterMs: 9 }, [LOCK_ASSET, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS]],
+      { kind: "limit", retryAfterMs: 9 }, [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS]],
   ])("refuses in the split's order: %s first", async (_label, found, expected, reads) => {
     const client = world(found);
     expect(await createCaptionJob(request())).toStrictEqual(expected);
@@ -129,6 +138,41 @@ describe("createCaptionJob", () => {
     const client = world({ asset });
     expect(await createCaptionJob(request())).toStrictEqual({ kind: "not_ready" });
     expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, "ROLLBACK"]);
+  });
+
+  // The owner's rule (task 5.3b): no automatic job ever starts because a tutor removed their own
+  // English, so the status read's own first job records that the tutor's file was there.
+  it("the status read's first job, finding English, leaves one skipped row under the asset's lock and answers has_captions", async () => {
+    const client = world({ caption: [captionRow()] });
+    expect(await createCaptionJob(request())).toStrictEqual({ kind: "has_captions" });
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, ANY_JOB, COPY, FIND, SKIP_LOCK, SKIP, "COMMIT"]);
+    expect(callWith(client, SKIP_LOCK).params).toEqual([ASSET]);
+    const params = callWith(client, SKIP).params;
+    expect(isUuid(params[0])).toBe(true);
+    expect(params.slice(1)).toEqual([ASSET, RENDER, "en"]);
+    expect(ran(client, INSERT)).toBe(false);
+  });
+
+  it("a POST finding English writes nothing: has_captions, rolled back", async () => {
+    const client = world({ caption: [captionRow()] });
+    expect(await createCaptionJob(request({ startedBy: 7 }))).toStrictEqual({ kind: "has_captions" });
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, COPY, FIND, "ROLLBACK"]);
+  });
+
+  // The review's R1: two reads that both saw no job row could otherwise each make one once the
+  // first job had ended, as a missing audio file ends it within its read. A POST is never held back.
+  it("the status read's own job is refused as exists, under the asset's lock and before anything else, when the asset has a job row of any kind", async () => {
+    const client = world({ ...everyRefusal, anyJob: [{ "?column?": 1 }] });
+    expect(await createCaptionJob(request())).toStrictEqual({ kind: "exists" });
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, ANY_JOB, "ROLLBACK"]);
+    expect(callWith(client, ANY_JOB).params).toEqual([ASSET]);
+  });
+
+  it("a POST makes its job beside the video's earlier rows, with no check for them: Try again after a failed job", async () => {
+    const client = world({ anyJob: [{ "?column?": 1 }], assetCounts: [{ active: "0", today: "1", retry_ms: 1 }] });
+    const result = await createCaptionJob(request({ startedBy: 7 }));
+    expect(result.kind === "created" ? result.job.attemptsToday : result).toBe(2);
+    expect(ran(client, ANY_JOB)).toBe(false);
   });
 
   it("refuses has_captions for an English file of either source", async () => {
@@ -326,6 +370,14 @@ describe("claimCaptionJob, markCaptionJobSubmitted and failCaptionJob", () => {
     expect(statusList(FAIL)).toEqual([...ACTIVE_CAPTION_JOB_STATUSES].sort());
   });
 
+  // The review's R5: a read that finds the job already ended by another read leaves the cleanup to
+  // that read. The fake's rowCount is its rows' length, so one row stands for one row changed.
+  it("failCaptionJob answers true when it failed the job, and false when the job had already moved on", async () => {
+    poolAnswers([[FAIL, (_params, asked) => (asked === 0 ? [{}] : [])]]);
+    expect(await failCaptionJob(JOB, "transcribe_failed")).toBe(true);
+    expect(await failCaptionJob(JOB, "transcribe_failed")).toBe(false);
+  });
+
   it.each(["", "AccessDenied", "timed out", TRANSCRIBE_ERROR_MESSAGE, undefined])("refuses the code %j before any statement", async (code) => {
     const error = await rejectionOf(() => failCaptionJob(JOB, loose<CaptionJobError>(code)));
     expect(isRefusalOf(error, "code")).toBe(true);
@@ -358,11 +410,14 @@ describe("claimCaptionJob, markCaptionJobSubmitted and failCaptionJob", () => {
 // The main session's ruling: when the tutor's own English is there as the video is checked, 5.3b
 // records that no automatic job will start, under the asset's lock it holds.
 describe("markCaptionsSkipped", () => {
-  it("inserts one skipped row, only when the asset has no caption job row at all", async () => {
-    const client = fakeClient([[SKIP, [{ id: JOB }]]]);
+  // Its own lock first (5.3a's security review), at once when the caller holds it, so a skipped row
+  // is never written beside a starting row another transaction has not committed yet.
+  it("locks the asset's row, then inserts one skipped row, only when the asset has no caption job row at all", async () => {
+    const client = fakeClient([[SKIP_LOCK, [{ "?column?": 1 }]], [SKIP, [{ id: JOB }]]]);
     expect(await markCaptionsSkipped(loose<PoolClient>(client), ASSET, RENDER)).toBe("marked");
-    expect(statementsOf(client)).toEqual([SKIP]);
-    const params = client.calls[0]?.params ?? [];
+    expect(statementsOf(client)).toEqual([SKIP_LOCK, SKIP]);
+    expect(callWith(client, SKIP_LOCK).params).toEqual([ASSET]);
+    const params = callWith(client, SKIP).params;
     expect(isUuid(params[0])).toBe(true);
     expect(params.slice(1)).toEqual([ASSET, RENDER, "en"]);
     expect(SKIP).toContain("'skipped', NOW() WHERE NOT EXISTS (SELECT 1 FROM media_caption_jobs WHERE asset_id = $2)");
@@ -370,8 +425,16 @@ describe("markCaptionsSkipped", () => {
   });
 
   it("answers exists when the asset has any job row, and writes nothing", async () => {
-    const client = fakeClient([[SKIP, []]]);
+    const client = fakeClient([[SKIP_LOCK, [{ "?column?": 1 }]], [SKIP, []]]);
     expect(await markCaptionsSkipped(loose<PoolClient>(client), ASSET, RENDER)).toBe("exists");
+    expect(statementsOf(client)).toEqual([SKIP_LOCK, SKIP]);
+  });
+
+  // asset_id has no foreign key (5.3a's schema fix), so the lock is what refuses an asset that isn't there.
+  it("throws for an asset with no row, and inserts nothing", async () => {
+    const client = fakeClient([[SKIP_LOCK, []], [SKIP, [{ id: JOB }]]]);
+    expect(isRefusalOf(await rejectionOf(() => markCaptionsSkipped(loose<PoolClient>(client), ASSET, RENDER)), "assetId")).toBe(true);
+    expect(statementsOf(client)).toEqual([SKIP_LOCK]);
   });
 
   it.each<readonly [string, (client: FakeClient) => Promise<unknown>, string]>([
@@ -499,7 +562,9 @@ describe("the fixed values", () => {
     expect([CAPTION_JOBS_PER_ASSET_PER_DAY, CAPTION_JOBS_PER_DAY]).toEqual([3, 50]);
     expect([CAPTION_JOB_START_LIMIT_MS, CAPTION_JOB_TIMEOUT_MS]).toEqual([600_000, 21_600_000]);
     expect([CAPTION_JOB_STATUSES, ACTIVE_CAPTION_JOB_STATUSES, CAPTION_JOB_ERRORS].map(Object.isFrozen)).toEqual([true, true, true]);
-    expect([CAPTION_JOB_STATUSES.length, CAPTION_JOB_ERRORS.length]).toEqual([7, 6]);
+    expect(CAPTION_JOB_STATUSES).toHaveLength(7);
+    // no_audio last (task 5.3b): the full-length copy's M4A was missing when the job was to start.
+    expect(CAPTION_JOB_ERRORS).toEqual(["start_failed", "transcribe_failed", "output_unexpected", "output_refused", "timed_out", "video_gone", "no_audio"]);
     expect(ACTIVE_CAPTION_JOB_STATUSES.filter((status) => !CAPTION_JOB_STATUSES.includes(status))).toEqual([]);
   });
 

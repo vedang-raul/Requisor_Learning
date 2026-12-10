@@ -1,17 +1,22 @@
 // The recorder's review panel with lecture video on (plan task 3.3a, decision 12): it draws the frame take-frame.ts
 // picks, in the approved recorder mock's words (R1 and its two variants, R2, R2's three cards and R3) and the named
-// compositions C-R1, C-R3, C-R4, C-R5 and C-R7, and every button calls back into the recorder. Jest renders it to
-// static markup in node; TakePanel calls no hooks, so the tests call it to read its handlers from the tree it returns.
+// compositions C-R1, C-R3, C-R4, C-R5 and C-R7, and every button calls back into the recorder. 3.3c adds R4 with
+// Retry (C-R12, C-R13), R2's Cancel upload with a refused cancel's line (C-R14) and the card for a take over a cap
+// (C-R15). Jest renders it to static markup in node; TakePanel calls no hooks, so the tests call it to read its
+// handlers from the tree it returns.
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { firstScreenNote, TakePanel, type TakePanelProps } from "@/components/tutor/take-panel";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
+  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 import type { LessonStatus, UploadEntry } from "@/lib/uploads/types";
-import { openUploadsLines, progressLine, uploadedPercent, OPEN_UPLOADS_DRAFT_LINE, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
+import {
+  openUploadsLines, progressLine, signedOutLines, tooBigLines, tooLongLines, uploadedPercent, DISCARD_REFUSED, OPEN_UPLOADS_DRAFT_LINE, STOPPED_FRAME,
+  UPLOADING_FRAME,
+} from "@/lib/uploads/upload-words";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -38,7 +43,8 @@ const NOTE_ID = "take-no-lesson";
 function propsWith(over: Partial<TakePanelProps> = {}): TakePanelProps {
   return {
     frame: R1, take: TAKE, now: T + 120_000, refusal: null, onUse: jest.fn(), onUseInstead: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(),
-    onBack: jest.fn(), onRecordAgain: jest.fn(), onClose: jest.fn(), ...over,
+    onBack: jest.fn(), onRecordAgain: jest.fn(), onClose: jest.fn(), onRetry: jest.fn(), onCancelUpload: jest.fn(), discarding: false, cancelRefusal: null,
+    ...over,
   };
 }
 
@@ -148,16 +154,16 @@ describe("the recorder's review panel", () => {
     const props = propsWith({ frame: { kind: "uploading", upload: UPLOAD, title: TITLES.title } });
     const tree = treeOf(props);
     const markup = markupOf(props);
-    expect(textOf(markup)).toBe([HEAD, uploadingTo(TITLES.title), progressLine(UPLOAD, props.now), TAKE_FRAME.keepOpen, TAKE_FRAME.downloadCopy].join(" "));
+    expect(textOf(markup)).toBe([HEAD, uploadingTo(TITLES.title), progressLine(UPLOAD, props.now), UPLOADING_FRAME.cancel, TAKE_FRAME.keepOpen, TAKE_FRAME.downloadCopy].join(" "));
     expect(progressLine(UPLOAD, props.now)).toBe(`38%${DOT}108 MB of 284 MB${DOT}about 3 minutes left`);
     const bars = elementsOf(tree).filter((element) => propsOf(element).role === "progressbar").map((bar) => propsOf(bar));
     expect(bars.map(({ "aria-label": label, "aria-valuenow": now }) => [label, now])).toEqual([[UPLOADING_FRAME.progressLabel, uploadedPercent(UPLOAD)]]);
     expect(rolesIn(tree, "status")).toEqual([TAKE_FRAME.keepOpen]);
     expect(ofType(tree, "video").map((video) => propsOf(video).src)).toEqual([TAKE.url]);
     expect(downloadsIn(tree)).toEqual([LINK]);
-    // No Cancel upload yet (3.3c), and nothing else that acts.
-    expect(markup).not.toContain(UPLOADING_FRAME.cancel);
-    expect(handlersIn(tree)).toEqual([]);
+    // Cancel upload (3.3c, recorder.html:457) sits beside the progress line, and nothing else acts.
+    expect(markup).toContain(UPLOADING_FRAME.cancel);
+    expect(handlersIn(tree)).toEqual(["onClick"]);
   });
 
   it("R3: uploaded to the lesson, with Close this tab and Back to the lesson", () => {
@@ -231,5 +237,63 @@ describe("the recorder's review panel", () => {
     expect([propsOf(button).disabled, propsOf(button)["aria-disabled"]]).toEqual([true, undefined]);
     expect(markupOf(busy)).toMatch(/<button[^>]* disabled=""[^>]*><svg[^>]*animate-spin[^>]*>.*?<\/svg>Use this take for the lesson<\/button>/);
     expect(textOf(markupOf(busy))).toBe(textOf(markupOf(propsWith())));
+  });
+
+  it("R4 with Retry, U6 e's words in R4's box, R2's Cancel upload and a refused cancel, and the cap card", () => {
+    const line = "Lecture video is switched off.";
+    /** The amber role=alert cards in the tree, as their text. */
+    const amberAlerts = (tree: ReactElement): readonly string[] => elementsOf(tree)
+      .filter((element) => propsOf(element).role === "alert" && String(propsOf(element).className).includes("amber")).map((element) => textIn(element));
+    const r4Frame = (over: Partial<Extract<TakeFrame, { readonly kind: "stopped" }>> = {}): TakeFrame =>
+      ({ kind: "stopped", assetId: ENDED_ASSET, why: "network", server: false, percent: 38, busy: false, ...over });
+    // R4 (recorder.html:662-679): the connection's line, then R4's line with the share the server holds; Retry carries the
+    // take's upload on, and Download a copy is a button. Drawn as the cards are: the head, and no video.
+    const r4 = propsWith({ frame: r4Frame() });
+    const r4Tree = treeOf(r4);
+    expect(textOf(markupOf(r4))).toBe([HEAD, STOPPED_FRAME.connection, r4Line(38), STOPPED_FRAME.retry, TAKE_FRAME.downloadCopy].join(" "));
+    expect(amberAlerts(r4Tree)).toEqual([`${STOPPED_FRAME.connection}${r4Line(38)}`]);
+    clickOn(r4Tree, STOPPED_FRAME.retry);
+    expect((r4.onRetry as jest.Mock).mock.calls).toEqual([[ENDED_ASSET]]);
+    expect([handlersIn(r4Tree), downloadsIn(r4Tree), ofType(r4Tree, "video")]).toEqual([["onClick"], [BUTTON], []]);
+    // C-R13: a stop the server caused reads C1's first line, with R4's second.
+    expect(amberAlerts(treeOf(propsWith({ frame: r4Frame({ server: true }) })))).toEqual([`${STOPPED_FRAME.server}${r4Line(38)}`]);
+    // C-R12: a sign-out reads U6 e's two lines in R4's box, with R4's buttons.
+    const signedOut = propsWith({ frame: r4Frame({ why: "signed_out" }) });
+    const signedOutTree = treeOf(signedOut);
+    expect(textOf(markupOf(signedOut))).toBe([HEAD, ...signedOutLines(38), STOPPED_FRAME.retry, TAKE_FRAME.downloadCopy].join(" "));
+    clickOn(signedOutTree, STOPPED_FRAME.retry);
+    expect([(signedOut.onRetry as jest.Mock).mock.calls, downloadsIn(signedOutTree)]).toEqual([[[ENDED_ASSET]], [BUTTON]]);
+    // While Retry's fallback press is out (C-R16), Retry is off and spins; a refused start's line shows under R4's buttons,
+    // as the frame stays R4. A refused cancel's line never shows here.
+    expect(markupOf(propsWith({ frame: r4Frame({ busy: true }) }))).toMatch(/<button[^>]* disabled=""[^>]*><svg[^>]*animate-spin[^>]*>.*?<\/svg>Retry<\/button>/);
+    expect(markupOf(r4)).not.toMatch(/ disabled=""|animate-spin/);
+    const r4Refused = propsWith({ frame: r4Frame(), refusal: line, cancelRefusal: DISCARD_REFUSED.failed });
+    expect(rolesIn(treeOf(r4Refused), "alert")).toEqual([`${STOPPED_FRAME.connection}${r4Line(38)}`, line]);
+    expect(textOf(markupOf(r4Refused))).toContain(`${STOPPED_FRAME.retry} ${TAKE_FRAME.downloadCopy} ${line}`);
+    // R2's Cancel upload names the take's upload, and is off while a Cancel's DELETE is out.
+    const uploading: TakeFrame = { kind: "uploading", upload: UPLOAD, title: TITLES.title };
+    const r2 = propsWith({ frame: uploading });
+    clickOn(treeOf(r2), UPLOADING_FRAME.cancel);
+    expect((r2.onCancelUpload as jest.Mock).mock.calls).toEqual([[UPLOAD.assetId]]);
+    const cancelIn = (props: TakePanelProps) => propsOf(elementReading(treeOf(props), UPLOADING_FRAME.cancel)).disabled;
+    expect([cancelIn(r2), cancelIn(propsWith({ frame: uploading, discarding: true }))]).toEqual([false, true]);
+    // C-R14: a refused cancel's line for each answer, read out under the progress row; a refused start's line never shows in R2.
+    for (const answer of ["live", "signed_out", "failed"] as const) {
+      const refusedCancel = propsWith({ frame: uploading, cancelRefusal: DISCARD_REFUSED[answer], refusal: line });
+      expect(rolesIn(treeOf(refusedCancel), "alert")).toEqual([DISCARD_REFUSED[answer]]);
+      expect(textOf(markupOf(refusedCancel))).toContain(`${progressLine(UPLOAD, refusedCancel.now)} ${UPLOADING_FRAME.cancel} ${DISCARD_REFUSED[answer]} ${TAKE_FRAME.keepOpen}`);
+    }
+    // Nor does a refused cancel's line show in R1 or on the ended card, which show only a refused start's.
+    expect(rolesIn(treeOf(propsWith({ cancelRefusal: DISCARD_REFUSED.failed })), "alert")).toEqual([]);
+    expect(rolesIn(treeOf(propsWith({ frame: { kind: "ended", assetId: ENDED_ASSET, busy: false }, cancelRefusal: DISCARD_REFUSED.failed })), "alert"))
+      .toEqual([`${TAKE_ENDED_CARD.title}${TAKE_ENDED_CARD.body}`]);
+    // C-R15: a take over a cap, in U6 b's or U6 c's lines in the amber card, with Download a copy as a button and nothing else.
+    const limits = { maxUploadBytes: 16 * 1024 ** 3, maxDurationSeconds: 1800 };
+    for (const lines of [tooLongLines(2538, limits), tooBigLines(17 * 1024 ** 3, limits)]) {
+      const cap = propsWith({ frame: { kind: "over_cap", lines } });
+      const capTree = treeOf(cap);
+      expect(textOf(markupOf(cap))).toBe([HEAD, ...lines, TAKE_FRAME.downloadCopy].join(" "));
+      expect([amberAlerts(capTree), handlersIn(capTree), downloadsIn(capTree), ofType(capTree, "video")]).toEqual([[lines.join("")], [], [BUTTON], []]);
+    }
   });
 });

@@ -269,7 +269,7 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     expect(ran(pool, SQL.captions)).toBe(false);
   });
 
-  // Only off empties the list: auto lists the files as upload does, until automatic captions come.
+  // Only off empties the list: auto lists the files as upload does, automatic captions among them.
   it("lists the caption files under auto as under upload", async () => {
     useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto" });
     answerPool({ captions: [captionRow()] });

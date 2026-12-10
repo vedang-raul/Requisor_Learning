@@ -462,15 +462,17 @@ describe(".env.example: what the block says, held to the code", () => {
     expect(unsaid(commentFor("MEDIA_MAX_DURATION_SECONDS"), phrases)).toEqual([]);
   });
 
-  it("says what MEDIA_CAPTIONS does now: upload adds a tutor's file the playback session lists, and auto adds nothing more yet (5.1c)", () => {
+  it("says what MEDIA_CAPTIONS does: upload adds a tutor's file the playback session lists, and auto also makes English captions with Transcribe, where the tutor's file wins (5.3b)", () => {
     const comment = commentFor("MEDIA_CAPTIONS");
     const phrases = [
       "upload lets tutors add a .vtt or .srt file to a ready lecture video", "the lesson's playback session lists it for the player",
-      "auto does the same for now",
-      "automatic captions come later",
+      "auto also makes English captions with Amazon Transcribe once a video is ready", "a tutor's own English (en) file always wins",
+      "English (United Kingdom) counts as another language",
+      "only once the account's AI services opt-out is in force",
     ];
     expect(unsaid(comment, phrases)).toEqual([]);
-    // A boolean, so a failure never prints what the comment holds.
+    // Booleans, so a failure never prints what the comment holds.
+    expect([comment.includes("auto does the same for now"), comment.includes("come later")]).toEqual([false, false]);
     expect(comment.includes("nothing uses it")).toBe(false);
   });
 

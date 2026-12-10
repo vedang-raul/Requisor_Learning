@@ -2,16 +2,18 @@
 // is the tutor layout's reading (S3), and the take uploads through the recorder tab's own uploads provider (S1). Node
 // has no camera, MediaRecorder or DOM, so VideoRecorder can't reach Stop here: its first screen is rendered as a
 // server renders it, and its effects, handlers and onstop are read from the source with typescript, each rule shown
-// to fail on mutated(): the file with one change. The rules themselves are take-frame.test.ts's, start-take.test.ts's
-// and take-panel.test.ts's; the browser check runs the lines.
+// to fail on mutated(): the file with one change. 3.3c wires R4's Retry and R2's Cancel upload to the provider, the
+// questions on Record again and Back to the lesson, the server's caps into the press, the kept sign that the server
+// holds the take, and the ended card's Try again, which now decides as Use this take does. The rules themselves are
+// take-frame.test.ts's, start-take.test.ts's and take-panel.test.ts's; the browser check runs the lines.
 import { join } from "node:path";
 import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import {
-  ancestorsOf, attributesNamed, functionNamed, functionsNamed, guardOf, importedNames, isFunctionValue, mutated, nodesOf, parsePage, statementsOf, tagged,
-  written, writtenValue,
+  ancestorsOf, attributesNamed, functionNamed, functionsNamed, guardOf, importedNames, isFunctionValue, mutated, nodesOf, ownerOf, parsePage, statementsOf,
+  tagged, usesOf, written, writtenValue,
 } from "./fixtures/page-ast";
 import { LectureVideoProvider } from "@/components/tutor/lecture-video-context";
 import { VideoRecorder } from "@/components/tutor/video-recorder";
@@ -120,7 +122,8 @@ const STOP = {
   cleared: ["setStoppedAt(null);"],
 };
 
-const AT_RISK = "const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null, upload: takeEntry });";
+const AT_RISK = "const atRisk = takeAtRisk({ lectureVideoOn: lectureVideo !== null, stopped: stoppedAt !== null, hasTake: recording !== null, upload: takeEntry, "
+  + "lesson: lessonEntry, held: takeState.held });";
 const WARN = "useEffect(() => { if (!atRisk) return undefined; const stop = warnWhile(browserLeaveTarget()); stopWarningRef.current = stop; return stop; }, [atRisk]);";
 const warningOf = (source: Source) => ({
   atRisk: startingWith(source, "const atRisk = "),
@@ -136,30 +139,38 @@ const WARNING = {
 };
 
 const PANEL_PROPS = [
-  "frame=takeFrame({ card: takeState.card, upload: takeEntry, find, starting, fresh: freshSince(lessonEntry, stoppedAt), linkTitle: lessonTitle })",
+  "frame=takeFrame({ card: takeState.card, upload: takeEntry, find, starting, fresh: freshSince(lessonEntry, stoppedAt), linkTitle: lessonTitle, "
+    + "lesson: lessonEntry, held: takeState.held })",
   "take={ url: recording.url, fileName: recording.file.name, line: clock(recording.seconds) + DOT + formatBytes(recording.file.size) }",
   "now=now",
   "refusal=takeState.refusal",
   "onUse=putTake",
   "onUseInstead=(otherAssetId) => void sendTake(otherAssetId, null)",
   "onKeepOther=() => setTakeState(NO_TAKE)",
-  "onTryAgain=(assetId) => void sendTake(assetId, null)",
-  "onBack=closeTab",
+  "onTryAgain=tryAgain",
+  "onBack=backToLesson",
   "onRecordAgain=recordAgain",
   "onClose=closeTab",
+  "onRetry=retryTake",
+  "onCancelUpload=cancelTake",
+  "discarding=discarding",
+  "cancelRefusal=takeState.cancelRefusal",
 ];
 const SEND_TAKE = [
-  "if (uploads === null || recording === null || starting) return;",
+  "if (uploads === null || recording === null || lectureVideo === null || starting) return;",
   "setTakeState(takePressed);",
   "setStarting(true);",
-  "const outcome = await startTake(recording, { lessonId, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });",
+  "const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });",
   "if (outcome.kind === \"closed\") return;",
   "setStarting(false);",
   "setTakeState((current) => takeAfter(current, outcome));",
 ];
+const TODAY_QUESTION = "askConfirm(\"Discard this recording and start again? Download it first if you want to keep it.\", { confirmLabel: \"Discard\", danger: true })";
 const RECORD_AGAIN = [
   "if (starting) return;",
-  "if (!(await askConfirm(\"Discard this recording and start again? Download it first if you want to keep it.\", { confirmLabel: \"Discard\", danger: true }))) return;",
+  "const discard = atRisk ? askConfirm(RECORD_AGAIN_QUESTION.message, { title: RECORD_AGAIN_QUESTION.title, confirmLabel: RECORD_AGAIN_QUESTION.confirm, "
+    + `danger: true }) : ${TODAY_QUESTION};`,
+  "if (!(await discard)) return;",
   "setRecording(null);",
   "setError(null);",
   "setTakeState(NO_TAKE);",
@@ -284,6 +295,9 @@ describe("the recorder's take, wired", () => {
     // Without its stop returned, the warning would outlive the take.
     expect(warningOf(mutated(RECORDER, [["    return stop;\n  }, [atRisk]);", "    return undefined;\n  }, [atRisk]);"]])).effect)
       .toEqual([WARN.replace("return stop; }", "return undefined; }")]);
+    // Without the read and the kept sign that the server holds the take (3.3c), the warning would stay up on R3 after a stop.
+    expect(warningOf(mutated(RECORDER, [["upload: takeEntry, lesson: lessonEntry, held: takeState.held });", "upload: takeEntry });"]])).atRisk)
+      .toEqual([AT_RISK.replace("upload: takeEntry, lesson: lessonEntry, held: takeState.held });", "upload: takeEntry });")]);
   });
 
   it("after Stop, TakePanel with lecture video on, today's panel with it off, and Use this take goes through startTake", () => {
@@ -295,23 +309,118 @@ describe("the recorder's take, wired", () => {
     expect(reviewOf(mutated(RECORDER, [["recording && lectureVideo !== null && (", "recording && ("]])).panel[0].guard).toBe("phase === \"review\" && recording");
     expect(reviewOf(mutated(RECORDER, [["recording && lectureVideo === null && (", "recording && ("]])).today).toEqual(["phase === \"review\" && recording"]);
     // A press that left the old card would keep drawing it over the new upload; one that never waits could send twice.
-    expect(reviewOf(mutated(RECORDER, [["    setTakeState(takePressed);\n", ""]])).send).toEqual(SEND_TAKE.filter((line) => line !== "setTakeState(takePressed);"));
-    expect(reviewOf(mutated(RECORDER, [["if (uploads === null || recording === null || starting) return;", "if (uploads === null || recording === null) return;"]])).send[0])
-      .toBe("if (uploads === null || recording === null) return;");
+    expect(reviewOf(mutated(RECORDER, [["    setTakeState(takePressed);\n    setStarting(true);\n", "    setStarting(true);\n"]])).send)
+      .toEqual(SEND_TAKE.filter((line) => line !== "setTakeState(takePressed);"));
+    const GUARD = SEND_TAKE[0];
+    expect(reviewOf(mutated(RECORDER, [[GUARD, "if (uploads === null || recording === null || lectureVideo === null) return;"]])).send[0])
+      .toBe("if (uploads === null || recording === null || lectureVideo === null) return;");
     // A closed recorder must be told nothing, so isOpen reads the mounted ref.
     expect(reviewOf(mutated(RECORDER, [["isOpen: () => mountedRef.current,", "isOpen: () => true,"]])).send[3]).toBe(SEND_TAKE[3].replace("() => mountedRef.current", "() => true"));
+    // The caps are lecture video's own, as the tutor layout read them (3.3c): with none, a take over a cap would start.
+    expect(reviewOf(mutated(RECORDER, [["{ lessonId, limits: lectureVideo, askReplace", "{ lessonId, askReplace"]])).send[3]).toBe(SEND_TAKE[3].replace("limits: lectureVideo, ", ""));
     // U6 m asked for every take, or never; replaces null, or taken from a read before Stop: each would replace a video silently or block on the take's own.
     const PUT = REVIEW.press[2];
-    expect(reviewOf(mutated(RECORDER, [["? askToReplace : null);", "? askToReplace : askToReplace);"]])).press[2]).toBe(PUT.replace("? askToReplace : null", "? askToReplace : askToReplace"));
+    const PUT_ASKS = "(takeReplaces(lessonStatus), takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);";
+    expect(reviewOf(mutated(RECORDER, [[PUT_ASKS, PUT_ASKS.replace("? askToReplace : null", "? askToReplace : askToReplace")]])).press[2])
+      .toBe(PUT.replace("? askToReplace : null", "? askToReplace : askToReplace"));
     expect(reviewOf(mutated(RECORDER, [["void sendTake(takeReplaces(lessonStatus),", "void sendTake(null,"]])).press[2]).toBe(PUT.replace("takeReplaces(lessonStatus)", "null"));
     expect(reviewOf(mutated(RECORDER, [["const lessonStatus = find.kind === \"found\" ? find.status : null;", "const lessonStatus = lessonEntry?.status ?? null;"]])).press[1])
       .toBe("const lessonStatus = lessonEntry?.status ?? null;");
-    // Try again names the ended upload, and the conflict card's Use this take the other one: each with no U6 m.
-    expect(reviewOf(mutated(RECORDER, [["onTryAgain={(assetId) => void sendTake(assetId, null)}", "onTryAgain={() => void sendTake(null, null)}"]])).panel[0].props[7])
-      .toBe("onTryAgain=() => void sendTake(null, null)");
+    // The ended card's Try again decides as Use this take does (3.3c, below); sending the ended upload with no U6 m, as
+    // 3.3a did, would replace a video that went live meanwhile without asking.
+    expect(reviewOf(mutated(RECORDER, [["onTryAgain={tryAgain}", "onTryAgain={(assetId) => void sendTake(assetId, null)}"]])).panel[0].props[7])
+      .toBe("onTryAgain=(assetId) => void sendTake(assetId, null)");
     // Record again clears the take's upload, card and red line, so the next take starts from R1.
     expect(reviewOf(mutated(RECORDER, [["    setTakeState(NO_TAKE);\n", ""]])).again).toEqual(RECORD_AGAIN.filter((line) => line !== "setTakeState(NO_TAKE);"));
     // Without the brief's flag, a lesson whose only video is on YouTube would lose it to a take without U6 m.
     expect(reviewOf(mutated(RECORDER, [["    setBriefYoutube(found?.savedYoutube === true);\n", ""]])).brief).toEqual([]);
+  });
+
+  it("Retry and Cancel upload reach the provider; Record again and Back to the lesson ask while the take is at risk", () => {
+    /** 3.3c's lines in VideoRecorder: Retry, Cancel upload and its flag, the two questions, Try again, the kept sign, and where closeTab is used. */
+    const askingOf = (source: Source) => ({
+      retry: bodyOf(source, "retryTake"),
+      discarding: startingWith(source, "const [discarding, "),
+      cancel: bodyOf(source, "cancelTake"),
+      again: bodyOf(source, "recordAgain"),
+      back: bodyOf(source, "backToLesson"),
+      tryAgain: startingWith(source, "const tryAgain = "),
+      holds: startingWith(source, "const serverHolds = "),
+      hold: effectsWith(source, "takeHold"),
+      closes: usesOf(recorderOf(source), "closeTab").map((use) => ownerOf(use, source)),
+    });
+    const DISCARDING = "const [discarding, setDiscarding] = useState(false);";
+    const TRY_AGAIN = "const tryAgain = (assetId: string) => void sendTake(takeReplaces(lessonStatus) ?? assetId, takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);";
+    const HOLD = "useEffect(() => { if (serverHolds) setTakeState(takeHold); }, [serverHolds]);";
+    const ASKING = {
+      // R4's Retry carries the take's stopped upload on; with no job kept to carry on, it starts again as Try again does (C-R16).
+      retry: ["if (uploads === null || starting) return;", "setTakeState(takePressed);", "if (!uploads.retry(assetId)) tryAgain(assetId);"],
+      discarding: [DISCARDING],
+      // R2's Cancel upload: the DELETE, then C9's line for a refused answer, and nothing of the take before the answer.
+      cancel: [
+        "if (uploads === null || discarding) return;",
+        "setDiscarding(true);",
+        "setTakeState(takePressed);",
+        "const answer = await uploads.discard(assetId, lessonId);",
+        "if (!mountedRef.current) return;",
+        "setDiscarding(false);",
+        "setTakeState((current) => takeAfterCancel(current, answer));",
+      ],
+      again: RECORD_AGAIN,
+      back: [
+        "if (atRisk && !(await askConfirm(CLOSE_QUESTION.message, { title: CLOSE_QUESTION.title, confirmLabel: CLOSE_QUESTION.confirm, danger: true }))) return;",
+        "stopWarningRef.current?.();",
+        "closeTab();",
+      ],
+      tryAgain: [TRY_AGAIN],
+      holds: ["const serverHolds = takeHeldNow(takeEntry, lessonEntry);"],
+      hold: [HOLD],
+      // Only TakePanel's Back to the lesson asks: the first screen's X, R3's Close this tab and today's panel's Back close at once.
+      closes: ["backToLesson", "<button onClick>", "<TakePanel onClose>", "<Button onClick>"],
+    };
+    expect(askingOf(parsePage(RECORDER))).toEqual(ASKING);
+    // Retry: a new upload whatever retry() answers would send the take twice; no fallback, and a Retry with no job would do nothing.
+    const RETRY = "if (!uploads.retry(assetId)) tryAgain(assetId);";
+    expect(askingOf(mutated(RECORDER, [[RETRY, "uploads.retry(assetId);\n    tryAgain(assetId);"]])).retry).toEqual([...ASKING.retry.slice(0, 2), "uploads.retry(assetId);", "tryAgain(assetId);"]);
+    expect(askingOf(mutated(RECORDER, [[RETRY, "uploads.retry(assetId);"]])).retry).toEqual([...ASKING.retry.slice(0, 2), "uploads.retry(assetId);"]);
+    // Cancel upload: started as out, it would never act; never cleared, it would act once; told after the tab closed, or
+    // with every answer read as discarded, a refused cancel would say nothing while the upload carries on.
+    expect(askingOf(mutated(RECORDER, [[DISCARDING, DISCARDING.replace("(false);", "(true);")]])).discarding).toEqual([DISCARDING.replace("(false);", "(true);")]);
+    expect(askingOf(mutated(RECORDER, [["    setDiscarding(false);\n", ""]])).cancel).toEqual(ASKING.cancel.filter((line) => line !== "setDiscarding(false);"));
+    expect(askingOf(mutated(RECORDER, [["    if (!mountedRef.current) return;\n", ""]])).cancel).toEqual(ASKING.cancel.filter((line) => line !== "if (!mountedRef.current) return;"));
+    expect(askingOf(mutated(RECORDER, [["takeAfterCancel(current, answer)", "takeAfterCancel(current, \"discarded\")"]])).cancel[6])
+      .toBe("setTakeState((current) => takeAfterCancel(current, \"discarded\"));");
+    // Record again: C-R2's question whatever atRisk says would ask "Record again?" with lecture video off; today's words stay as they are.
+    expect(askingOf(mutated(RECORDER, [["const discard = atRisk", "const discard = true"]])).again[1]).toBe(RECORD_AGAIN[1].replace("atRisk ?", "true ?"));
+    expect(askingOf(mutated(RECORDER, [["\"Discard this recording and start again? Download it first if you want to keep it.\"", "RECORD_AGAIN_QUESTION.message"]])).again[1])
+      .toBe(RECORD_AGAIN[1].replace("\"Discard this recording and start again? Download it first if you want to keep it.\"", "RECORD_AGAIN_QUESTION.message"));
+    // Back to the lesson: asked whatever atRisk says, it would ask on R3; closing after Cancel, the take would be lost; with
+    // the warning left on, or stopped only after window.close(), the browser would ask a second time.
+    expect(askingOf(mutated(RECORDER, [["if (atRisk && !(await askConfirm(CLOSE_QUESTION", "if (!(await askConfirm(CLOSE_QUESTION"]])).back[0])
+      .toBe(ASKING.back[0].replace("atRisk && ", ""));
+    const ASK_BACK = ASKING.back[0];
+    const IGNORED = "if (atRisk) await askConfirm(CLOSE_QUESTION.message, { title: CLOSE_QUESTION.title, confirmLabel: CLOSE_QUESTION.confirm, danger: true });";
+    expect(askingOf(mutated(RECORDER, [[ASK_BACK, IGNORED]])).back).toEqual([IGNORED, ...ASKING.back.slice(1)]);
+    expect(askingOf(mutated(RECORDER, [["    stopWarningRef.current?.();\n", ""]])).back).toEqual([ASK_BACK, "closeTab();"]);
+    expect(askingOf(mutated(RECORDER, [["    stopWarningRef.current?.();\n    closeTab();\n", "    closeTab();\n    stopWarningRef.current?.();\n"]])).back)
+      .toEqual([ASK_BACK, "closeTab();", "stopWarningRef.current?.();"]);
+    // TakePanel's Back left on closeTab would never ask. The X, R3's Close this tab or today's panel moved to backToLesson would
+    // ask too: atRisk is false with lecture video off and on R3, so only the source can tell these apart.
+    expect(askingOf(mutated(RECORDER, [["onBack={backToLesson}", "onBack={closeTab}"]])).closes)
+      .toEqual(["backToLesson", "<button onClick>", "<TakePanel onBack>", "<TakePanel onClose>", "<Button onClick>"]);
+    expect(askingOf(mutated(RECORDER, [["onClick={closeTab} aria-label=\"Close the recorder\"", "onClick={backToLesson} aria-label=\"Close the recorder\""]])).closes)
+      .toEqual(["backToLesson", "<TakePanel onClose>", "<Button onClick>"]);
+    expect(askingOf(mutated(RECORDER, [["onClose={closeTab}", "onClose={backToLesson}"]])).closes).toEqual(["backToLesson", "<button onClick>", "<Button onClick>"]);
+    expect(askingOf(mutated(RECORDER, [["variant=\"outline\" onClick={closeTab}>", "variant=\"outline\" onClick={backToLesson}>"]])).closes)
+      .toEqual(["backToLesson", "<button onClick>", "<TakePanel onClose>"]);
+    // Try again with replaces left at the ended asset would meet the conflict card after U6 m; without the question, a take
+    // would replace a video that went live meanwhile without asking.
+    expect(askingOf(mutated(RECORDER, [["sendTake(takeReplaces(lessonStatus) ?? assetId,", "sendTake(assetId,"]])).tryAgain).toEqual([TRY_AGAIN.replace("takeReplaces(lessonStatus) ?? assetId", "assetId")]);
+    expect(askingOf(mutated(RECORDER, [["?? assetId, takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null);", "?? assetId, null);"]])).tryAgain)
+      .toEqual([TRY_AGAIN.replace("takeAsksFirst(briefYoutube, lessonStatus) ? askToReplace : null", "null")]);
+    // The kept sign: without the effect, or keeping it whatever the read shows, R3 would turn into the ended card at go-live,
+    // or show for a take the server never held.
+    expect(askingOf(mutated(RECORDER, [[`  ${HOLD}\n`, ""]])).hold).toEqual([]);
+    expect(askingOf(mutated(RECORDER, [["if (serverHolds) ", ""]])).hold).toEqual([HOLD.replace("if (serverHolds) ", "")]);
   });
 });

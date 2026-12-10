@@ -21,8 +21,11 @@ import { commit, rollBack, withTransaction, type Settled, type TransactionPool }
  */
 export type CaptionJobStatus = "starting" | "submitted" | "complete" | "no_speech" | "held" | "failed" | "skipped";
 
-/** Why a caption job failed: the app's own fixed codes, never Transcribe's text. */
-export type CaptionJobError = "start_failed" | "transcribe_failed" | "output_unexpected" | "output_refused" | "timed_out" | "video_gone";
+/**
+ * Why a caption job failed: the app's own fixed codes, never Transcribe's text. no_audio (task 5.3b):
+ * the full-length copy's M4A was not there when the job was to start, so no job was paid for.
+ */
+export type CaptionJobError = "start_failed" | "transcribe_failed" | "output_unexpected" | "output_refused" | "timed_out" | "video_gone" | "no_audio";
 
 /** Every status, in the order of the table's CHECK. */
 export const CAPTION_JOB_STATUSES: readonly CaptionJobStatus[] = Object.freeze([
@@ -34,7 +37,7 @@ export const ACTIVE_CAPTION_JOB_STATUSES: readonly CaptionJobStatus[] = Object.f
 
 /** Every code a failed job may hold. A list, so 5.3b can add one. */
 export const CAPTION_JOB_ERRORS: readonly CaptionJobError[] = Object.freeze([
-  "start_failed", "transcribe_failed", "output_unexpected", "output_refused", "timed_out", "video_gone",
+  "start_failed", "transcribe_failed", "output_unexpected", "output_refused", "timed_out", "video_gone", "no_audio",
 ]);
 
 /** The caption list's code for the language every job transcribes (Transcribe's en-US), and its name. */
@@ -73,10 +76,13 @@ export type CaptionJobRecord = {
   readonly copyDurationMs: number | null;
 };
 
-/** What createCaptionJob did: created, or why not; limit carries the wait until a slot frees. */
+/**
+ * What createCaptionJob did: created, or why not; limit carries the wait until a slot frees. exists
+ * answers only the status read's own job (startedBy null), for an asset that has a job row already.
+ */
 export type CaptionJobStart =
   | { readonly kind: "created"; readonly job: CaptionJobRecord }
-  | { readonly kind: "not_ready" | "no_copy" | "has_captions" | "active" }
+  | { readonly kind: "not_ready" | "no_copy" | "has_captions" | "active" | "exists" }
   | { readonly kind: "limit"; readonly retryAfterMs: number };
 
 /** What finishCaptionJob did. moved: another read already ended the job, so nothing was written. */
@@ -102,9 +108,14 @@ const JOBS_LOCK_SQL = "SELECT pg_advisory_xact_lock(5303, 1)";
 const APP_COUNTS_SQL = `SELECT COUNT(*) AS today,
     GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms
   FROM media_caption_jobs WHERE ${COUNTED}`;
+// The status read's one job per asset, ever (task 5.3b), checked again under the asset's lock.
+const ANY_JOB_SQL = "SELECT 1 FROM media_caption_jobs WHERE asset_id = $1 LIMIT 1";
 // checked_at stays NULL, so a new row is claimable at once.
 const INSERT_SQL = `INSERT INTO media_caption_jobs (id, asset_id, render_id, language, status, started_by)
   VALUES ($1, $2, $3, $4, 'starting', $5) RETURNING created_at`;
+// The skip's own lock on the asset's row: at once when the caller already holds it, and no row for
+// an asset that isn't there, which no foreign key refuses.
+const SKIP_LOCK_SQL = "SELECT 1 FROM media_assets WHERE id = $1 FOR UPDATE";
 // One statement, so the row goes in only while the asset has no caption job row at all. A bare
 // parameter in the SELECT list takes its column's type, as $4 does; the ids are cast to state
 // theirs, since $2 is also compared in NOT EXISTS.
@@ -140,6 +151,7 @@ const NOT_READY = Object.freeze({ kind: "not_ready" } as const);
 const NO_COPY = Object.freeze({ kind: "no_copy" } as const);
 const HAS_CAPTIONS = Object.freeze({ kind: "has_captions" } as const);
 const ACTIVE = Object.freeze({ kind: "active" } as const);
+const EXISTS = Object.freeze({ kind: "exists" } as const);
 const FINISHED: Readonly<Record<CaptionJobFinish["kind"], CaptionJobFinish>> = Object.freeze({
   saved: Object.freeze({ kind: "saved" }),
   held: Object.freeze({ kind: "held" }),
@@ -214,10 +226,19 @@ async function capRefusal(client: PoolClient, assetId: string): Promise<{ readon
 
 async function createInTransaction(client: PoolClient, { assetId, startedBy }: JobRequest): Promise<Settled<CaptionJobStart>> {
   if (!(await lockReadyAsset(client, assetId))) return rollBack<CaptionJobStart>(NOT_READY);
+  // The status read saw no job row before this lock, but another read's job may have started and
+  // ended since: its one job per asset, ever, is held here. A POST's Try again follows a failed job.
+  if (startedBy === null && (await client.query(ANY_JOB_SQL, [assetId])).rows.length > 0) return rollBack<CaptionJobStart>(EXISTS);
   const copy = await fullLengthCopy(assetId, client);
   if (copy === null) return rollBack<CaptionJobStart>(NO_COPY);
   // A file of either source: a tutor's English always wins, and an automatic one is already done.
-  if ((await captionFor(assetId, AUTO_CAPTION_LANGUAGE, client)) !== null) return rollBack<CaptionJobStart>(HAS_CAPTIONS);
+  if ((await captionFor(assetId, AUTO_CAPTION_LANGUAGE, client)) !== null) {
+    if (startedBy !== null) return rollBack<CaptionJobStart>(HAS_CAPTIONS);
+    // The status read's own first job leaves a skipped row, so no later read starts a job after the
+    // tutor removes that file (the owner's rule, task 5.3b). A POST writes nothing.
+    await markCaptionsSkipped(client, assetId, copy.renderId);
+    return commit<CaptionJobStart>(HAS_CAPTIONS);
+  }
   const { refusal, today } = await capRefusal(client, assetId);
   if (refusal !== null) return rollBack(refusal);
   const id = randomUUID();
@@ -232,9 +253,11 @@ async function createInTransaction(client: PoolClient, { assetId, startedBy }: J
 
 /**
  * Makes a starting job row in one transaction: the asset's row locked first and refused unless it is
- * ready and not deleted, then refused with no full-length copy, with an English caption of either
- * source, with an active job, and at either cap, in that order. A refusal writes nothing. A second
- * active job is the one-active index's error, thrown after the rollback, never a refusal.
+ * ready and not deleted, then the status read's own job (startedBy null) refused as exists for an
+ * asset with any job row, then refused with no full-length copy, with an English caption of either
+ * source, with an active job, and at either cap, in that order. A refusal writes nothing, except that
+ * the status read's own job refused for English leaves one skipped row. A second active job is the
+ * one-active index's error, thrown after the rollback, never a refusal.
  */
 export async function createCaptionJob(input: { readonly assetId: string; readonly startedBy: number | null }, pool: TransactionPool = db): Promise<CaptionJobStart> {
   const request = checkedRequest(input);
@@ -261,25 +284,33 @@ export async function markCaptionJobSubmitted(jobId: string, client: QueryClient
   await client.query(MARK_SQL, [uuidOf("jobId", jobId)]);
 }
 
-/** Fails a job that is still active with one of the app's codes and the end time; any other job stays as it is. */
-export async function failCaptionJob(jobId: string, code: CaptionJobError, client: QueryClient = db): Promise<void> {
+/**
+ * Fails a job that is still active with one of the app's codes and the end time: true when it did,
+ * false when the job had already moved on, which stays as it is (task 5.3b: its ender cleans up).
+ */
+export async function failCaptionJob(jobId: string, code: CaptionJobError, client: QueryClient = db): Promise<boolean> {
   checkClient(client);
   const id = uuidOf("jobId", jobId);
   const given: unknown = code;
   if (!isErrorCode(given)) throw new TypeError("code must be a caption job error code");
-  await client.query(FAIL_SQL, [id, given]);
+  // FAIL_SQL names one job by its primary key, so it changes one row or none.
+  const { rowCount } = await client.query(FAIL_SQL, [id, given]);
+  return rowCount === 1;
 }
 
 /**
  * Records that no automatic job will start for the asset, because the tutor's own English was there
  * when the video was checked (the main session's ruling): one skipped row, inside the caller's
- * transaction and under the asset's lock it holds, only when the asset has no caption job row at all.
- * marked when it wrote the row, exists when the asset already had one.
+ * transaction, only when the asset has no caption job row at all. It takes the asset's row lock
+ * itself first, so the row is never written beside a starting row another transaction has not yet
+ * committed, and throws, writing nothing, for an asset with no row. marked when it wrote the row,
+ * exists when the asset already had one.
  */
 export async function markCaptionsSkipped(client: PoolClient, assetId: string, renderId: string): Promise<"marked" | "exists"> {
   checkClient(client);
   const asset = uuidOf("assetId", assetId);
   const render = uuidOf("renderId", renderId);
+  if ((await client.query(SKIP_LOCK_SQL, [asset])).rows.length === 0) throw new TypeError("assetId must name a media asset that has a row");
   const { rows } = await client.query(SKIP_SQL, [randomUUID(), asset, render, AUTO_CAPTION_LANGUAGE]);
   return rows.length === 0 ? "exists" : "marked";
 }

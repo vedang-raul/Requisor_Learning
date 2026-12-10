@@ -6,7 +6,9 @@
 // error's name alone and answered as null, so the uploads provider's polling goes on. Before the
 // list, any live video gets one permission read (E2a): canManageAsset's read of the live asset's
 // row, which the pool here answers too. canEdit is its answer, and canChangeCaptions (task 5.1f) is
-// the same answer, null with the list.
+// the same answer, null with the list. Each entry carries its source, upload or transcribe, and the
+// caption part's autoCaptions is null outside captions auto (task 5.3b), whose reads are in
+// lesson-status-auto-captions.test.ts.
 // lesson-status-route.test.ts and lesson-status-reconcile.test.ts run with captions off. The real
 // clients.ts runs with made-up credentials and a stand-in HTTP handler, so nothing can reach AWS.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
@@ -62,7 +64,7 @@ afterEach(() => jest.restoreAllMocks());
 
 const NO_STORE = "private, no-store";
 const READ_ONLY = [SQL.lessonCourse, SQL.limit, "STATE"];
-const ENTRY_KEYS = ["language", "label", "cueCount", "updatedAt", "revision"];
+const ENTRY_KEYS = ["language", "label", "cueCount", "updatedAt", "revision", "source"];
 // The furthest a live video reaches when its length isn't stored: (14,400 s, the highest cap,
 // + 1 s of clip margin) x 1000 + 500 ms of slack, as the PUT cuts an upload at.
 const LONGEST_VIDEO_MS = 14_401_500;
@@ -75,6 +77,10 @@ const revisionOf = (fileId: string, renderId: string): string =>
 /** The entry the read gives for captionRow's file, its revision built for the render given. */
 const entryFor = (renderId: string, fileId: string = CAPTION_FILE): Readonly<Record<string, unknown>> => ({
   language: "en", label: "English", cueCount: 2, updatedAt: CAPTION_UPDATED.toISOString(), revision: revisionOf(fileId, renderId),
+});
+/** The same entry as the route answers it, with its source (task 5.3b), which the uploads provider doesn't keep yet. */
+const routeEntryFor = (renderId: string, fileId: string = CAPTION_FILE): Readonly<Record<string, unknown>> => ({
+  ...entryFor(renderId, fileId), source: "upload",
 });
 
 type Live = Readonly<Record<string, unknown>> & { readonly captions?: readonly Readonly<Record<string, unknown>>[] | null };
@@ -93,7 +99,7 @@ const withState = (row: Row | null, captions: Answer = [captionRow()], owned: An
 const COLLEAGUES_COURSE: Answers = [[SQL.lessonCourse, [{ owner_user_id: colleague.userId, university_id: UNI }]]];
 
 describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)", () => {
-  it("lists a ready live video's caption files in the list's order, each with exactly five keys, and the length an upload is cut at", async () => {
+  it("lists a ready live video's caption files in the list's order, each with exactly six keys, and the length an upload is cut at", async () => {
     const french = captionRow({ language: "fr", label: "Fran\u00e7ais", file_id: fileIdOf(2), cue_count: 7 });
     const run = withState(settled(), [captionRow(), french]);
     const response = await get();
@@ -101,11 +107,12 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
     const live = await liveOf(response);
     expect(live).toEqual({
       status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-      captions: [entryFor(OTHER_RENDER), { ...entryFor(OTHER_RENDER, fileIdOf(2)), language: "fr", label: "Fran\u00e7ais", cueCount: 7 }],
+      captions: [routeEntryFor(OTHER_RENDER), { ...routeEntryFor(OTHER_RENDER, fileIdOf(2)), language: "fr", label: "Fran\u00e7ais", cueCount: 7 }],
       edited: false,
       canEdit: true,
       captionLengthMs: 754_000,
       canChangeCaptions: true,
+      autoCaptions: null,
     });
     expect(live?.captions?.map((entry) => Object.keys(entry))).toEqual([ENTRY_KEYS, ENTRY_KEYS]);
     expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
@@ -118,14 +125,6 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
   it("lists none as an empty list, not null, for a ready video with no caption files", async () => {
     withState(settled(), []);
     expect(await liveOf(await get())).toMatchObject({ captions: [], captionLengthMs: 754_000 });
-  });
-
-  // auto allows uploads as upload does, as the caption routes and the session's list have it.
-  it("lists the captions under auto as under upload: only off hides them", async () => {
-    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto" });
-    const run = withState(settled());
-    expect(await liveOf(await get())).toMatchObject({ captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000 });
-    expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
   });
 
   it("builds each revision from the file and the current render, never the newest: the same value while an edit renders", async () => {

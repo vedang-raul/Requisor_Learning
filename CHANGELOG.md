@@ -12,6 +12,13 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   or .srt file per language, up to 10, with Replace and Remove for each. The app checks and
   cleans the file and serves it itself, and learners turn captions on from the player's own menu.
   Needs `MEDIA_CAPTIONS` set to `upload` or `auto`. No database change.
+- **Automatic English captions** (only with `MEDIA_CAPTIONS` set to `auto`): when a lesson's
+  uploaded video is ready, the app asks Amazon Transcribe, in the same US region as the video, for
+  English captions and adds them as the video's English captions, unless a tutor already added
+  English captions (captions added as English (United Kingdom) count as another language). A
+  tutor's own file always wins: one uploaded while captions are being made is kept. Replace and
+  Remove work on automatic captions as on any file, a removed automatic caption is not made again,
+  and no automatic job starts after a tutor removes their own English captions.
 - **Caption editor** (tutors): Edit on a language's captions opens them beside the lesson's video.
   Change the words and times, add a caption where the video stands, delete one, and play from any
   caption; the video shows your changes before you save. Nothing changes for learners until Save
@@ -65,8 +72,11 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   lesson's recording as the Upload video tab shows a file: while it uploads from the recorder's
   tab, how much the server has, then its processing and the ready video, each with Record again.
   In a course that is still an unsaved AI draft, the recorder is off until the course is saved.
-  With lecture video off, step 2, the recorder and the publish step look and save as before. No
-  database change.
+  If a take's upload stops, for example when the connection drops, the recorder says why and
+  offers Retry, which carries on from the parts already sent, and Cancel upload; Record again and
+  Back to the lesson ask before a take that isn't uploaded is lost; and a take longer or bigger
+  than lecture video allows says so before anything uploads. With lecture video off, step 2, the
+  recorder and the publish step look and save as before. No database change.
 - **Privacy policy page** (`/privacy`): documents every category of data the Activity tab collects
   (sign-in events, page views, location, device, AI usage), who can see it, lawful basis, third-party
   services (ipapi.co, Google OAuth), user rights, and cookie details. The Activity tab footer now
@@ -146,9 +156,9 @@ Database: a new table for automatic captions' jobs, `media_caption_jobs`: one ro
 Transcribe job, with the video, the full-length copy it read, its status and a fixed error
 code, and two indexes (one finds a video's newest job, the other lets a video have one running
 job at a time) (additive; the app also creates it on first use, and `npm run db:migrate`
-creates it too). Nothing writes to it yet. Nothing existing changes. New dependency:
-`@aws-sdk/client-transcribe` 3.1163.0, pinned like the other AWS SDK packages; nothing calls it
-yet.
+creates it too). Only automatic captions write to it. Nothing existing changes. New dependency:
+`@aws-sdk/client-transcribe` 3.1163.0, pinned like the other AWS SDK packages; only automatic
+captions call it.
 
 ### Fixed
 - **Signed out while recording** (tutors): recording a long lesson no longer signs you out. While

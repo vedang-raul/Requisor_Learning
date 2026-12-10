@@ -3,6 +3,7 @@
 // and which buttons are on. The two approved frames are the acceptance test: fed frame E2's moment,
 // the frame gives every number and word frame E2 draws, and fed frame E1's, its numbers. The middle
 // dot is built from its code, so this file stays ASCII.
+import type { KeptSpan } from "@/lib/media/clips";
 import {
   bringBack, cutMarked, markEnd, markStart, openEdit, setTrimStart, undoCut, type Edit,
 } from "@/lib/video/edit-cuts";
@@ -23,6 +24,14 @@ const cut = (edit: Edit, start: number, end: number): Edit => cutMarked(markEnd(
 const neverEdited = (originalMs: number = ORIGINAL_MS): Edit => openEdit({ originalMs, kept: null }, CAP_SECONDS);
 const frameOf = (edit: Edit, position = 0): EditorFrame => editorFrame(edit, [], position);
 const kinds = (frame: EditorFrame, kind: string): number => frame.pieces.filter((piece) => piece.kind === kind).length;
+const span = (startMs: number, endMs: number): KeptSpan => ({ startMs, endMs });
+
+/** 121 stored parts, which only a damaged row can hold: opened, its gaps are 120 cuts, cut i from 5i + 2 to 5i + 2.6 seconds. */
+const KEPT_121: readonly KeptSpan[] = [
+  span(0, 2000),
+  ...Array.from({ length: 119 }, (_, k) => span(Math.round((5 * k + 2.6) * 1000), (5 * (k + 1) + 2) * 1000)),
+  span(597_600, 761_000),
+];
 
 describe("editorFrame on the approved frames", () => {
   it("frame E2's numbers: 12:41 with the trim, 14 pauses and two cuts runs 9:37, with Cut 1 at 25.23% for 6.96%", () => {
@@ -98,12 +107,17 @@ describe("editorFrame on other edits", () => {
     expect([frame.keepsAnything, frame.canMake, frame.canGoBack]).toEqual([false, false, false]);
   });
 
-  it("past 100 kept parts the pieces and the length line show what the server will make", () => {
-    const many = Array.from({ length: 120 }, (_, i) => i).reduce((edit, i) => cut(edit, 5 * i + 2, 5 * i + 2.6), neverEdited());
-    const frame = frameOf(many);
-    expect([kinds(frame, "kept"), kinds(frame, "cut"), frame.rows.length]).toEqual([100, 120, 120]);
+  it("past 100 parts Cut this part stops, and an edit opened past 100 parts shows what the server will make", () => {
+    const attempts = Array.from({ length: 120 }, (_, i) => i).reduce((edit, i) => cut(edit, 5 * i + 2, 5 * i + 2.6), neverEdited());
+    const stopped = frameOf(attempts);
+    // The last attempt's marks stay, so its part shows as selected.
+    expect([kinds(stopped, "kept"), kinds(stopped, "cut"), kinds(stopped, "selected"), stopped.rows.length, stopped.canCut])
+      .toEqual([100, 99, 1, 99, false]);
+    expect(stopped.lengthLine).toBe(`New version runs 11:42 of the original 12:41${D}99 sections cut`);
+    const damaged = frameOf(openEdit({ originalMs: ORIGINAL_MS, kept: KEPT_121 }, CAP_SECONDS));
+    expect([kinds(damaged, "kept"), kinds(damaged, "cut"), damaged.rows.length]).toEqual([100, 120, 120]);
     // 701.6 s kept, not keptSegments' own 689.
-    expect(frame.lengthLine).toBe(`New version runs 11:42 of the original 12:41${D}120 sections cut`);
+    expect(damaged.lengthLine).toBe(`New version runs 11:42 of the original 12:41${D}120 sections cut`);
   });
 
   it("the kept length is summed in whole milliseconds, so 186,500 ms rounds up to 3:07", () => {
