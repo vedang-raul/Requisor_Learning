@@ -96,7 +96,7 @@ function spanOf(value: unknown): KeptSpan | null {
  * clips.ts's readKeptSpans, with null for a video never edited: 1 to MAX_KEPT_SPANS spans as spanOf
  * takes them, each starting at or after the previous one's end, as a frozen list of copies. Anything
  * else is undefined, which refuses the whole session: read as never edited, it would open the editor
- * without the live version's cuts, and Make the new version would then undo them unseen. A loop
+ * without the live version's cuts, and Save new version would then undo them unseen. A loop
  * rather than map, so a hole in the list counts.
  */
 function keptListOf(value: unknown): readonly KeptSpan[] | null | undefined {

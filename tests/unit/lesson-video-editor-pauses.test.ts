@@ -1,7 +1,7 @@
 // The lesson video editor's shell on a version made with the editor's state (plan task PTd-1): it
 // reopens with its pauses as pauses, not as section cuts, and every use of the kept parts takes the
-// pauses cut: the frame, Play the edit, Make the new version's body and the changed-or-not check
-// behind Close, the leave box and the session hold. Make the new version sends the editor's state
+// pauses cut: the frame, Play the edit, Save new version's body and the changed-or-not check
+// behind Close, the leave box and the session hold. Save new version sends the editor's state
 // beside the kept parts. PTd-2 adds its own cases to this file. Jest has no DOM, so the setup is
 // copied from tests/unit/lesson-video-editor.test.ts, near the 800-line limit, as E2f did for a full
 // file: the stand-in hooks (Hooks, freshHooks, mockHooks, mockDispatch and the react mock's
@@ -204,7 +204,7 @@ const one = (found: readonly ReactElement[]): ReactElement => {
 };
 const buttonOf = (tree: ReactElement, name: string): ReactElement =>
   one(elementsOf(tree).filter((element) => element.type === "button" && textIn(element) === name));
-/** Presses the button the tree draws with this text: the make box's button, never its heading. */
+/** Presses the button the tree draws with this text: Save new version is the save bar's button, the one with its name. */
 const press = (tree: ReactElement, name: string): void => (propsOf(buttonOf(tree, name)).onClick as () => void)();
 const slide = (tree: ReactElement, which: 0 | 1, value: number): void =>
   (propsOf(elementsOf(tree).filter((element) => element.type === "input")[which]).onChange as (event: { target: { value: string } }) => void)({ target: { value: String(value) } });
@@ -314,7 +314,7 @@ describe("making the new version", () => {
     slide(render().tree, 0, 10);
     const edit = editNow();
     expect([edit.trimStart, pausesCut(edit).length]).toEqual([10, 14]);
-    press(render().tree, EDITOR_WORDS.make);
+    press(render().tree, EDITOR_WORDS.save);
     const sent = makeVersion.mock.calls[0][2] as { readonly kept: readonly KeptSpan[]; readonly editor: EditorState };
     const expected = { ...editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS), editor: storedStateOf(edit) };
     expect(makeVersion.mock.calls).toEqual([[ASSET_ID, LESSON_ID, expected]]);
@@ -339,7 +339,7 @@ describe("making the new version", () => {
     slide(render().tree, 0, 10);
     const edit = editNow();
     jest.mocked(storedStateOf).mockReturnValueOnce(null);
-    press(render().tree, EDITOR_WORDS.make);
+    press(render().tree, EDITOR_WORDS.save);
     // Asked of the very edit sent, it answered null, as past 1,000 spans: editBody's own body, with no editor key.
     expect(jest.mocked(storedStateOf).mock.calls.map(([asked]) => asked === edit)).toEqual([true]);
     const body = makeVersion.mock.calls[0][2];

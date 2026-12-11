@@ -29,7 +29,7 @@ import type { RenderOutcome } from "@/lib/media/render-request";
 import { PAUSED_HOLD_MS } from "@/lib/session/inactivity";
 import { sessionHoldLimit } from "@/lib/session/session-holds";
 import { warnWhile } from "@/lib/uploads/leave-warning";
-import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
+import { VERSION_FAILED, VERSION_MAKING, versionLimitLines } from "@/lib/uploads/version-words";
 import { bringBack, keptOf, OFF_PAUSES, openEdit, undoCut, type Edit, type EditSource } from "@/lib/video/edit-cuts";
 import { pausesCut, reopenEdit, storedStateOf, type PausesView } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
@@ -178,7 +178,7 @@ const visibleText = (tree: ReactElement): string =>
   renderToStaticMarkup(tree).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
 const buttonOf = (tree: ReactElement, name: string): ReactElement =>
   one(elementsOf(tree).filter((element) => element.type === "button" && textIn(element) === name));
-/** Presses the button the tree draws with this text: the make box's button, never its heading. */
+/** Presses the button the tree draws with this text: Save new version is the save bar's button, the one with its name. */
 const press = (tree: ReactElement, name: string): void => (propsOf(buttonOf(tree, name)).onClick as () => void)();
 /** The mark button whose label starts with this word, whatever time it shows. */
 const pressMark = (tree: ReactElement, word: string): void =>
@@ -315,18 +315,24 @@ describe("opening the editor", () => {
 });
 
 describe("making the new version", () => {
-  it("L3 Make the new version posts the edit's kept parts for the wizard's lesson and closes when the version starts", async () => {
+  it("L3 Save new version posts the edit's kept parts for the wizard's lesson and closes when the version starts", async () => {
     const element = standIn();
     openWith(element);
     const shown = cutTwo(element);
     const edit = editNow();
     expect(edit.cuts.map(({ start, end }) => [start, end])).toEqual([[192, 245], [520, 545]]);
-    press(shown.tree, EDITOR_WORDS.make);
+    // The save bar says what Save makes, from the shell's own edit (the save mock's S2).
+    const frame = editorFrame(edit, pausesCut(edit), 0);
+    expect([visibleText(shown.tree), visibleText(shown.tree).includes(frame.saveLine)]).toEqual([expectedText(frame), true]);
+    press(shown.tree, EDITOR_WORDS.save);
     // The kept parts with the editor's state beside them: the box never ticked, it stores the pauses off at level 10, with none.
     const body = { ...editBody(keptOf(edit, pausesCut(edit)), ORIGINAL_MS, CAP_SECONDS), editor: storedStateOf(edit) };
     expect(body.editor?.pauses).toEqual({ on: false, level: 10, spans: [] });
     expect(makeVersion.mock.calls).toEqual([[ASSET_ID, LESSON_ID, body]]);
     expect(state().make).toEqual({ kind: "sending", body });
+    // While the call is out, the bar says the version is being made (S4), in the summary's place.
+    const sending = visibleText(render().tree);
+    expect([sending, sending.includes(VERSION_MAKING.step), sending.includes(frame.saveLine)]).toEqual([expectedText(frame, { kind: "sending", body }), true, false]);
     answers[0]({ kind: "started" });
     await settle();
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -343,7 +349,7 @@ describe("making the new version", () => {
   ])("L4 a version whose job could not start, and a video that is gone, close the editor too: %s", async (_label, outcome) => {
     const element = standIn();
     openWith(element);
-    press(cutTwo(element).tree, EDITOR_WORDS.make);
+    press(cutTwo(element).tree, EDITOR_WORDS.save);
     answers[0](outcome);
     await settle();
     expect([onClose.mock.calls.length, makeVersion.mock.calls.length]).toEqual([1, 1]);
@@ -353,13 +359,13 @@ describe("making the new version", () => {
     clocks.push(jest.spyOn(Date, "now").mockReturnValue(AT));
     const element = standIn();
     openWith(element);
-    press(cutTwo(element).tree, EDITOR_WORDS.make);
+    press(cutTwo(element).tree, EDITOR_WORDS.save);
     answers[0]({ kind: "version_limit", retryAfterMs: WAIT_MS });
     await settle();
     expect(state().make).toEqual({ kind: "limit", until: AT + WAIT_MS });
     expect(alertText(render().tree)).toEqual(versionLimitLines(AT + WAIT_MS, AT));
     // A wait that doesn't read names no time: E4's Failed card.
-    press(render().tree, EDITOR_WORDS.make);
+    press(render().tree, EDITOR_WORDS.save);
     answers[1]({ kind: "version_limit", retryAfterMs: null });
     await settle();
     expect(alertText(render().tree)).toEqual([VERSION_FAILED.title, VERSION_FAILED.body]);
@@ -374,7 +380,7 @@ describe("making the new version", () => {
       await settle();
       expect(alertText(render().tree)).toEqual([VERSION_FAILED.title, VERSION_FAILED.body]);
     }
-    // Each Try again sent the very body the Failed card holds, the second Make's, and none closed the editor.
+    // Each Try again sent the very body the Failed card holds, the second Save's, and none closed the editor.
     const bodies = makeVersion.mock.calls.map(([, , body]) => body);
     expect(bodies).toHaveLength(9);
     expect(bodies[1]).toEqual(bodies[0]);
@@ -393,8 +399,8 @@ describe("making the new version", () => {
     const element = standIn();
     openWith(element);
     const shown = cutTwo(element);
-    press(shown.tree, EDITOR_WORDS.make);
-    press(shown.tree, EDITOR_WORDS.make);
+    press(shown.tree, EDITOR_WORDS.save);
+    press(shown.tree, EDITOR_WORDS.save);
     press(render().tree, EDITOR_WORDS.goBack);
     expect(makeVersion).toHaveBeenCalledTimes(1);
     // The editor goes (the open effect's cleanup); its answer then closes nothing and draws nothing.
@@ -406,7 +412,7 @@ describe("making the new version", () => {
     mount();
     openWith(element);
     const again = cutTwo(element);
-    press(again.tree, EDITOR_WORDS.make);
+    press(again.tree, EDITOR_WORDS.save);
     (again.effects[OPEN].effect() as () => void)();
     answers[1]({ kind: "version_limit", retryAfterMs: WAIT_MS });
     await settle();
@@ -417,7 +423,7 @@ describe("making the new version", () => {
     const element = standIn();
     openWith(element);
     const cut = cutTwo(element);
-    press(cut.tree, EDITOR_WORDS.make);
+    press(cut.tree, EDITOR_WORDS.save);
     mockDispatch({ type: "playEdit" });
     expect(state().playing).toBe(true);
     // The video stops before the player's card shows, and the edit's play ends with it.
@@ -437,23 +443,30 @@ describe("making the new version", () => {
     // With no video standing when the answer comes, the card shows all the same.
     mount();
     openWith(element);
-    press(cutTwo(element).tree, EDITOR_WORDS.make);
+    press(cutTwo(element).tree, EDITOR_WORDS.save);
     videoProps(render().tree).onHandle(null);
     answers[1]({ kind: "refused", reason: "signed_out", httpStatus: 401 });
     await settle();
     expect([state().signedOut, element.pause.mock.calls.length]).toEqual([true, 1]);
   });
 
-  it("L16 with nothing kept, Make the new version sends nothing", () => {
+  it("L16 with nothing kept, Save new version is off with no handler, and a press from an older tree sends nothing", () => {
     const element = standIn();
     openWith(element);
+    // Cut 2 made: Save is on in this tree, which a step from an old tree may still press (decision 7).
+    const older = cutTwo(element).tree;
+    expect(propsOf(buttonOf(older, EDITOR_WORDS.save))["aria-disabled"]).toBeUndefined();
     element.currentTime = 4;
     pressMark(render().tree, EDITOR_WORDS.markStart);
     element.currentTime = 751;
     pressMark(render().tree, EDITOR_WORDS.markEnd);
     press(render().tree, EDITOR_WORDS.cutThisPart);
     expect(keptOf(editNow())).toEqual([]);
-    press(render().tree, EDITOR_WORDS.make);
+    // Before the save mock the off button kept its handler and was pressed here; off by aria-disabled now, it has none.
+    const save = buttonOf(render().tree, EDITOR_WORDS.save);
+    expect([propsOf(save)["aria-disabled"], propsOf(save).onClick]).toEqual([true, undefined]);
+    // The shell sends nothing either: its handler reads the newest edit, which keeps nothing.
+    press(older, EDITOR_WORDS.save);
     expect([makeVersion.mock.calls, state().make]).toEqual([[], { kind: "idle" }]);
     // An original whose length doesn't read keeps nothing either, so Go back sends nothing.
     mount();
@@ -633,7 +646,7 @@ describe("Close, Escape, the leave box and the session hold", () => {
   it("L22 Close and Escape wait while a version call is out, so its answer never meets an open question (review S1, R4)", async () => {
     const element = standIn();
     openWith(element);
-    press(cutTwo(element).tree, EDITOR_WORDS.make);
+    press(cutTwo(element).tree, EDITOR_WORDS.save);
     onPage(() => render().effects[ESCAPE].effect());
     const escape = lastInput(closeOnEscape) as { readonly asking: { current: boolean }; readonly onClose: () => void };
     press(render().tree, EDITOR_WORDS.close);
@@ -647,7 +660,7 @@ describe("Close, Escape, the leave box and the session hold", () => {
     // A call that fails keeps the editor open, and Close asks again once its answer is in.
     mount();
     openWith(element);
-    press(cutTwo(element).tree, EDITOR_WORDS.make);
+    press(cutTwo(element).tree, EDITOR_WORDS.save);
     press(render().tree, EDITOR_WORDS.close);
     await settle();
     expect((askConfirm as jest.Mock).mock.calls.length).toBe(0);

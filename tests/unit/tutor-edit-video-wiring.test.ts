@@ -7,7 +7,9 @@
 // key={step} would unmount it and drop the cuts. Jest renders no page, so these tests read page.tsx
 // with typescript, and each rule is shown to fail on mutated(): the built page with one change.
 // lessonId={wizardLessonId} sits on the captions area and the caption editor too, so every piece a
-// mutant cuts from the editor carries one of the editor's own neighbouring lines.
+// mutant cuts from the editor carries one of the editor's own neighbouring lines. Since the owner's ask
+// of 10 Dec (a trim for recorded video), the Record tab's box opens the same editor on a ready
+// recording, with the same guard.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -31,16 +33,28 @@ function stateAfterLimit(source: Source): string | null {
   return limit < 0 ? null : statements[limit + 1] ?? null;
 }
 
-/** Every use of setEditingAsset in the wizard: the element and attribute that hold it, and the attribute's value as written. */
+/**
+ * Every use of setEditingAsset in the wizard: the element and attribute that hold it, then the attribute's value as written,
+ * or, when the attribute hands an object over, the property that holds the use. The Record tab's box hands its handlers
+ * over in one object since the owner's ask of 10 Dec, and the whole box as its value would hide which handler opens the editor.
+ */
 const settersOf = (source: Source): readonly string[] => usesOf(wizardOf(source), "setEditingAsset").map((use) => {
   const attribute = ancestorsOf(use).find(ts.isJsxAttribute);
-  return `${ownerOf(use, source)}: ${attribute === undefined ? written(use.parent, source) : writtenValue(attribute, source)}`;
+  const holder = ancestorsOf(use).find((node) => node === attribute || ts.isPropertyAssignment(node));
+  const value = attribute === undefined ? written(use.parent, source)
+    : holder !== undefined && ts.isPropertyAssignment(holder) ? written(holder, source) : writtenValue(attribute, source);
+  return `${ownerOf(use, source)}: ${value}`;
 });
+// Changed on purpose for the owner's ask of 10 Dec (a trim for recorded video): the Upload tab's Edit video was the only
+// opener; the Record tab's box now opens the editor on a ready recording too, first in the page.
 const SETTERS = [
+  "<RecordStudio box>: onEditVideo: (assetId) => setEditingAsset((open) => open ?? assetId)",
   "<UploadVideoTab onEditVideo>: (assetId) => setEditingAsset((open) => open ?? assetId)",
   "<LessonVideoEditor onClose>: () => setEditingAsset(null)",
 ];
 const ON_EDIT_VIDEO = "onEditVideo={(assetId) => setEditingAsset((open) => open ?? assetId)}";
+/** The Record tab box's opener as written, with the comma after it. */
+const RECORD_EDIT_VIDEO = "onEditVideo: (assetId) => setEditingAsset((open) => open ?? assetId), ";
 
 /** The editor's elements in the wizard: the condition each shows under, and its attributes as written, in order. */
 const editorsOf = (source: Source) => tagged(wizardOf(source), source, "LessonVideoEditor").map((element) => ({
@@ -108,16 +122,21 @@ describe("Edit video opens the lesson video editor (plan task E2f-2)", () => {
     // Open at first, it would cover the wizard on every opening.
     expect(wizardStatements(mutated(PAGE, [[STATE, STATE.replace("(null);", "(\"\");")]]), "const [editingAsset")).toEqual([STATE.replace("(null);", "(\"\");")]);
     // Without onEditVideo the tab draws no Edit video at all; on the lesson's id the editor would ask for a video that isn't one.
-    expect(settersOf(mutated(PAGE, [[`\n                    ${ON_EDIT_VIDEO}`, ""]]))).toEqual(SETTERS.slice(1));
+    expect(settersOf(mutated(PAGE, [[`\n                    ${ON_EDIT_VIDEO}`, ""]]))).toEqual([SETTERS[0], SETTERS[2]]);
     expect(settersOf(mutated(PAGE, [[ON_EDIT_VIDEO, "onEditVideo={() => setEditingAsset(wizardLessonId)}"]])))
-      .toEqual(["<UploadVideoTab onEditVideo>: () => setEditingAsset(wizardLessonId)", SETTERS[1]]);
+      .toEqual([SETTERS[0], "<UploadVideoTab onEditVideo>: () => setEditingAsset(wizardLessonId)", SETTERS[2]]);
     // A second Edit video while the editor is open changes nothing, as the captions' Edit does: a new id under an
     // open editor would keep the old video's cuts and send them for the new video.
     expect(settersOf(mutated(PAGE, [[ON_EDIT_VIDEO, "onEditVideo={(assetId) => setEditingAsset(assetId)}"]])))
-      .toEqual(["<UploadVideoTab onEditVideo>: (assetId) => setEditingAsset(assetId)", SETTERS[1]]);
+      .toEqual([SETTERS[0], "<UploadVideoTab onEditVideo>: (assetId) => setEditingAsset(assetId)", SETTERS[2]]);
+    // The Record tab's box opens the same editor with the same guard: without its opener a ready recording draws no Edit
+    // video (the owner's ask of 10 Dec), and without the guard a second press would switch the open editor's video.
+    expect(settersOf(mutated(PAGE, [[RECORD_EDIT_VIDEO, ""]]))).toEqual(SETTERS.slice(1));
+    expect(settersOf(mutated(PAGE, [[RECORD_EDIT_VIDEO, "onEditVideo: (assetId) => setEditingAsset(assetId), "]])))
+      .toEqual(["<RecordStudio box>: onEditVideo: (assetId) => setEditingAsset(assetId)", ...SETTERS.slice(1)]);
     expect(editorsOf(mutated(PAGE, [[lines(0), `assetId={wizardLessonId}\n          ${ATTRIBUTES[1]}`]]))).toEqual([withAttribute(0, "assetId={wizardLessonId}")]);
     // A Close that kept the id would leave the editor up after a version started.
-    expect(settersOf(mutated(PAGE, [[lines(4), `${ATTRIBUTES[4]}\n          onClose={() => undefined}`]]))).toEqual(SETTERS.slice(0, 1));
+    expect(settersOf(mutated(PAGE, [[lines(4), `${ATTRIBUTES[4]}\n          onClose={() => undefined}`]]))).toEqual(SETTERS.slice(0, 2));
     // Without the provider there is no makeVersion to hand it, and without lecture video no cap.
     expect(editorsOf(mutated(PAGE, [[`${BLOCK.split("\n")[0]}\n        <LessonVideoEditor`, "      {editingAsset !== null && lectureVideo !== null && (\n        <LessonVideoEditor"]])))
       .toEqual([{ ...EDITOR, guard: "editingAsset !== null && lectureVideo !== null" }]);

@@ -6,10 +6,11 @@
 // Whatever has no approved frame on this tab leaves the launcher: another tutor's unfinished take (C-R8), an expired
 // take, any file, and a failed, rejected or quarantined recording (Later 3.3-L6). Beside the frame: the share of the
 // take the server holds, for R2's bar, and the card the opener's draft save leaves. Jest renders no page, so the
-// rules live here.
+// rules live here. Since the owner's ask of 10 Dec (a trim for recorded video), a ready recording is the Upload tab's
+// box for a ready live video, by that tab's own rule (liveVideoFrame), as frames E3 and C1 b draw it on this tab.
 import type { LessonSaveOutcome } from "@/lib/courses/course-save";
 import type { LessonEntry } from "@/lib/uploads/types";
-import { recordingOnItsWay, type ProcessingStep } from "@/lib/uploads/upload-tab-frame";
+import { liveVideoFrame, recordingOnItsWay, type LiveVideoFrame, type ProcessingStep } from "@/lib/uploads/upload-tab-frame";
 import { uploadedPercent } from "@/lib/uploads/upload-words";
 
 /** What a draft save that failed as the recorder opened leaves for the tab's card: stale when the course changed in another tab. */
@@ -37,8 +38,11 @@ export type RecordTabFrame =
       readonly canRemove: boolean;
       readonly replacing: boolean;
     }
-  /** U5 for a recording (C-R10). */
-  | { readonly kind: "ready"; readonly durationMs: number | null };
+  /**
+   * U5 for a recording (C-R10), or its box while a new version is made (E3) or after one failed (E4): the Upload tab's
+   * box for a ready live video, with the video's id for Edit video and whether this person may edit it.
+   */
+  | LiveVideoFrame;
 
 export type RecordFrameInput = {
   readonly allowUploads: boolean;
@@ -47,13 +51,15 @@ export type RecordFrameInput = {
   /** What the opener's last draft save left, or null. */
   readonly card: RecordCard | null;
   readonly lesson: LessonEntry | null;
+  /** When the render the wizard asked for was asked for, while the provider follows it (renderSinceOf), as the Upload tab's frame takes it; null for none. */
+  readonly renderSince: number | null;
 };
 
 const LAUNCHER: RecordTabFrame = Object.freeze({ kind: "launcher" });
 const OFF: RecordTabFrame = Object.freeze({ kind: "off" });
 
 /** The tab's frame: off, the card, R2's box, R3's box, the ready recording, and the launcher for anything else. */
-export function recordTabFrame({ allowUploads, savedLesson, card, lesson }: RecordFrameInput): RecordTabFrame {
+export function recordTabFrame({ allowUploads, savedLesson, card, lesson, renderSince }: RecordFrameInput): RecordTabFrame {
   if (!allowUploads) return OFF;
   // Only while the lesson is still unsaved. Once a pick on the Upload tab or a full save has made it, the card's Try
   // again would do nothing, as the opener saves a draft for a never-saved lesson only, so the status decides instead.
@@ -72,7 +78,8 @@ export function recordTabFrame({ allowUploads, savedLesson, card, lesson }: Reco
       canRemove: pending.mine, replacing: live !== null && live.status === "ready",
     };
   }
-  if (pending === null && live !== null && live.source === "recording" && live.status === "ready") return { kind: "ready", durationMs: live.durationMs };
+  // The Upload tab's own rule for the box, called and never copied (Q6): E3, E4's Failed, or U5 with E4's Done.
+  if (pending === null && live !== null && live.source === "recording" && live.status === "ready") return liveVideoFrame(live, lesson, renderSince);
   return LAUNCHER;
 }
 

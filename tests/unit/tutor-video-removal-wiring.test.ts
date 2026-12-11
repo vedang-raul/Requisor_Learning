@@ -185,8 +185,10 @@ describe("removing a lesson's uploaded video, in the lesson wizard", () => {
 
   it("the tab is handed Remove, the card's lines and the undo", () => {
     expect(handedOf(parsePage(PAGE))).toEqual(HANDED);
-    // For any mark, the card would stand in for U5 after a confirmed switch too (3.2d4b), which has no Remove to undo.
-    expect(handedOf(mutated(PAGE, [["removal === \"remove\" ? removingLines(uploadedVideo) : null", "removal !== null ? removingLines(uploadedVideo) : null"]])))
+    // For any mark, the card would stand in for U5 after a confirmed switch too (3.2d4b), which has no Remove to undo. The
+    // piece holds the attribute since the owner's ask of 10 Dec, as the Record tab's box is handed the same lines (its
+    // own mutant is tutor-record-tab-wiring.test.ts's), so the piece stays one of a kind.
+    expect(handedOf(mutated(PAGE, [["removing={removal === \"remove\" ?", "removing={removal !== null ?"]])))
       .toEqual(["removing=removal !== null ? removingLines(uploadedVideo) : null", ...HANDED.slice(1)]);
     // With no lines, U5 would stay after Remove as if nothing was chosen, with no way to undo it.
     expect(handedOf(mutated(PAGE, [["removing={removal === \"remove\" ? removingLines(uploadedVideo) : null}", "removing={null}"]]))).toEqual(["removing=null", ...HANDED.slice(1)]);

@@ -1,13 +1,13 @@
 // The lesson video editor's own rules (plan task E2f-2, step 4; decisions 10 to 14), as a pure module
-// the editor's shell drives through useReducer: what a version call's answer does, the Make the new
-// version box, playing the edit, and the playhead's poll. It is generic over the edit's type and the
+// the editor's shell drives through useReducer: what a version call's answer does, the save bar's
+// call, playing the edit, and the playhead's poll. It is generic over the edit's type and the
 // body's type, so it loads nothing but render-request.ts's types, and its tests need no other part.
 import type { RenderOutcome, RenderRefusal } from "@/lib/media/render-request";
 
 /** What an answer does: close the editor, show the day's limit, show E4's Failed card, show the player's signed-out card, or nothing. */
 export type VersionStep = "close" | "limit" | "failed" | "signedOut" | "none";
 
-/** The make box: no call out, a call out with the body it sent, the day's limit until a time, or E4's Failed card with the body Try again sends. */
+/** The save bar's call: no call out, a call out with the body it sent, the day's limit until a time, or E4's Failed card with the body Try again sends. */
 export type MakeBox<B> =
   | { readonly kind: "idle" }
   | { readonly kind: "sending"; readonly body: B }

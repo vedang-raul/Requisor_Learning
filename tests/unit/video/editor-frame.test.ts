@@ -5,10 +5,12 @@
 // dot is built from its code, so this file stays ASCII.
 import type { KeptSpan } from "@/lib/media/clips";
 import {
-  bringBack, cutHeldAtLimit, cutMarked, markEnd, markStart, openEdit, setTrimStart, undoCut, type Edit, type EditPauses,
+  bringBack, cutHeldAtLimit, cutHeldTooShort, cutMarked, markEnd, markStart, openEdit, setTrimEnd, setTrimStart, undoCut, type Edit,
+  type EditPauses,
 } from "@/lib/video/edit-cuts";
 import { pausesCut, withPauses } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
+import { EDITOR_WORDS, PAUSE_WORDS } from "@/lib/video/editor-words";
 import { CAP_SECONDS, E1_PIECES, E2_PIECES, LIVE_KEPT, ORIGINAL_MS, PAUSES, RULER } from "./fixtures/editor-frames";
 
 const D = ` ${String.fromCharCode(0x00b7)} `;
@@ -62,16 +64,60 @@ describe("editorFrame on the approved frames", () => {
       { id: 1, text: `Cut 1${D}3:12 to 4:05${D}53 s`, isNew: false, link: "bringBack", linkText: "Bring back", linkLabel: "Bring back cut 1" },
       { id: 2, text: `Cut 2${D}8:40 to 9:05${D}25 s`, isNew: true, link: "undo", linkText: "Undo", linkLabel: "Undo cut 2" },
     ]);
-    expect([frame.keepsAnything, frame.canMake, frame.canGoBack, frame.makeHeld, frame.cutAtLimit]).toEqual([true, true, true, false, false]);
+    expect([frame.keepsAnything, frame.canMake, frame.canGoBack, frame.makeHeld, frame.cutAtLimit, frame.cutTooShort]).toEqual([true, true, true, false, false, false]);
+    // The save mock added two on purpose: the save bar's line (S1, S2) and Cut this part's reason for marks too close (S5).
     expect(Object.keys(frame).sort()).toEqual([
-      "canCut", "canGoBack", "canMake", "cutAtLimit", "keepsAnything", "label", "lengthLine", "makeHeld", "markEnd", "markStart", "pieces",
-      "playhead", "rows", "ruler", "tags", "trim",
+      "canCut", "canGoBack", "canMake", "cutAtLimit", "cutTooShort", "keepsAnything", "label", "lengthLine", "makeHeld", "markEnd", "markStart",
+      "pieces", "playhead", "rows", "ruler", "saveLine", "tags", "trim",
     ]);
   });
 });
 
+describe("the save bar's line (the save mock's S1, S2 and S1's notes)", () => {
+  it("opened with nothing changed, it says what turns Save on (S1)", () => {
+    expect([frameOf(opened).saveLine, frameOf(neverEdited()).saveLine]).toEqual([EDITOR_WORDS.saveWhy, EDITOR_WORDS.saveWhy]);
+  });
+
+  it("after a trim, S2's summary: where the new version starts and ends, and how long it runs", () => {
+    // S2's lesson: a 2:26 video never edited, trimmed with the two sliders to 0:05 and 2:20.
+    const trimmed = setTrimEnd(setTrimStart(neverEdited(146_000), 5), 140);
+    const frame = frameOf(trimmed);
+    expect([frame.canMake, frame.saveLine]).toEqual([true, `Start 0:05${D}End 2:20${D}New length 2:15`]);
+    // The same numbers as the trim's own labels and the length line under the timeline.
+    expect([frame.trim.start.label, frame.trim.end.label, frame.lengthLine]).toEqual(["Start at 0:05", "End at 2:20", "New version runs 2:15 of the original 2:26"]);
+  });
+
+  it("frame E2's edit reads S2's longer form, with its pauses and its sections counted as the length line counts them", () => {
+    expect(editorFrame(e2, PAUSES, FRAME_E2_POSITION).saveLine).toBe(`Start 0:04${D}End 12:31${D}14 pauses cut${D}2 sections cut${D}New length 9:37`);
+    // With no pause cut, its count is left out with its dot: 188 + 275 + 206 = 669 s kept.
+    expect(frameOf(e2).saveLine).toBe(`Start 0:04${D}End 12:31${D}2 sections cut${D}New length 11:09`);
+  });
+
+  it("an edit that keeps nothing says so, not what turns Save on (S1's notes)", () => {
+    const nothing = frameOf(cut(opened, 4, 751));
+    expect([nothing.keepsAnything, nothing.canMake, nothing.saveLine]).toEqual([false, false, EDITOR_WORDS.keepsNothing]);
+    expect(frameOf(neverEdited(0)).saveLine).toBe(EDITOR_WORDS.keepsNothing);
+  });
+
+  it("while Save waits for the pauses, today's line for that (O1); on an unchanged edit nothing waits", () => {
+    const held = withPauses(setTrimStart(opened, 10), { on: true, level: 10, found: null });
+    const frame = editorFrame(held, pausesCut(held), 0);
+    expect([frame.makeHeld, frame.canMake, frame.saveLine]).toEqual([true, false, PAUSE_WORDS.makeHeld]);
+    const unchanged = withPauses(opened, { on: true, level: 10, found: null });
+    expect(editorFrame(unchanged, pausesCut(unchanged), 0).saveLine).toBe(EDITOR_WORDS.saveWhy);
+  });
+
+  it("the line is a summary exactly when Save is on, and a reason exactly when it is off", () => {
+    const edits = [opened, e1, e2, undoCut(e2, 2), cut(opened, 4, 751), setTrimStart(opened, 10), neverEdited(), neverEdited(0)];
+    const reasons: readonly string[] = [EDITOR_WORDS.saveWhy, EDITOR_WORDS.keepsNothing, PAUSE_WORDS.makeHeld];
+    expect(edits.map((edit) => frameOf(edit)).map(({ canMake, saveLine }) => [canMake, saveLine.startsWith("Start "), reasons.includes(saveLine)]))
+      .toEqual(edits.map((edit) => (frameOf(edit).canMake ? [true, true, false] : [false, false, true])));
+    expect(edits.map((edit) => frameOf(edit).canMake)).toEqual([false, false, true, false, false, true, false, false]);
+  });
+});
+
 describe("which of the box's buttons are on", () => {
-  it("Make the new version is off until the edit differs from the live version, and when nothing is kept", () => {
+  it("Save new version is off until the edit differs from the live version, and when nothing is kept", () => {
     expect(frameOf(opened).canMake).toBe(false);
     expect(frameOf(e2).canMake).toBe(true);
     expect(frameOf(undoCut(e2, 2)).canMake).toBe(false);
@@ -155,6 +201,16 @@ describe("editorFrame on other edits", () => {
     const edits = [marked(full, 600, 601), full, marked(full, 600, 600.4), marked(full, 2.1, 2.8), e1, opened];
     expect(edits.map((edit) => frameOf(edit).cutAtLimit)).toEqual([true, false, false, false, false, false]);
     expect(edits.map((edit) => frameOf(edit).cutAtLimit)).toEqual(edits.map((edit) => cutHeldAtLimit(edit)));
+  });
+
+  it("cutTooShort follows cutHeldTooShort: S5's two marks at 0:00, a part under half a second, and one backwards", () => {
+    // S5: the preview opens paused at 0:00, so Mark start then Mark end without playing marks 0:00 twice.
+    const atZero = markEnd(markStart(neverEdited(146_000), 0), 0);
+    const frame = frameOf(atZero);
+    expect([frame.markStart, frame.markEnd, frame.canCut, frame.cutTooShort, frame.cutAtLimit]).toEqual([`Mark start${D}0:00`, `Mark end${D}0:00`, false, true, false]);
+    const edits = [atZero, markEnd(markStart(opened, 520), 520.4), markEnd(markStart(opened, 545), 520), e1, opened, markStart(opened, 520), e2];
+    expect(edits.map((edit) => frameOf(edit).cutTooShort)).toEqual([true, true, true, false, false, false, false]);
+    expect(edits.map((edit) => frameOf(edit).cutTooShort)).toEqual(edits.map((edit) => cutHeldTooShort(edit)));
   });
 
   it("the kept length is summed in whole milliseconds, so 186,500 ms rounds up to 3:07", () => {

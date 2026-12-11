@@ -8,21 +8,27 @@
 // two tabs show a video the same way. recordTabVideo is a plain function, not a component, and calls no hooks:
 // RecordStudio calls it after an early return, and draws its launcher when it gets null, which an element that
 // rendered nothing wouldn't be. The recorder's link comes in as a type only, so loading this module loads neither the
-// recorder nor the store behind it.
+// recorder nor the store behind it. Since the owner's ask of 10 Dec (a trim for recorded video), the ready recording's
+// box is the Upload tab's ready box, as frames E3 and C1 b draw it: Edit video, that tab's own version block (E3, E4),
+// Record again in Replace video's place, Remove, and the Captions area the wizard hands in; with Remove chosen, that
+// tab's own card stands in for the box until the save.
 import type { ReactNode } from "react";
 import { Camera, Film, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import {
-  alertCard, fileHead, keptNote, primaryChip, progressBar, stepIcon, BOX, CHIP, STEP_PREFIX, THUMB,
+  alertCard, fileHead, keptNote, primaryChip, progressBar, stepIcon, versionBlock, BOX, CHIP, STEP_PREFIX, THUMB,
 } from "@/components/tutor/upload-video-tab";
+import { editVideoButton } from "@/components/tutor/upload-version-views";
 import type { RecorderLink } from "@/components/tutor/video-recorder";
 import type { KeptContent } from "@/lib/courses/lesson-video";
 import { takePercent, type RecordTabFrame } from "@/lib/uploads/record-tab-frame";
 import { recordingHead, RECORD_STALE_BODY, RECORDING_FRAME } from "@/lib/uploads/record-tab-words";
-import { processingSteps } from "@/lib/uploads/upload-tab-frame";
+import { processingSteps, type LiveVideoFrame } from "@/lib/uploads/upload-tab-frame";
 import {
   fileLine, COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, KEPT_FRAME, PROCESSING_FRAME, READY_FRAME, REPLACEMENT_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
+import { makingLengthLine, VERSION_MAKING, type VersionLimit } from "@/lib/uploads/version-words";
 
 export type RecordTabVideoProps = {
   readonly frame: RecordTabFrame;
@@ -33,10 +39,26 @@ export type RecordTabVideoProps = {
   readonly lessonPublished: boolean;
   /** The save's line on what learners keep, as the Upload tab shows it (U4, U5). */
   readonly keeps: KeptContent | null;
-  /** A pick prepares, the page saves or Try again's call is out, so Remove and the card's Try again wait. */
+  /** A pick prepares, the page saves or Try again's call is out, so Remove, the ready box's buttons and the cards' Try again wait. */
   readonly busy: boolean;
-  /** A Remove's DELETE is out, so Remove waits for its answer. */
+  /** A Remove's or a Cancel's DELETE is out, so Remove and the ready box's buttons wait for its answer. */
   readonly discarding: boolean;
+  /** Date.now() from the wizard's render, for E3's started line and the Daily limit card's time. */
+  readonly now: number;
+  /** The Captions area for the ready recording's box (C1 b), the one the Upload tab's U5 gets: drawn last in the box. Null for none. */
+  readonly captions: ReactNode;
+  /** The day's limit a Try again on a failed new version met, for the video it was for (E4's Daily limit card); null for none. */
+  readonly versionLimit: VersionLimit | null;
+  /** Try again on E4's Failed card: the failed version is made again. */
+  readonly onTryVersionAgain: (assetId: string) => void;
+  /** Edit video on the ready recording: opens the editor on it. With no handler the button isn't drawn. */
+  readonly onEditVideo?: (assetId: string) => void;
+  /** Remove is chosen (plan task 3.2d4): the lines of the card that stands in for the ready box until the save, the first in bold; null otherwise. */
+  readonly removing: readonly string[] | null;
+  /** Remove on the ready recording (U5's): the wizard asks, then marks the save. Nothing is removed until then. */
+  readonly onRemoveVideo: () => void;
+  /** Keep the video on that card: the undo, which waits as the box's buttons do. */
+  readonly onKeepVideo: () => void;
   /** R3's Remove, or U5b's Cancel in its place: the recording still processing is dropped at once. */
   readonly onRemove: (assetId: string) => void;
   /** Try again on the draft-failed card: the draft save again, with no second recorder tab. */
@@ -57,7 +79,8 @@ const emptyThumb = (): ReactNode => <div className={`${THUMB} bg-zinc-100 text-z
 
 /**
  * Record again (R3's note 655): the recorder's own link, opened as the launcher opens it, so the next take replaces
- * the video from the recorder's tab, after U6 m there. A link and never a button, which would open no tab.
+ * the video from the recorder's tab, after U6 m there. A link and never a button, which would open no tab; only while
+ * a new version is made does a switched-off button stand in for it (recordAgainWaiting).
  */
 function recordAgain({ href, onOpen }: RecorderLink): ReactNode {
   return <a href={href} target="_blank" rel="opener" onClick={onOpen} className={OUTLINE_LINK}>{RECORDING_FRAME.recordAgain}</a>;
@@ -129,12 +152,29 @@ function processingView(frame: Extract<RecordTabFrame, { readonly kind: "process
 }
 
 /**
- * U5 for a recording (C-R10): headed "Recording", with no date, as the read of a live video carries none, and Record
- * again in Replace video's place. The badge is for the eye, so the thumbnail is hidden and the length line reads it
- * out. After the file block, the line asking for the save that switches a text or code lesson.
+ * Record again while a new version of the video is made (editor.html:534, :548): it waits, as Edit video does. A link
+ * can't be switched off, so it is the small outline button the link is drawn as, switched off and read out so, with no
+ * handler: nothing opens the recorder's tab, whose take would replace the video meanwhile.
  */
-function readyView({ durationMs }: Extract<RecordTabFrame, { readonly kind: "ready" }>, props: RecordTabVideoProps): ReactNode {
+function recordAgainWaiting(): ReactNode {
+  return <Button type="button" size="sm" variant="outline" disabled aria-disabled="true">{RECORDING_FRAME.recordAgain}</Button>;
+}
+
+/**
+ * U5 for a recording (C-R10), and its box while a new version is made (E3) or after one failed or went live (E4): the
+ * Upload tab's ready box (frames E3, editor.html:505-548, and C1 b), headed "Recording" with no date, as the read of a
+ * live video carries none, and Record again in Replace video's place. The badge is for the eye, so the thumbnail is
+ * hidden and the length line reads it out. Then the Upload tab's own version block; Edit video, for someone who may
+ * edit and only once the wizard hands a handler; Record again, which waits with it while a version is made; and
+ * Remove, which acts at the save after the wizard's question and stays on meanwhile (:535). After the file block, the
+ * line asking for the save that switches a text or code lesson; last, the Captions area the wizard hands in (C1 b).
+ */
+function readyView(frame: LiveVideoFrame, props: RecordTabVideoProps): ReactNode {
+  const { assetId, durationMs, canEdit } = frame;
+  const { onEditVideo } = props;
+  const making = frame.kind === "versionMaking";
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
+  const chip = making ? primaryChip(VERSION_MAKING.chip) : <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>;
   return (
     <div className={BOX}>
       <div className="flex items-start gap-4">
@@ -143,12 +183,20 @@ function readyView({ durationMs }: Extract<RecordTabFrame, { readonly kind: "rea
           {length !== "" && <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 text-[10px] font-medium leading-4">{length}</span>}
         </div>
         <div className="min-w-0 flex-1">
-          {fileHead(RECORDING_FRAME.head, <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>, length)}
-          <div className="mt-3 flex flex-wrap gap-2">{recordAgain(props.link)}</div>
+          {fileHead(RECORDING_FRAME.head, chip, frame.kind === "versionMaking" ? makingLengthLine(durationMs, frame.keptMs) : length)}
+          {versionBlock(frame, props)}
+          <div className="mt-3 flex flex-wrap gap-2">
+            {canEdit && onEditVideo !== undefined && editVideoButton(making || props.busy || props.discarding, () => onEditVideo(assetId))}
+            {making ? recordAgainWaiting() : recordAgain(props.link)}
+            <Button type="button" size="sm" variant="ghost" disabled={props.busy || props.discarding} onClick={() => props.onRemoveVideo()}>
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{VIDEO_BUTTONS.remove}
+            </Button>
+          </div>
           {!props.lessonPublished && <p className={LINE}>{READY_FRAME.whenPublished}</p>}
         </div>
       </div>
       {keptNote(props.keeps === "ready" ? KEPT_FRAME.ready : null)}
+      {props.captions}
     </div>
   );
 }
@@ -199,7 +247,13 @@ export function recordTabVideo(props: RecordTabVideoProps): ReactNode {
       return takeView(frame, props);
     case "processing":
       return processingView(frame, props);
+    // With Remove chosen, the Upload tab's card stands in for the box until the save, headed "Recording" as the box is
+    // (C-R10). No approved frame draws it on this tab, so it is that tab's card and words, unchanged.
     case "ready":
-      return readyView(frame, props);
+    case "versionMaking":
+    case "versionFailed":
+      return props.removing === null
+        ? readyView(frame, props)
+        : removingVideoCard({ fileName: RECORDING_FRAME.head, durationMs: frame.durationMs }, props.removing, props.onKeepVideo, props.busy || props.discarding);
   }
 }

@@ -53,8 +53,8 @@ function refused(reason: Conflict): Response {
 
 // The renders route's gates, in its order: the dev guard, a tutor's or admin's session, the path's
 // id, the settings, canManageAsset, the rate limit, the lesson that has the video, and whether the
-// caller may still upload for it. The session opens the same video to the same people as "Make the
-// new version" does, and whether the video is live or pending decides only after that, so only the
+// caller may still upload for it. The session opens the same video to the same people as "Save new
+// version" does, and whether the video is live or pending decides only after that, so only the
 // lesson's managers learn which it is. Then the copy: the lesson's live, ready video must still be
 // this one, with a full-length copy to play.
 async function startEditing(request: Request, params: Params): Promise<Response> {

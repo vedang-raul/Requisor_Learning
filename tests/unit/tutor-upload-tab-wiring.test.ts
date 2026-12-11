@@ -261,9 +261,14 @@ const CALLERS = [
   "const retryFile = () => { if (held) void prepareUpload(held.file, (deps) => retryChosen(held, deps), { replaces: replacesOf(entries), asked: true }); };",
 ];
 
-/** The Captions area U5 is handed (plan task 5.1g), as the page writes it, on one line. */
-const CAPTIONS_PROP = "captions=<LessonCaptions lessonId={wizardLessonId} live={lessonEntry?.status?.live ?? null} readAt={lessonEntry?.sentAt ?? null} "
-  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} onEdit={(target) => setCaptionEdit((open) => open ?? target)} />";
+/**
+ * The Captions area U5 is handed (plan task 5.1g), as the page writes it, on one line. Changed on purpose for the owner's ask
+ * of 10 Dec (a trim for recorded video): the element was written inside this prop; it is now one const of the wizard's,
+ * which the Record tab's ready recording is handed too (tutor-record-tab-wiring.test.ts), so the two can't differ.
+ */
+const CAPTIONS_AREA = "const captionsArea = ( <LessonCaptions lessonId={wizardLessonId} live={lessonEntry?.status?.live ?? null} readAt={lessonEntry?.sentAt ?? null} "
+  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} onEdit={(target) => setCaptionEdit((open) => open ?? target)} /> );";
+const CAPTIONS_PROP = "captions=captionsArea";
 const PANEL_PROPS = [
   "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })",
   "limits=lectureVideo",
@@ -569,11 +574,16 @@ describe("the Upload video tab in the lesson wizard", () => {
   });
 
   it("the ready card is handed the captions area for the wizard's own lesson, its last status read, U5's own wait and the wizard's confirm box", () => {
-    const captionsOf = (source: Source): readonly string[] => panelOf(source).flatMap(({ props }) => props.filter((prop) => prop.startsWith("captions=")));
+    // The wizard's one area, then what the tab is handed.
+    const captionsOf = (source: Source): readonly string[] => [
+      ...wizardStatements(source, "const captionsArea = "), ...panelOf(source).flatMap(({ props }) => props.filter((prop) => prop.startsWith("captions="))),
+    ];
     const page = parsePage(PAGE);
-    expect(captionsOf(page)).toEqual([CAPTIONS_PROP]);
+    expect(captionsOf(page)).toEqual([CAPTIONS_AREA, CAPTIONS_PROP]);
     expect(tagged(wizardOf(page), page, "LessonCaptions").length).toBe(1);
     expect(importedNames(page, "@/components/tutor/lesson-captions")).toEqual(["LessonCaptions"]);
+    // An area of its own, or none, and U5 would no longer show the one the Record tab shows.
+    expect(captionsOf(mutated(PAGE, [["captions={captionsArea}", "captions={null}"]]))).toEqual([CAPTIONS_AREA, "captions=null"]);
     const changed = (from: string, to: string): readonly string[] => captionsOf(mutated(PAGE, [[from, to]]));
     const changes: readonly (readonly [from: string, to: string])[] = [
       // With no live video the area would never show, and with no read time no read would reach its rules.
@@ -585,11 +595,11 @@ describe("the Upload video tab in the lesson wizard", () => {
       // Remove would not ask C5's question.
       ["confirmRemove={askRemoval}", "confirmRemove={async () => true}"],
     ];
-    expect(changes.map(([from, to]) => changed(from, to))).toEqual(changes.map(([from, to]) => [CAPTIONS_PROP.replace(from, to)]));
+    expect(changes.map(([from, to]) => changed(from, to))).toEqual(changes.map(([from, to]) => [CAPTIONS_AREA.replace(from, to), CAPTIONS_PROP]));
     // A lesson the automatic save made has no lesson prop, so its captions would go under no id. The piece holds the
     // line before too, so it stays one of a kind if another element is handed the same id.
-    expect(changed("<LessonCaptions\n                        lessonId={wizardLessonId}", "<LessonCaptions\n                        lessonId={lesson?.id ?? \"\"}"))
-      .toEqual([CAPTIONS_PROP.replace("lessonId={wizardLessonId}", "lessonId={lesson?.id ?? \"\"}")]);
+    expect(changed("<LessonCaptions\n      lessonId={wizardLessonId}", "<LessonCaptions\n      lessonId={lesson?.id ?? \"\"}"))
+      .toEqual([CAPTIONS_AREA.replace("lessonId={wizardLessonId}", "lessonId={lesson?.id ?? \"\"}"), CAPTIONS_PROP]);
   });
 
   it("a pick clears the last card and red line, runs once at a time, and asks U6 m's question only for a lesson with a video", () => {

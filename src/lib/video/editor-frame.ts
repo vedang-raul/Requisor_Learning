@@ -1,13 +1,15 @@
 // What frame E2 reads for an edit (plan task E2c): the timeline's pieces in percent of the original,
 // its tags, ruler and label, the length line, the sliders, the mark buttons, the cut list and which
-// of the box's buttons are on. Fixed words are the view's own, from editor-words.ts; this module
-// holds none. It is the lesson's frame only: what a take's rows read is still to be drawn
-// (decision 10). Places are whole hundredths of a percent, so every number of the approved frames
-// comes out exactly, with no floating sum to drift (decision 13).
+// of the save bar's buttons are on, with the bar's line (the save mock of 11 Dec, S1 and S2). Fixed
+// words are the view's own, from editor-words.ts; this module holds none. It is the lesson's frame
+// only: what a take's rows read is still to be drawn (decision 10). Places are whole hundredths of a
+// percent, so every number of the approved frames comes out exactly, with no floating sum to drift
+// (decision 13).
 import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
-import { canCut, cutHeldAtLimit, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
+import { canCut, cutHeldAtLimit, cutHeldTooShort, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
 import {
-  cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, startAtLine, timelineLabel,
+  cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, PAUSE_WORDS, startAtLine, summaryLine,
+  timelineLabel,
 } from "@/lib/video/editor-words";
 import type { Span } from "@/lib/video/video-editing";
 
@@ -42,17 +44,25 @@ export type EditorFrame = {
   readonly canCut: boolean;
   /** Cut this part is off only because the cut would take the parts past the 100-part limit, so the line under it says why (O6). */
   readonly cutAtLimit: boolean;
+  /** Cut this part is off only because the marks stand less than half a second apart, or the end before the start, so the line under it says why (the save mock's S5). */
+  readonly cutTooShort: boolean;
   readonly rows: readonly CutRow[];
   readonly keepsAnything: boolean;
   /**
-   * The box is ticked and no pauses are found yet, so Make the new version waits for them (O1), only
+   * The box is ticked and no pauses are found yet, so Save new version waits for them (O1), only
    * when it would be on otherwise: unticking turns it on then, as its line says (review S1 of PTd-w).
    * A reopened version reading for a new level keeps its stored list meanwhile, so nothing waits then.
    */
   readonly makeHeld: boolean;
-  /** Off while makeHeld, whatever the kept parts. */
+  /** Save new version is on. Off while makeHeld, whatever the kept parts. */
   readonly canMake: boolean;
   readonly canGoBack: boolean;
+  /**
+   * The save bar's line while no call is out (the save mock's S1 and S2): while Save waits for the
+   * pauses, the Pauses group's line for that (O1); while it is on, what it makes (summaryLine); while
+   * it is off, why: an edit that keeps nothing says so (S1's notes), any other what turns Save on.
+   */
+  readonly saveLine: string;
 };
 
 // The ruler's steps in seconds (decision 14): the first that leaves at most MAX_TICKS marks inside
@@ -120,9 +130,9 @@ function rowsOf(edit: Edit): readonly CutRow[] {
   });
 }
 
-// Decision 7. Make the new version is on when something is kept and the body differs from the one
+// Decision 7. Save new version is on when something is kept and the body differs from the one
 // the live version's own edit would send; both come from the same code, so opening and closing
-// never reads as a change. With the box ticked and nothing found, a Make that would be on waits for
+// never reads as a change. With the box ticked and nothing found, a Save that would be on waits for
 // the pauses instead (O1); one that would be off stays off with no wait, since unticking would not
 // turn it on. Go back to the original is on when the live version's body differs from the whole
 // original's, so it is off for a video never edited and again after a Go back.
@@ -140,6 +150,14 @@ function buttonsOf(edit: Edit, kept: readonly Span[]): Pick<EditorFrame, "makeHe
   };
 }
 
+// The save bar's line (the save mock's S1, S2 and S1's notes), from the numbers the length line reads, so the two
+// never disagree.
+function saveLineOf(edit: Edit, keptSeconds: number, pauses: number, keeps: boolean, { makeHeld, canMake }: Pick<EditorFrame, "makeHeld" | "canMake">): string {
+  if (makeHeld) return PAUSE_WORDS.makeHeld;
+  if (canMake) return summaryLine(edit.trimStart, edit.trimEnd, pauses, edit.cuts.length, keptSeconds);
+  return keeps ? EDITOR_WORDS.saveWhy : EDITOR_WORDS.keepsNothing;
+}
+
 /** What frame E2 shows for the edit, with the pauses taken out and the playhead at position, in seconds. */
 export function editorFrame(edit: Edit, pauses: readonly Span[], position: number): EditorFrame {
   const { duration, cuts, trimStart, trimEnd } = edit;
@@ -153,6 +171,8 @@ export function editorFrame(edit: Edit, pauses: readonly Span[], position: numbe
     source: "lesson", originalSeconds: duration, cuts: cuts.map(({ start, end }, index) => ({ place: index + 1, start, end })),
     selection: selectionOf(edit), playhead: at, keptSeconds,
   });
+  const keepsAnything = kept.length > 0;
+  const buttons = buttonsOf(edit, kept);
   return {
     ...timelineOf(edit, kept, scale),
     playhead: scale(at) / 100,
@@ -164,8 +184,10 @@ export function editorFrame(edit: Edit, pauses: readonly Span[], position: numbe
     markEnd: markLabel("end", edit.endMark),
     canCut: canCut(edit),
     cutAtLimit: cutHeldAtLimit(edit),
+    cutTooShort: cutHeldTooShort(edit),
     rows: rowsOf(edit),
-    keepsAnything: kept.length > 0,
-    ...buttonsOf(edit, kept),
+    keepsAnything,
+    ...buttons,
+    saveLine: saveLineOf(edit, keptSeconds, pauses.length, keepsAnything, buttons),
   };
 }

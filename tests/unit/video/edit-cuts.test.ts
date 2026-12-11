@@ -4,8 +4,8 @@
 // the edit also holds the Pauses group, and no step takes the trim and the cuts past 100 parts.
 import type { KeptSpan } from "@/lib/media/clips";
 import {
-  bringBack, canCut, cutHeldAtLimit, cutMarked, keptOf, markEnd, markStart, MIN_CUT_SECONDS, OFF_PAUSES, openEdit, sectionParts, setTrimEnd,
-  setTrimStart, undoCut, type Edit, type SectionCut,
+  bringBack, canCut, cutHeldAtLimit, cutHeldTooShort, cutMarked, keptOf, markEnd, markStart, MIN_CUT_SECONDS, OFF_PAUSES, openEdit, sectionParts,
+  setTrimEnd, setTrimStart, undoCut, type Edit, type SectionCut,
 } from "@/lib/video/edit-cuts";
 import type { Span } from "@/lib/video/video-editing";
 import { CAP_SECONDS, E1_KEPT, E2_KEPT, LIVE_KEPT, ORIGINAL_MS, PAUSES } from "./fixtures/editor-frames";
@@ -107,6 +107,19 @@ describe("the trim and the marks", () => {
     expect(canCut(marked(opened(), 520, 520.4))).toBe(false);
     expect(canCut(marked(opened(), 520, 520.5))).toBe(true);
   });
+
+  it("cutHeldTooShort says the marks are too close exactly when that alone keeps Cut this part off (the save mock's S5)", () => {
+    const edit = opened();
+    // S5's case: the preview opens paused at 0:00, so Mark start then Mark end without playing marks 0:00 twice.
+    const short = [marked(neverEdited(), 0, 0), marked(edit, 520, 520), marked(edit, 520, 520 + MIN_CUT_SECONDS - 0.001), marked(edit, 545, 520)];
+    expect(short.map((each) => [cutHeldTooShort(each), canCut(each)])).toEqual([[true, false], [true, false], [true, false], [true, false]]);
+    // No mark, one mark (the help line says what to do then), exactly half a second, and a part that cuts.
+    const others = [edit, markStart(edit, 520), markEnd(edit, 545), marked(edit, 520, 520 + MIN_CUT_SECONDS), marked(edit, 520, 545)];
+    expect(others.map((each) => [cutHeldTooShort(each), canCut(each)]))
+      .toEqual([[false, false], [false, false], [false, false], [false, true], [false, true]]);
+    // The rule is MIN_CUT_SECONDS's, which the line says and nothing changes: half a second.
+    expect(MIN_CUT_SECONDS).toBe(0.5);
+  });
 });
 
 describe("cutting and bringing back", () => {
@@ -178,6 +191,8 @@ describe("the 100-part limit", () => {
     const others = [full, markStart(full, 600), markEnd(full, 601), marked(full, 600, 600 + MIN_CUT_SECONDS - 0.001), marked(full, 2.1, 2.8)];
     expect(others.map((edit) => [cutHeldAtLimit(edit), canCut(edit)]))
       .toEqual([[false, false], [false, false], [false, false], [false, false], [false, true]]);
+    // The two reasons never meet: at the limit, marks too close say they are too close, and a refused cut is the limit's alone.
+    expect([...refused, ...others].map((edit) => cutHeldTooShort(edit))).toEqual([false, false, false, false, false, true, false]);
   });
 
   it("the trim never takes the cuts past 100 parts", () => {

@@ -4,12 +4,15 @@
 // line in that file: changing a word means changing it here too, on purpose. The Pauses group's
 // state lines and Cut this part's limit line (P7) are quoted the same way from the approved pauses
 // states mock (Open Design project 'Requisor: removing pauses, the states (9 Dec)'), each with its
-// state there. The middle dot and the ellipsis are built from their codes, so this file stays ASCII.
+// state there. The save bar's words and Cut this part's line for marks too close are quoted from the
+// save mock of 11 Dec (Open Design project requisor-feedback-1211, editor-save.html), each with its
+// frame and its line there. The middle dot and the ellipsis are built from their codes, so this file
+// stays ASCII.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   cutLinkLabel, cutName, cutRowText, DOT, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, PAUSE_WORDS,
-  pausesCutLine, pausesFailedLine, pausesFoundLine, startAtLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
+  pausesCutLine, pausesFailedLine, pausesFoundLine, startAtLine, summaryLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
 } from "@/lib/video/editor-words";
 import { LESSON_TITLE } from "./fixtures/editor-frames";
 
@@ -18,7 +21,10 @@ const ELLIPSIS = String.fromCharCode(0x2026);
 const D = ` ${MIDDLE_DOT} `;
 const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "video", "editor-words.ts");
 
-// Frame E2's fixed words, with frame E1's line in brackets for the same word.
+// Frame E2's fixed words, with frame E1's line in brackets for the same word. The save mock changed this pin on
+// purpose (its S1 Words line): the make box's heading, makeHeading ("Make the new version", 450), and its sentence,
+// makeText ("The new version is made from your original video with these cuts. ...", 451), are gone with the box,
+// and its button, make ("Make the new version", 453), is now save, in the save bar with Go back and the day's limit.
 const MOCK_EDITOR_WORDS = {
   heading: "Edit your video", // 398 (300)
   close: "Close", // 399 (301)
@@ -29,9 +35,9 @@ const MOCK_EDITOR_WORDS = {
   quality: "This preview is lower quality. Learners see the video in full quality.", // 443
   playEdit: "Play the edit", // 446 (334)
   playOriginal: "Play the original", // 447
-  makeHeading: "Make the new version", // 450
-  makeText: "The new version is made from your original video with these cuts. Learners keep seeing the current version until it's ready.", // 451
-  make: "Make the new version", // 453
+  save: "Save new version", // S1, editor-save.html:564
+  saveWhy: "Trim, cut or remove pauses to make a new version.", // S1, editor-save.html:559
+  keepsNothing: "This edit keeps nothing. Bring back or undo a cut to make a new version.", // S1's notes, editor-save.html:715
   goBack: "Go back to the original", // 454
   limit: "You can make 10 new versions of this video a day.", // 456
   trim: "Trim", // 461 (348)
@@ -45,6 +51,7 @@ const MOCK_EDITOR_WORDS = {
   cutNew: "new", // 477
   selected: "Selected", // 328
   cutAtLimit: "Cutting this part would split the video into too many pieces. Bring back or undo a cut to make room.", // P7 (O6)
+  cutTooShort: "Play or drag to where the part ends and mark it again: a cut must be at least half a second long.", // S5, editor-save.html:1105
 };
 
 // Frame E1's own words.
@@ -85,7 +92,21 @@ const FRAME_E1_LABEL = { // 307
 describe("the editor's words", () => {
   it("frame E2's fixed words, character for character", () => {
     expect(EDITOR_WORDS).toEqual(MOCK_EDITOR_WORDS);
-    expect(Object.keys(EDITOR_WORDS)).toHaveLength(25);
+    // 25 before the save mock: its three make box words went, and its four new words came (S1, S1's notes, S5).
+    expect(Object.keys(EDITOR_WORDS)).toHaveLength(26);
+    expect(["makeHeading", "makeText", "make"].filter((key) => key in EDITOR_WORDS)).toEqual([]);
+  });
+
+  it("the save bar's summary, as the save mock writes it, counted as the length line counts", () => {
+    expect(summaryLine(5, 140, 0, 0, 135)).toBe(`Start 0:05${D}End 2:20${D}New length 2:15`); // S2, editor-save.html:740
+    expect(summaryLine(4, 751, 14, 2, 576.919)) // S2's notes, editor-save.html:811
+      .toBe(`Start 0:04${D}End 12:31${D}14 pauses cut${D}2 sections cut${D}New length 9:37`);
+    // The forms no frame draws follow the length line's: the singular for 1, and a part that counts 0 left out with its DOT.
+    expect(summaryLine(0, 100, 1, 1, 90)).toBe(`Start 0:00${D}End 1:40${D}1 pause cut${D}1 section cut${D}New length 1:30`);
+    expect(summaryLine(0, 100, 0, 3, 70)).toBe(`Start 0:00${D}End 1:40${D}3 sections cut${D}New length 1:10`);
+    expect(summaryLine(0, 100, 2, 0, 95)).toBe(`Start 0:00${D}End 1:40${D}2 pauses cut${D}New length 1:35`);
+    // The times are the clock's, as the length line's: whole seconds, h:mm:ss from an hour.
+    expect(summaryLine(3600.4, 7322, 0, 0, 3721.6)).toBe(`Start 1:00:00${D}End 2:02:02${D}New length 1:02:02`);
   });
 
   it("frame E1's own words, and the Pauses group's", () => {
@@ -175,9 +196,10 @@ describe("the editor's words", () => {
     const words = [...Object.values(EDITOR_WORDS), ...Object.values(TAKE_WORDS), ...Object.values(PAUSE_WORDS)];
     const curly = [0x2018, 0x2019, 0x201c, 0x201d].map((code) => String.fromCharCode(code));
     expect(words.filter((word) => curly.some((mark) => word.includes(mark)))).toEqual([]);
-    // In the order the lists hold them. Strict, so a word missing from a list cannot pass as undefined.
+    // In the order the lists hold them. Strict, so a word missing from a list cannot pass as undefined. makeText,
+    // the make box's sentence ("it's ready"), left the list with the box (the save mock's S1); no new word has one.
     expect(words.filter((word) => word.includes("'"))).toStrictEqual([
-      EDITOR_WORDS.banner, EDITOR_WORDS.makeText, PAUSE_WORDS.shortestStay, PAUSE_WORDS.retryFirst, PAUSE_WORDS.retryStayed,
+      EDITOR_WORDS.banner, PAUSE_WORDS.shortestStay, PAUSE_WORDS.retryFirst, PAUSE_WORDS.retryStayed,
       PAUSE_WORDS.noRetryFirst, PAUSE_WORDS.noRetryStayed,
     ]);
   });

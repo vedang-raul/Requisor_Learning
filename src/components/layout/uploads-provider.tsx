@@ -60,7 +60,7 @@ export function UploadsProvider({ children }: { readonly children: ReactNode }) 
 
 /**
  * What useUploads gives: the uploads state, and the controller's start and watchLesson, its Retry, Cancel upload
- * and OK (plan task 3.2d1), its Try again on a failed video (plan task 3.2d2) and Make the new version (E2d), and the
+ * and OK (plan task 3.2d1), its Try again on a failed video (plan task 3.2d2) and Save new version (E2d), and the
  * pause and resume a switch to another source uses (plan task 3.2d4).
  */
 export type Uploads = {

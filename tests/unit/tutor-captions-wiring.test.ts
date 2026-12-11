@@ -117,8 +117,9 @@ describe("Edit on a language's row opens the caption editor (plan task 5.2c)", (
 
   it("Edit on a row stores the row, a second Edit while one is open changes nothing, and only Close empties it", () => {
     expect(settersOf(parsePage(PAGE))).toEqual(SETTERS);
-    // Without onEdit the area's Edit would open nothing.
-    expect(settersOf(mutated(PAGE, [["\n                        onEdit={(target) => setCaptionEdit((open) => open ?? target)}", ""]]))).toEqual(SETTERS.slice(1));
+    // Without onEdit the area's Edit would open nothing. The piece's indent changed on purpose with the owner's ask of 10
+    // Dec: the area is now one const of the wizard's own, which both tabs' ready boxes show, not an element inside a prop.
+    expect(settersOf(mutated(PAGE, [["\n      onEdit={(target) => setCaptionEdit((open) => open ?? target)}", ""]]))).toEqual(SETTERS.slice(1));
     // Storing every press would let another row's Edit, reached by keyboard behind the open editor, switch its
     // language while its rows and revision stayed the first one's: the save would go to the wrong captions.
     expect(settersOf(mutated(PAGE, [["onEdit={(target) => setCaptionEdit((open) => open ?? target)}", "onEdit={setCaptionEdit}"]])))

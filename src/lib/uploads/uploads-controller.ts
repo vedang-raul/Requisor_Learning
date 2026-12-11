@@ -22,7 +22,7 @@ import type {
 // it went through; and OK drops an end card. Plan task 3.2d2: Try again posts {} to a failed video's
 // renders route, and a render that started is followed until a read since shows it settled. Plan task
 // 3.2d4: a switch to another source pauses a lesson's sending upload, with no DELETE and its job kept,
-// and resume carries it on from the parts the server holds. Plan task E2d: Make the new version posts an
+// and resume carries it on from the parts the server holds. Plan task E2d: Save new version posts an
 // edit's kept parts to the live video's renders route, and the version is followed as Try again's render is.
 // 3.2e-F1: Retry and resume also hand the run the parts S3 holds that no call reported, so it reports them
 // rather than sending them again.
@@ -396,7 +396,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   }
 
   /**
-   * One POST to the asset's renders route, for Try again and for Make the new version: the body as given, on a
+   * One POST to the asset's renders route, for Try again and for Save new version: the body as given, on a
    * signal of its own under the read's time limit, which a dispose aborts too. A render that started is followed
    * until a read since shows it settled, and a refusal that means the status has moved on has the lesson read at
    * once; the caller words the rest. A disposed controller or a bad id sends nothing; no answer within the limit
@@ -425,7 +425,7 @@ export function createUploadsController(deps: UploadsDependencies): UploadsContr
   }
 
   /**
-   * Make the new version: the kept parts to the live video's renders route. Nothing in the body is checked here:
+   * Save new version: the kept parts to the live video's renders route. Nothing in the body is checked here:
    * the route checks it, and the span rules stay out of the shell chunk. A job that couldn't start has left a
    * failed version behind, so the lesson is read at once while the tab watches it, and the tab shows it.
    */

@@ -11,7 +11,7 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // 3.2d2 adds Try again, which asks the renders route to process a failed video again, and the renders
 // the store follows until a read shows them settled. 5.1g adds the live video's id and its caption
 // part, which the captions area reads. E2d adds the live video's new version, edited and canEdit, the
-// length a video had before a new version this tab saw go live, and Make the new version. 5.3d adds each
+// length a video had before a new version this tab saw go live, and Save new version. 5.3d adds each
 // caption file's source and the automatic captions' part. 3.2e-F1 adds unreported, the parts S3 holds that
 // no call reported, which a stop or an abort keeps so a Retry or a resume reports them rather than sending them again.
 

@@ -195,6 +195,16 @@ export function cutHeldAtLimit(edit: Edit): boolean {
   return withCut !== edit && withinLimit(edit, withCut) === edit;
 }
 
+/**
+ * Whether Cut this part is off because the marks stand too close: both set, and the end less than
+ * MIN_CUT_SECONDS after the start, or before it, so the line under the button can say why (the save
+ * mock's S5). The rule is markedPart's, read here, not written again. False with no mark or one,
+ * where the help line already says what to do. Never true with cutHeldAtLimit: that needs a part.
+ */
+export function cutHeldTooShort(edit: Edit): boolean {
+  return edit.startMark !== null && edit.endMark !== null && markedPart(edit) === null;
+}
+
 // Takes out the cut with the id when it is earlier or new as asked; any other id changes nothing,
 // and so does taking out one, such as a cut holding others, that would bring the parts past 100
 // and past what they were (withinLimit).

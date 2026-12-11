@@ -4,10 +4,10 @@
 // wizard, on the lesson's live video. A thin shell: editor-shell.ts holds its rules, E2c's modules
 // the edit, its frame and its body, and the views draw it. The editing preview (E2f-1) plays the
 // video and hands over what an edit opens from and a handle on the element. The wizard hands down
-// makeVersion, so no provider is read here. Make the new version and Go back to the original post
+// makeVersion, so no provider is read here. Save new version and Go back to the original post
 // the body E2c builds; a version that starts closes the editor, and the upload tab shows it made.
 // A version reopens with its stored pauses (reopenEdit, PTd-1), every use of the kept parts takes
-// pausesCut, and Make the new version sends the editor's state beside them. The Pauses group
+// pausesCut, and Save new version sends the editor's state beside them. The Pauses group
 // (PTd-2) reads the copy's audio once, in the tutor's browser, through the audio route and PTc's
 // chunked reader, with one decoding context per reading; the slider then finds again at once from
 // the loudness held. The newest edit lives in a ref, so a step or an answer that lands after an
@@ -101,7 +101,7 @@ function pausesShown(edit: Edit): PausesView {
 /** The edit's kept parts as E2c's body, the pauses cut taken out; null when it keeps nothing. */
 const bodyOf = (edit: Edit): EditRequestBody | null => editBody(keptOf(edit, cutOf(edit)), edit.originalMs, edit.capSeconds);
 
-/** What Make the new version sends: the kept parts with the editor's state beside them, or the parts alone when no state fits (past 1,000 spans). */
+/** What Save new version sends: the kept parts with the editor's state beside them, or the parts alone when no state fits (past 1,000 spans). */
 function makeBodyOf(edit: Edit): EditRequestBody | null {
   const body = bodyOf(edit);
   const editor = body === null ? null : storedStateOf(edit);
@@ -202,7 +202,7 @@ type Calls = {
   readonly envelope: { current: Envelope | null };
   /** The reading out, which Close aborts; null when none is. */
   readonly reading: { current: AbortController | null };
-  /** The level the shown pauses were found at: a failure goes back to it, and Make stores it while a reading is out (O8). */
+  /** The level the shown pauses were found at: a failure goes back to it, and Save stores it while a reading is out (O8). */
   readonly shownLevel: { current: number };
   readonly setAnalysing: (on: boolean) => void;
   readonly setFailedLine: (line: string | null) => void;
@@ -355,7 +355,7 @@ function stopReading(reading: { current: AbortController | null }): void {
 }
 
 /**
- * Make's body, from the newest edit: none while the box waits for its first reading, as the frame holds Make then
+ * Save's body, from the newest edit: none while the box waits for its first reading, as the frame holds Save then
  * (O1). While a reading is out, the level stored is the one the shown pauses were found at, with the same parts (O8).
  */
 function makeNow({ latest, reading, shownLevel }: Calls): EditRequestBody | null {

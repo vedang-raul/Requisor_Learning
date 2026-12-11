@@ -2,9 +2,10 @@
 // (requisor-lecture-video-1119b: R2's and R3's lesson boxes, and R1's note on a course that is still an unsaved AI
 // draft), so the tab renders strings that are tested here. Two are named compositions, which the product owner may
 // veto: C-R10 heads a ready recording with "Recording" and no date, and C-R11 words the stale card's next step. Every
-// other word the tab shows is the Upload video tab's own (upload-words.ts). Apostrophes are straight, as the mock
-// writes them. The separator and "Record again" come from the recorder's words (take-words.ts), so this file holds no
-// character past ASCII.
+// other word the tab shows is the Upload video tab's own (upload-words.ts, and for the ready recording's box
+// version-words.ts and the removal card's in video-removal.ts) or the Captions area's. Apostrophes are straight, as
+// the mock writes them. The separator and "Record again" come from the recorder's words (take-words.ts), so this file
+// holds no character past ASCII.
 import { DOT, TAKE_FRAME } from "@/lib/uploads/take-words";
 import { dayText } from "@/lib/uploads/upload-words";
 

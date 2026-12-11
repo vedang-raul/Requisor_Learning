@@ -247,7 +247,7 @@ function restored(opened: Edit, state: EditorState): Edit | null {
  * pauses and the level as they were stored, with no audio fetched. That is only when the state
  * reads, the live version has kept parts, the trim and the cuts alone make at most 100 parts, and
  * the restored edit, with its pauses cut, makes the very body openEdit's own edit makes, which is
- * the body Make the new version compares with, so it is off after a reopen. Otherwise it is
+ * the body Save new version compares with, so it is off after a reopen. Otherwise it is
  * openEdit(source, capSeconds), where every gap is an earlier cut (decision 5).
  */
 export function reopenEdit(source: EditSource, capSeconds: number, stored: EditorState | null): Edit {

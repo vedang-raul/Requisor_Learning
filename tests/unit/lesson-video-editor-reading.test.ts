@@ -208,7 +208,7 @@ const one = (found: readonly ReactElement[]): ReactElement => {
 };
 const buttonOf = (tree: ReactElement, name: string): ReactElement =>
   one(elementsOf(tree).filter((element) => element.type === "button" && textIn(element) === name));
-/** Presses the button the tree draws with this text: the make box's button, never its heading. */
+/** Presses the button the tree draws with this text: Save new version is the save bar's button, the one with its name. */
 const press = (tree: ReactElement, name: string): void => (propsOf(buttonOf(tree, name)).onClick as () => void)();
 const videoOf = (tree: ReactElement): ReactElement => one(elementsOf(tree).filter((element) => element.type === EditorVideo));
 const videoProps = (tree: ReactElement): VideoProps => propsOf(videoOf(tree)) as unknown as VideoProps;
@@ -457,7 +457,7 @@ describe("reading the copy's audio", () => {
     openWith(standIn(), session(LIVE_KEPT, null));
     shown().onPausesOn(true);
     await answer(OK_AUDIO, READ);
-    press(render().tree, EDITOR_WORDS.make);
+    press(render().tree, EDITOR_WORDS.save);
     const edit = editNow();
     expect(makeVersion.mock.calls).toEqual([[ASSET_ID, LESSON_ID, {
       kept: [{ startMs: 4000, endMs: 50180 }, { startMs: 52820, endMs: 192000 }, { startMs: 245000, endMs: 300180 }, { startMs: 300820, endMs: 751000 }],

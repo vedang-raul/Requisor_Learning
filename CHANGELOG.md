@@ -35,7 +35,7 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   screen, for someone who may edit the video. Trim the start and end with two sliders; mark a
   start and an end and cut the part between them; bring an earlier cut back, or undo a new one;
   and Play the edit, which skips the cut parts, or Play the original. The preview plays at a lower
-  quality than learners see. Make the new version makes a new version from the original video
+  quality than learners see. Save new version makes a new version from the original video
   with the cuts, and Go back to the original makes one from the whole original. Learners keep
   seeing the current version until the new one is ready; meanwhile the video's box says a new
   version is being made, then that it is live, or that it couldn't be made, with Try again. A
@@ -102,10 +102,13 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   recorder for a new lesson saves the lesson as a draft. While a take isn't uploaded, closing or
   reloading the recorder's tab brings up the browser's own "Leave site?" warning. The Record tab
   no longer lists the YouTube steps, and the lesson's tab no longer gets a copy of the take to
-  tidy up or trim; a take is trimmed with Edit video on the Upload video tab once it is the
-  lesson's ready video. The Record tab then shows the lesson's recording: while it uploads from
-  the recorder's tab, how much the server has, then its processing and the ready video, both with
-  Record again. A recording's Edit video and Captions are on the Upload video tab.
+  tidy up or trim; a take is trimmed with Edit video on the Record tab once it is the lesson's
+  ready video. The Record tab then shows the lesson's recording: while it uploads from the
+  recorder's tab, how much the server has, then its processing with Record again, and the ready
+  video as the Upload video tab shows one, with Edit video, Record again, Remove and the Captions
+  area; Remove chosen on either tab shows on both until the save. After Save new version, the box
+  says a new version is being made, and Edit video and Record again wait until it is live or
+  couldn't be made.
   In a course that is still an unsaved AI draft, uploading and the recorder are off until the
   course is saved.
   If a take's upload stops, for example when the connection drops, the recorder says why and
@@ -204,6 +207,11 @@ changes. New dependency:
 captions call it.
 
 ### Fixed
+- **Video editor: Cut this part says why it is off** (tutors, only while `MEDIA_PIPELINE` is on,
+  and in no production build for now): when the end mark is less than half a second after the
+  start mark, or before it, as happens when Mark start and Mark end are pressed without playing
+  the video, Cut this part now says "Play or drag to where the part ends and mark it again: a cut
+  must be at least half a second long." Before, it stayed grey without a word. No database change.
 - **Captions on an edited lecture video** (learners and tutors; only with `MEDIA_CAPTIONS` set to
   `upload` or `auto`, on a video edited in the video editor above): once an edit of a lesson's
   uploaded video goes live, its captions now move to match the cuts instead of disappearing.
@@ -394,6 +402,19 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Video editor: Save new version** (tutors, only while `MEDIA_PIPELINE` is on, and in no
+  production build for now): the button that makes the new version is now called "Save new
+  version". It sits in a bar under the editor's heading, above the video and Trim, with "Go back to
+  the original" and the day's limit. The bar stays at the top as the editor scrolls, so Save is in
+  view at any window height. While Save is off, the bar says why: "Trim, cut or remove pauses to
+  make a new version.", or "This edit keeps nothing. Bring back or undo a cut to make a new
+  version.", or, when Save would be on but the pauses are still being found, that it is ready once
+  they are. After a change it says what Save will make, for example "Start 0:05 · End 2:20 · New
+  length 2:15", counting the pauses and sections cut. While the version is being started it says
+  "Making the new version…", and a failed save or the day's limit shows its card just under the
+  bar. The box under the video, with its heading and its sentence, is gone. What a new version is
+  made from, and when the editor closes, are unchanged. Edit video on the Record tab opens this
+  same editor. No database change.
 - **Lecture video quality** (learners, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): Auto quality now stops near what the screen can show. A screen gets 1080p when
   its long side is at least 80% of 1920 pixels and its short side at least 80% of 1080, however a

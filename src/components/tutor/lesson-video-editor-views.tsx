@@ -1,15 +1,18 @@
 // The lesson video editor's views (plan task E2f-2, step 5): frame E2 of the approved editor mock
-// (editor.html:397-479), with E4's Failed and Daily limit cards (:576-601) in the make box, drawn
-// from E2c's frame. Plain functions with no hook, as upload-video-tab.tsx's parts are, so a test
-// reads every handler from the tree they return. Every word comes from E2c's and E2e's words
-// modules: the views hold none of their own. The right column ends with the Pauses group
-// (editor.html:480-485), its state lines as the approved pauses states mock draws them (Open Design
-// project 'Requisor: removing pauses, the states (9 Dec)'). No text controls, no export, no Stop.
+// (editor.html:397-479), drawn from E2c's frame. Since the save mock of 11 Dec (Open Design project
+// requisor-feedback-1211, editor-save.html, its V1) the make box is gone: Save new version, Go back
+// to the original and the day's limit sit in the save bar under the heading, held in view as the
+// dialog scrolls, with E4's Failed and Daily limit cards (editor.html:576-601) under it. Plain
+// functions with no hook, as upload-video-tab.tsx's parts are, so a test reads every handler from
+// the tree they return. Every word comes from E2c's and E2e's words modules: the views hold none of
+// their own. The right column ends with the Pauses group (editor.html:480-485), its state lines as
+// the approved pauses states mock draws them (Open Design project 'Requisor: removing pauses, the
+// states (9 Dec)'). No text controls, no export, no Stop.
 import type { ReactElement, ReactNode } from "react";
 import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
 import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
-import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
+import { VERSION_FAILED, VERSION_MAKING, versionLimitLines } from "@/lib/uploads/version-words";
 import type { PausesView } from "@/lib/video/edit-pauses";
 import type { CutRow, EditorFrame, TimelinePiece, TrimPoint } from "@/lib/video/editor-frame";
 import type { MakeBox } from "@/lib/video/editor-shell";
@@ -76,6 +79,23 @@ const NEW_ROW = "flex items-center justify-between gap-2 rounded-[10px] border b
 const PAUSE_LINE = "mt-1 text-xs text-zinc-500";
 // The sensitivity slider's label (the mock's lbl mt-12, editor.html:484), dimmed while the box is off.
 const SENSITIVITY = "mt-3 block text-xs text-zinc-500";
+// The two lines a button names as its reason: the save bar's (the save mock's S1) and Cut this part's when the marks
+// are too close (S5). One editor is open at a time, so each id is the page's only one.
+const SAVE_LINE_ID = "lesson-video-editor-save-line";
+const CUT_LINE_ID = "lesson-video-editor-cut-line";
+// The strip the save bar sits on (the save mock's V1 and S6): sticky at the top of the dialog's own scroll area, on
+// the page's grey and out over the column's padding, so the page scrolls under it, and above the preview's own
+// layers. -my-2 takes its padding back out of the column's gap, so at rest the bar sits where S1 draws it.
+const STRIP = "sticky top-0 z-20 -mx-4 -my-2 space-y-2 bg-background px-4 py-2 lg:-mx-6 lg:px-6";
+// The bar (the mock's sbar), its text, which gives way before the buttons do, and its buttons.
+const BAR = "flex min-h-[58px] flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[14px] border border-border bg-white py-2 pl-4 pr-2 shadow-[0_1px_4px_rgba(0,0,0,0.06)]";
+const BAR_TEXT = "min-w-0 flex-[1_1_15rem]";
+const ACTIONS = "flex flex-none items-center gap-2";
+// The bar's line: the summary while Save is on, a reason while it is off (the mock's sbar-sum and sbar-sum off).
+const LINE_ON = "text-sm font-medium text-zinc-900";
+const LINE_OFF = "text-sm text-zinc-600";
+// Save new version, dimmed the same way whether it is off by aria-disabled or disabled outright.
+const SAVE = "focus-ring inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 
 // The first tick starts at its place and the last ends there, so neither runs past the timeline (editor.html:264-267).
 const tickClass = (index: number, count: number): string =>
@@ -165,7 +185,7 @@ function failedCard(onTryAgain: () => void): ReactElement {
   );
 }
 
-// The card under the two buttons: the day's limit with its time until that time comes (E2e's standingLimitLines
+// The card under the save bar: the day's limit with its time until that time comes (E2e's standingLimitLines
 // rule), E4's Failed card, or none.
 function cardOf(props: EditorViewProps): ReactNode {
   const { make, now } = props;
@@ -173,21 +193,48 @@ function cardOf(props: EditorViewProps): ReactNode {
   return make.kind === "failed" ? failedCard(props.onTryAgain) : null;
 }
 
-// While a call is out both buttons are off and the box is busy. While Make waits for the pauses, a line under the
-// buttons says so (the pauses states mock's P2, O1); the frame keeps Make off meanwhile.
-function makeBoxOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
+// The bar's line. While a call is out, that the version is being made, with a spinner: the one line here that is
+// announced (the save mock's S4). Otherwise the frame's line, plain text, so a drag never reads out; Save names it
+// as its reason while it is off (S1), and it says what Save makes while it is on (S2).
+function saveLineOf(frame: EditorFrame, sending: boolean): ReactElement {
+  if (sending) {
+    return (
+      <p role="status" className="flex items-center gap-2 text-sm font-medium text-zinc-900">
+        <Loader2 className="h-4 w-4 flex-none animate-spin text-primary" aria-hidden="true" />{VERSION_MAKING.step}
+      </p>
+    );
+  }
+  return <p id={SAVE_LINE_ID} className={frame.canMake ? LINE_ON : LINE_OFF}>{frame.saveLine}</p>;
+}
+
+// Save new version. Off, it stays reachable with Tab and names the bar's line as its reason (the save mock's S1
+// notes), so it is off by aria-disabled, with no handler to press. While a call is out it is disabled outright, as
+// Go back is, as S4 draws them.
+function saveButtonOf(props: EditorViewProps, frame: EditorFrame, sending: boolean): ReactElement {
+  const off = !frame.canMake && !sending;
+  return (
+    <button type="button" onClick={frame.canMake ? props.onMake : undefined} disabled={sending} aria-disabled={off ? true : undefined} aria-describedby={off ? SAVE_LINE_ID : undefined} className={SAVE}>{EDITOR_WORDS.save}</button>
+  );
+}
+
+// The save bar (the save mock's V1: S1, S2, S4 and S6), on its strip under the heading, a short way from Trim: the
+// line and the day's limit, then Go back to the original and Save new version, then the card. While a call is out
+// the buttons' group is busy, not the line, so a screen reader that holds a busy region's news still reads it.
+function saveBarOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
   const sending = props.make.kind === "sending";
   return (
-    <div aria-busy={sending} className="space-y-3 rounded-2xl border border-border bg-white p-4 shadow-sm">
-      <h2 className="text-base font-semibold">{EDITOR_WORDS.makeHeading}</h2>
-      <p className="text-sm text-zinc-600">{EDITOR_WORDS.makeText}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={props.onMake} disabled={!frame.canMake || sending} className="focus-ring inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{EDITOR_WORDS.make}</button>
-        <button type="button" onClick={props.onGoBack} disabled={!frame.canGoBack || sending} className="focus-ring inline-flex h-10 items-center rounded-lg px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50">{EDITOR_WORDS.goBack}</button>
+    <div className={STRIP}>
+      <div className={BAR}>
+        <div className={BAR_TEXT}>
+          {saveLineOf(frame, sending)}
+          <p className="mt-0.5 text-xs text-zinc-500">{EDITOR_WORDS.limit}</p>
+        </div>
+        <div aria-busy={sending} className={ACTIONS}>
+          <button type="button" onClick={props.onGoBack} disabled={!frame.canGoBack || sending} className="focus-ring inline-flex h-10 items-center rounded-lg px-4 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50">{EDITOR_WORDS.goBack}</button>
+          {saveButtonOf(props, frame, sending)}
+        </div>
       </div>
-      {frame.makeHeld ? <p className="text-xs text-zinc-500">{PAUSE_WORDS.makeHeld}</p> : null}
       {cardOf(props)}
-      <p className="text-xs text-zinc-500">{EDITOR_WORDS.limit}</p>
     </div>
   );
 }
@@ -224,7 +271,8 @@ function cutRowOf(props: EditorViewProps, row: CutRow): ReactElement {
   );
 }
 
-// At the 100-part limit, a line under Cut this part says why it is off (the pauses states mock's P7, O6).
+// At the 100-part limit, a line under Cut this part says why it is off (the pauses states mock's P7, O6). With the
+// marks too close, another does, which the button names as its reason (the save mock's S5).
 function cutOf(props: EditorViewProps, frame: EditorFrame, sending: boolean): ReactElement {
   return (
     <fieldset disabled={sending} className="space-y-2">
@@ -235,11 +283,12 @@ function cutOf(props: EditorViewProps, frame: EditorFrame, sending: boolean): Re
         <button type="button" onClick={props.onMarkEnd} className={MARK}>{frame.markEnd}</button>
       </div>
       <div>
-        <button type="button" onClick={props.onCut} disabled={!frame.canCut} className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+        <button type="button" onClick={props.onCut} disabled={!frame.canCut} aria-describedby={frame.cutTooShort ? CUT_LINE_ID : undefined} className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
           <Scissors className="h-3.5 w-3.5" aria-hidden="true" />{EDITOR_WORDS.cutThisPart}
         </button>
       </div>
       {frame.cutAtLimit ? <p role="status" className="text-xs text-amber-700">{EDITOR_WORDS.cutAtLimit}</p> : null}
+      {frame.cutTooShort ? <p id={CUT_LINE_ID} role="status" className="text-xs text-amber-700">{EDITOR_WORDS.cutTooShort}</p> : null}
       {frame.rows.length === 0 ? null : <ul className="mt-3 space-y-1.5">{frame.rows.map((row) => cutRowOf(props, row))}</ul>}
     </fieldset>
   );
@@ -280,7 +329,7 @@ function pausesOf(props: EditorViewProps, sending: boolean): ReactElement {
   );
 }
 
-// The preview, then, from the first session on, the timeline, the lines, the play row and the make box.
+// The preview, then, from the first session on, the timeline, the lines and the play row.
 function leftOf(props: EditorViewProps): ReactElement {
   const { frame } = props;
   return (
@@ -291,7 +340,6 @@ function leftOf(props: EditorViewProps): ReactElement {
           {timelineOf(frame)}
           {linesOf(frame)}
           {playRowOf(props, frame)}
-          {makeBoxOf(props, frame)}
         </>
       )}
     </div>
@@ -315,7 +363,8 @@ function rightOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
  * lesson list, the list's framer-motion transform held it inside the list while it re-laid out
  * (ER1-F1). overscroll-contain keeps the wheel at its end from scrolling the page (ER1-F2). !mt-0:
  * in the wizard, its space-y-4 gave a later child a top margin, which a plain mt-0 loses to, and a
- * fixed box with a margin leaves a strip at the top.
+ * fixed box with a margin leaves a strip at the top. From the first session on, the save bar sits
+ * between the heading and the banner, and stays at the top of this scroll area as it scrolls.
  */
 export function editorView(props: EditorViewProps): ReactElement {
   return (
@@ -323,6 +372,7 @@ export function editorView(props: EditorViewProps): ReactElement {
       <div role="dialog" aria-label={EDITOR_WORDS.heading} className="fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900">
         <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 lg:p-6">
           {headOf(props)}
+          {props.frame === null ? null : saveBarOf(props, props.frame)}
           {bannerOf()}
           <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
             {leftOf(props)}

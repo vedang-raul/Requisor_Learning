@@ -16,6 +16,7 @@
 // 3.2d4 adds U5's Remove and the card that stands in for U5 until the save (removing-video-card.tsx).
 // 5.1g adds a slot at the foot of U5's box for the Captions area, which the wizard mounts. E2e adds U5's Edit
 // video, and draws U5's box while a new version of the video is made (E3) and after one failed or went live (E4).
+// The block E3 and E4 draw in the box is exported for the Record tab's ready recording, which draws it too.
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,7 @@ import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import type { KeptContent } from "@/lib/courses/lesson-video";
 import { editVideoButton, versionDoneCard, versionProgress } from "@/components/tutor/upload-version-views";
 import type { ChosenVideo } from "@/lib/uploads/choose-video";
-import type { UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
+import type { LiveVideoFrame, UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
 import { processingSteps } from "@/lib/uploads/upload-tab-frame";
 import type { UploadEntry } from "@/lib/uploads/types";
 import {
@@ -340,14 +341,18 @@ function processingView(frame: Extract<UploadTabFrame, { readonly kind: "process
 }
 
 /** The ready video's box: U5, or the same box while a new version of the video is made (E3) or after one failed (E4). */
-type VideoBoxFrame = Extract<UploadTabFrame, { readonly kind: "ready" | "versionMaking" | "versionFailed" }>;
+type VideoBoxFrame = LiveVideoFrame;
+
+/** What the version block reads of a tab's props, which the Record tab's carry too. */
+export type VersionBlockProps = Pick<UploadVideoTabProps, "now" | "versionLimit" | "busy" | "onTryVersionAgain">;
 
 /**
  * What the box draws between its file head and its buttons, where Done and Failed replace E3's progress
  * (editor.html:612): E3's block; E4's Failed card with Try again, or its Daily limit card in that place while a
- * limit this tab met for the video stands; E4's Done; nothing for plain U5.
+ * limit this tab met for the video stands; E4's Done; nothing for plain U5. Exported for the Record tab's ready
+ * recording (record-tab-video.tsx), which draws this very block, never a copy of it.
  */
-function versionBlock(frame: VideoBoxFrame, props: UploadVideoTabProps): ReactNode {
+export function versionBlock(frame: VideoBoxFrame, props: VersionBlockProps): ReactNode {
   if (frame.kind === "versionMaking") return versionProgress(frame.startedAt, props.now);
   if (frame.kind === "ready") return frame.done === null ? null : versionDoneCard(doneLine(frame.done.afterMs, frame.done.beforeMs));
   const limit = standingLimitLines(props.versionLimit, frame.assetId, props.now);

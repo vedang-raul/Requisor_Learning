@@ -1,11 +1,13 @@
 // The approved frames are the acceptance test of the pause rules (plan task PTa): frame E1's version,
 // opened with the state it stored, reads as one cut and 14 pauses, draws frame E1's pieces and
-// numbers with the lesson's words, and with Cut 2 made draws frame E2's; Make the new version stays
-// off until something changes. The middle dot is built from its code, so this file stays ASCII.
+// numbers with the lesson's words, and with Cut 2 made draws frame E2's; Save new version stays
+// off until something changes, and the save bar then reads the save mock's S2 for frame E2's edit.
+// The middle dot is built from its code, so this file stays ASCII.
 import { readEditorState, type EditorState } from "@/lib/media/editor-state";
 import { cutMarked, markEnd, markStart, OFF_PAUSES, type Edit } from "@/lib/video/edit-cuts";
 import { pausedSeconds, pausesCut, pausesView, reopenEdit, storedStateOf, withPauses } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
+import { EDITOR_WORDS } from "@/lib/video/editor-words";
 import type { Span } from "@/lib/video/video-editing";
 import {
   CAP_SECONDS, E1_KEPT, E1_PIECES, E1_STATE, E2_KEPT, E2_PIECES, LIVE_KEPT, ORIGINAL_MS, PAUSES, PAUSES_MS,
@@ -37,9 +39,9 @@ describe("the pause rules on the approved frames", () => {
     expect(pausesView(reopened)).toEqual({ on: true, level: 10, line: "14 pauses found, 1:32 in all.", note: null, candidates: 14, long: false });
   });
 
-  it("reopened, it reads unchanged: Make the new version off, Go back to the original on", () => {
+  it("reopened, it reads unchanged: Save new version off, with the save bar's reason (S1), Go back to the original on", () => {
     const frame = frameOf(reopened, 0);
-    expect([frame.canMake, frame.canGoBack]).toEqual([false, true]);
+    expect([frame.canMake, frame.canGoBack, frame.saveLine]).toEqual([false, true, EDITOR_WORDS.saveWhy]);
     expect(frame.lengthLine).toBe(E1_LENGTH);
     expect(frame.rows.map(({ text, linkText }) => [text, linkText])).toEqual([[`Cut 1${D}3:12 to 4:05${D}53 s`, "Bring back"]]);
   });
@@ -57,6 +59,8 @@ describe("the pause rules on the approved frames", () => {
     expect(frame.tags.map(({ text, left }) => [text, left])).toEqual([["Cut 1", 28.71], ["Cut 2", 69.98]]);
     expect([frame.lengthLine, frame.label]).toEqual([FRAME_E2_LENGTH, FRAME_E2_LABEL]);
     expect(frame.canMake).toBe(true);
+    // The save mock's S2 notes: "Frame E2's edit would read" this, from its reopened pauses and its two cuts.
+    expect(frame.saveLine).toBe(`Start 0:04${D}End 12:31${D}14 pauses cut${D}2 sections cut${D}New length 9:37`);
     expect(frame.rows.map(({ linkLabel }) => linkLabel)).toEqual(["Bring back cut 1", "Undo cut 2"]);
     // Cut 2 lies between two of the 14 pauses and takes none of their time, and the trim with two cuts leaves room for 97.
     expect(pausesView(e2)).toEqual({ on: true, level: 10, line: "14 pauses found, 1:32 in all.", note: null, candidates: 14, long: false });

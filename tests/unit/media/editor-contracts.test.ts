@@ -72,7 +72,7 @@ async function sessionOf(): Promise<EditorSession> {
   return result.session;
 }
 
-/** The edit's body, as Make the new version builds it. */
+/** The edit's body, as Save new version builds it. */
 const bodyOf = (edit: Edit): EditBody | null => editBody(keptOf(edit), edit.originalMs, edit.capSeconds);
 
 describe("the editor's session route opens the edit the editor builds (E2b and E2c)", () => {

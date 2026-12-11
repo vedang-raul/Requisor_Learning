@@ -1,5 +1,5 @@
 // The editor's own rules (plan task E2f-2, decisions 10 to 14), as a pure module: what a version
-// call's answer does, the Make the new version box, playing the edit and the playhead's poll. The
+// call's answer does, the save bar's call, playing the edit and the playhead's poll. The
 // module is generic over the edit's type and the body's type, so these tests need no other part's
 // module: edits are stand-in frozen objects, and bodies are stand-in strings.
 import type { RenderOutcome, RenderRefusal } from "@/lib/media/render-request";

@@ -92,6 +92,9 @@ export type UploadTabFrame =
   /** An end card: how this tab's upload ended refused. Its picks wait as U1's do. */
   | { readonly kind: "ended"; readonly assetId: string; readonly fileName: string; readonly end: UploadEnd; readonly waiting: boolean };
 
+/** The box of a ready live video: U5, E3 or E4's Failed, as this tab and the Record tab's ready recording draw it. */
+export type LiveVideoFrame = Extract<UploadTabFrame, { readonly kind: "ready" | "versionMaking" | "versionFailed" }>;
+
 export type FrameInput = {
   readonly allowUploads: boolean;
   readonly card: UploadCard | null;
@@ -208,10 +211,9 @@ function doneOf(durationMs: number | null, lesson: LessonEntry | null): VersionD
 /**
  * The box of a ready live video with no pending upload (plan task E2e): E3 while a new version is made, E4's
  * Failed for someone who may edit, else U5, with E4's Done after a switch this tab saw. Exported so that the Record
- * tab's frame (record-tab-frame.ts, plan task 3.3b) can draw a ready recording by this rule in a later part, never a
- * copy of it (Q6).
+ * tab's frame (record-tab-frame.ts) draws a ready recording by this rule, never a copy of it (Q6).
  */
-export function liveVideoFrame(live: LiveVideo, lesson: LessonEntry | null, renderSince: number | null): UploadTabFrame {
+export function liveVideoFrame(live: LiveVideo, lesson: LessonEntry | null, renderSince: number | null): LiveVideoFrame {
   const { assetId, fileName, durationMs, canEdit, newVersion } = live;
   const box = { assetId, fileName, durationMs, canEdit };
   // A version this tab asked for, until a read sent since: E3 at once, timed from the request, as Try again's

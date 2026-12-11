@@ -6,7 +6,10 @@
 // state's whole visible text is compared, in order, so a word typed in or dropped shows. Since plan
 // task PTd-2 the right column ends with the Pauses group, its states drawn from PTa's and PTd-w's
 // real modules (pausesView, the frame's makeHeld and cutAtLimit) as the approved pauses states mock
-// draws them, the mock's own found line written once.
+// draws them, the mock's own found line written once. Since the save mock of 11 Dec (Open Design
+// project requisor-feedback-1211, editor-save.html, its V1) the make box is gone: Save new version, Go
+// back to the original and the day's limit sit in the save bar under the heading, held in view as the
+// dialog scrolls, with the cards under it, and Cut this part says why when the marks are too close (S5).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
@@ -18,7 +21,7 @@ import { ancestorsOf, nodesOf, parse } from "./fixtures/page-ast";
 import { editorView, type EditorViewProps } from "@/components/tutor/lesson-video-editor-views";
 import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
-import { VERSION_FAILED, versionLimitLines } from "@/lib/uploads/version-words";
+import { VERSION_FAILED, VERSION_MAKING, versionLimitLines } from "@/lib/uploads/version-words";
 import { cutMarked, markEnd, markStart, openEdit, setTrimStart, type Edit } from "@/lib/video/edit-cuts";
 import { pausesCut, pausesView, withPauses, type PausesView } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
@@ -37,6 +40,28 @@ const SHELL = join(__dirname, "..", "..", "src", "components", "tutor", "lesson-
  * loses to; and overscroll-contain, so the wheel at the dialog's end leaves the page behind it alone (ER1-F2).
  */
 const ROOT = "fixed inset-0 z-[100] !mt-0 overflow-y-auto overscroll-contain bg-background text-zinc-900";
+/**
+ * The strip the save bar sits on (the save mock's V1 and S6): sticky at the top of the dialog's own scroll area, on
+ * the page's grey, out over the column's padding, above the preview's own layers; its padding taken back out of the
+ * column's gap, so at rest the bar sits where S1 draws it.
+ */
+const STRIP = "sticky top-0 z-20 -mx-4 -my-2 space-y-2 bg-background px-4 py-2 lg:-mx-6 lg:px-6";
+/** The bar itself: the save mock's sbar. */
+const BAR = "flex min-h-[58px] flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[14px] border border-border bg-white py-2 pl-4 pr-2 shadow-[0_1px_4px_rgba(0,0,0,0.06)]";
+/** The bar's text: its line and the day's limit, which give way before the buttons do. */
+const BAR_TEXT = "min-w-0 flex-[1_1_15rem]";
+/** The bar's buttons, Go back then Save: the group that is busy while a call is out. */
+const ACTIONS = "flex flex-none items-center gap-2";
+/** The bar's line: the summary while Save is on, a reason while it is off (the mock's sbar-sum and sbar-sum off), and the saving line (S4). */
+const LINE_ON = "text-sm font-medium text-zinc-900";
+const LINE_OFF = "text-sm text-zinc-600";
+const SAVING = "flex items-center gap-2 text-sm font-medium text-zinc-900";
+/** The day's limit under the line (the mock's sbar-lim). */
+const LIMIT_LINE = "mt-0.5 text-xs text-zinc-500";
+/** Save new version, dimmed the same way whether it is off by aria-disabled or disabled outright. */
+const SAVE_CLASS = "focus-ring inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+/** The make box, which the save mock took away. */
+const MAKE_BOX = "space-y-3 rounded-2xl border border-border bg-white p-4 shadow-sm";
 
 type Props = Readonly<Record<string, unknown>>;
 const propsOf = (element: ReactElement): Props => element.props as Props;
@@ -112,21 +137,32 @@ const viewOf = (changes: Partial<EditorViewProps> = {}): ReactElement => editorV
 });
 const visibleText = (tree: ReactElement): string => textOf(renderToStaticMarkup(tree));
 const frameOf = (edit: Edit, position = 0): EditorFrame => editorFrame(edit, [], position);
-const makeButton = (tree: ReactElement): ReactElement => one(buttons(tree).filter((button) => textIn(button) === EDITOR_WORDS.make));
+const saveButton = (tree: ReactElement): ReactElement => one(buttons(tree).filter((button) => textIn(button) === EDITOR_WORDS.save));
 const busyBox = (tree: ReactElement): ReactElement => one(elementsOf(tree).filter((element) => propsOf(element)["aria-busy"] !== undefined));
+const classed = (tree: ReactElement, className: string): ReactElement => one(elementsOf(tree).filter((element) => classOf(element) === className));
+/** The strip the save bar sits on, which holds the bar and any card under it. */
+const stripOf = (tree: ReactElement): ReactElement => classed(tree, STRIP);
+/** The save bar's line: the first paragraph of its text. */
+const lineOf = (tree: ReactElement): ReactElement => ofType(classed(tree, BAR_TEXT), "p")[0];
+/** The Cut out a section group. */
+const cutsGroup = (tree: ReactElement): ReactElement =>
+  one(ofType(tree, "fieldset").filter((fieldset) => textIn(one(ofType(fieldset, "legend"))) === EDITOR_WORDS.cutOut));
 
 /**
- * Frame E2's visible text, in order, with a card's lines where the cards sit: under the two buttons, above line 456;
- * then the Pauses group as the builder's props draw it, the box never ticked (editor.html:480-485, no found line).
+ * Frame E2's visible text, in order: the heading, then the save bar (the save mock's V1: its line, the day's limit,
+ * Go back and Save) with a card's lines under it, where the cards sit; then the banner, the left column and the right
+ * one, ending with the Pauses group as the builder's props draw it, the box never ticked (editor.html:480-485, no
+ * found line). The bar's line is frame E2's summary unless a test hands another.
  */
-function frameE2Text(card: readonly string[] = []): string {
+function frameE2Text(card: readonly string[] = [], line: string = FRAME_E2.saveLine): string {
   const [first, second] = FRAME_E2.rows;
   return [
-    EDITOR_WORDS.heading, titlePart(LESSON_TITLE), EDITOR_WORDS.close, EDITOR_WORDS.banner,
+    EDITOR_WORDS.heading, titlePart(LESSON_TITLE), EDITOR_WORDS.close,
+    line, EDITOR_WORDS.limit, EDITOR_WORDS.goBack, EDITOR_WORDS.save, ...card,
+    EDITOR_WORDS.banner,
     ...FRAME_E2.tags.map((tag) => tag.text), ...FRAME_E2.ruler.map((tick) => tick.text),
     EDITOR_WORDS.legendKept, EDITOR_WORDS.legendGap, EDITOR_WORDS.legendCut,
     FRAME_E2.lengthLine, EDITOR_WORDS.quality, EDITOR_WORDS.playEdit, EDITOR_WORDS.playOriginal,
-    EDITOR_WORDS.makeHeading, EDITOR_WORDS.makeText, EDITOR_WORDS.make, EDITOR_WORDS.goBack, ...card, EDITOR_WORDS.limit,
     EDITOR_WORDS.trim, FRAME_E2.trim.start.label, FRAME_E2.trim.end.label,
     EDITOR_WORDS.cutOut, EDITOR_WORDS.cutHelp, FRAME_E2.markStart, FRAME_E2.markEnd, EDITOR_WORDS.cutThisPart,
     first.text, first.linkText, `${second.text}${DOT}${EDITOR_WORDS.cutNew}`, second.linkText,
@@ -172,11 +208,38 @@ describe("frame E2", () => {
     expect(propsOf(buttonNamed(tree, EDITOR_WORDS.cutThisPart)).disabled).toBe(true);
   });
 
-  it("F2 the Daily limit card shows when the server says ten", () => {
+  it("F1b the save bar sits under the heading on its sticky strip, above the banner and the grid that holds Trim (the save mock's V1)", () => {
+    const tree = viewOf();
+    const [head, strip, banner, grid] = kidsOf(one(kidsOf(dialogOf(tree))));
+    expect([kidsOf(one(kidsOf(dialogOf(tree)))).length, classOf(strip), strip]).toEqual([4, STRIP, stripOf(tree)]);
+    expect([elementsOf(head).includes(one(ofType(tree, "h1"))), banner, ofType(grid, "legend").map((legend) => textIn(legend))])
+      .toEqual([true, one(withRole(tree, "status")), [EDITOR_WORDS.trim, EDITOR_WORDS.cutOut, PAUSE_WORDS.legend]]);
+    // In the markup too: the strip, then Save, then the banner, then Trim's legend.
+    const markup = renderToStaticMarkup(tree);
+    const places = [`<div class="${STRIP}">`, `>${EDITOR_WORDS.save}</button>`, 'class="flex items-start gap-2 rounded-[14px] border border-primary/20', `>${EDITOR_WORDS.trim}</legend>`]
+      .map((piece) => markup.indexOf(piece));
+    expect([places.every((place) => place > 0), [...places].sort((a, b) => a - b)]).toEqual([true, places]);
+    // The bar: its text, the line over the day's limit, then Go back and Save, as S1 draws them.
+    const [bar] = kidsOf(strip);
+    const [text, actions] = kidsOf(bar);
+    expect([kidsOf(strip).length, classOf(bar), classOf(text), classOf(actions)]).toEqual([1, BAR, BAR_TEXT, ACTIONS]);
+    const [line, limit] = kidsOf(text);
+    expect([line.type, classOf(line), textIn(line), propsOf(line).role, limit.type, classOf(limit), textIn(limit)])
+      .toEqual(["p", LINE_ON, FRAME_E2.saveLine, undefined, "p", LIMIT_LINE, EDITOR_WORDS.limit]);
+    // On frame E2 both buttons are on, and Save, named as before it was moved, has its handler and no reason.
+    const save = saveButton(tree);
+    expect(kidsOf(actions)).toEqual([buttonNamed(tree, EDITOR_WORDS.goBack), save]);
+    expect([classOf(save), propsOf(save).disabled, propsOf(save)["aria-disabled"], propsOf(save)["aria-describedby"], propsOf(save).onClick])
+      .toEqual([SAVE_CLASS, false, undefined, undefined, on.onMake]);
+  });
+
+  it("F2 the Daily limit card shows under the save bar when the server says ten", () => {
     const lines = versionLimitLines(UNTIL, NOW);
     const tree = viewOf({ make: { kind: "limit", until: UNTIL } });
     expect(visibleText(tree)).toBe(frameE2Text(lines));
     const alert = one(withRole(tree, "alert"));
+    // Just under the bar, on its strip, so it stays in view with Save (the save mock's S1 notes).
+    expect(kidsOf(stripOf(tree))).toEqual([classed(tree, BAR), alert]);
     expect(classOf(alert)).toBe("flex items-start gap-2 rounded-[14px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800");
     expect(ofType(alert, "p").map((p) => [classOf(p), textIn(p)])).toEqual([["mb-0.5 text-sm font-semibold", lines[0]], ["", lines[1]]]);
     expect(elementsOf(alert).filter((element) => element.type === AlertCircle).map((icon) => propsOf(icon)["aria-hidden"])).toEqual(["true"]);
@@ -192,10 +255,11 @@ describe("frame E2", () => {
     }
   });
 
-  it("F3 a call that failed shows E4's Failed card, whose Try again calls back", () => {
+  it("F3 a call that failed shows E4's Failed card under the save bar, whose Try again calls back", () => {
     const tree = viewOf({ make: { kind: "failed", body: "sent" } });
     expect(visibleText(tree)).toBe(frameE2Text([VERSION_FAILED.title, VERSION_FAILED.body, VERSION_FAILED.tryAgain]));
     const alert = one(withRole(tree, "alert"));
+    expect(kidsOf(stripOf(tree))).toEqual([classed(tree, BAR), alert]);
     expect(classOf(alert)).toBe("flex items-start gap-2 rounded-[14px] border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700");
     expect(ofType(alert, "p").map((p) => [classOf(p), textIn(p)])).toEqual([["mb-0.5 text-sm font-semibold", VERSION_FAILED.title], ["", VERSION_FAILED.body]]);
     const tryAgain = buttonNamed(alert, VERSION_FAILED.tryAgain);
@@ -204,17 +268,38 @@ describe("frame E2", () => {
     expect([callsOf(on.onTryAgain), callsOf(on.onMake)]).toEqual([[[]], []]);
   });
 
-  it("F4 while a call is out both make buttons are off, the box is busy and no card shows", () => {
+  it("F4 while a call is out the bar says the version is being made, both buttons are off, the buttons are busy and no card shows (the save mock's S4)", () => {
     const tree = viewOf({ make: { kind: "sending", body: "sent" } });
-    expect(visibleText(tree)).toBe(frameE2Text());
-    expect([propsOf(makeButton(tree)).disabled, propsOf(buttonNamed(tree, EDITOR_WORDS.goBack)).disabled, withRole(tree, "alert")]).toEqual([true, true, []]);
-    expect([propsOf(busyBox(tree))["aria-busy"], classOf(busyBox(tree))]).toEqual([true, "space-y-3 rounded-2xl border border-border bg-white p-4 shadow-sm"]);
+    expect(visibleText(tree)).toBe(frameE2Text([], VERSION_MAKING.step));
+    // Both off outright while the call is out, as S4 draws them, and Save names no reason then.
+    const save = saveButton(tree);
+    expect([propsOf(save).disabled, propsOf(save)["aria-disabled"], propsOf(save)["aria-describedby"], propsOf(buttonNamed(tree, EDITOR_WORDS.goBack)).disabled, withRole(tree, "alert")])
+      .toEqual([true, undefined, undefined, true, []]);
+    // In the summary's place, the bar's one announcement: a status, with a spinner hidden from screen readers.
+    const status = lineOf(tree);
+    expect([status.type, propsOf(status).role, classOf(status), textIn(status)]).toEqual(["p", "status", SAVING, VERSION_MAKING.step]);
+    const icons = kidsOf(status);
+    expect(icons.map((icon) => [icon.type, classOf(icon), propsOf(icon)["aria-hidden"]])).toEqual([[Loader2, "h-4 w-4 flex-none animate-spin text-primary", "true"]]);
+    expect(withRole(stripOf(tree), "status")).toEqual([status]);
+    // The buttons' group is busy, not the line's: a screen reader that holds a busy region's news still reads the line.
+    expect([propsOf(busyBox(tree))["aria-busy"], classOf(busyBox(tree)), elementsOf(busyBox(tree)).includes(status)]).toEqual([true, ACTIONS, false]);
     // The trim, the cuts and the pauses wait too, as today's editor's do, so no change made during the wait is dropped unseen.
     expect(ofType(tree, "fieldset").map((fieldset) => propsOf(fieldset).disabled)).toEqual([true, true, true]);
     const idle = viewOf();
     expect(ofType(idle, "fieldset").map((fieldset) => propsOf(fieldset).disabled)).toEqual([false, false, false]);
-    expect([propsOf(busyBox(idle))["aria-busy"], propsOf(makeButton(idle)).disabled, propsOf(buttonNamed(idle, EDITOR_WORDS.goBack)).disabled])
+    expect([propsOf(busyBox(idle))["aria-busy"], propsOf(saveButton(idle)).disabled, propsOf(buttonNamed(idle, EDITOR_WORDS.goBack)).disabled])
       .toEqual([false, false, false]);
+    // Idle, the bar announces nothing: its summary is plain text, so a drag never reads out.
+    expect([withRole(stripOf(idle), "status"), propsOf(lineOf(idle)).role]).toEqual([[], undefined]);
+    // A call goes out while Save is off too: Go back to the original, and Try again after a failed Go back, send with
+    // the edit unchanged (the shell's onGoBack and onTryAgain). The states above all draw frame E2, whose Save is on.
+    // Then too the bar says the version is being made, and Save is disabled outright, naming no reason: S4 draws no
+    // reason line for it to name.
+    expect([frameOf(opened).canMake, frameOf(opened).canGoBack]).toEqual([false, true]);
+    const back = viewOf({ frame: frameOf(opened), make: { kind: "sending", body: "sent" } });
+    expect([propsOf(lineOf(back)).role, textIn(lineOf(back))]).toEqual(["status", VERSION_MAKING.step]);
+    const backSave = saveButton(back);
+    expect([propsOf(backSave).disabled, propsOf(backSave)["aria-disabled"], propsOf(backSave)["aria-describedby"]]).toEqual([true, undefined, undefined]);
   });
 
   it("F5 before the first session it draws the heading, Close, the banner and the preview, and nothing else", () => {
@@ -247,7 +332,9 @@ describe("the controls", () => {
     const tree = viewOf({ frame: marking });
     [EDITOR_WORDS.close, EDITOR_WORDS.playEdit, EDITOR_WORDS.playOriginal, EDITOR_WORDS.goBack, marking.markStart, marking.markEnd, EDITOR_WORDS.cutThisPart]
       .forEach((name) => press(buttonNamed(tree, name)));
-    press(makeButton(tree));
+    // Marks alone change nothing, so Save is off there, with no handler at all: it is pressed where it is on.
+    expect(propsOf(saveButton(tree)).onClick).toBeUndefined();
+    press(saveButton(viewOf()));
     const [startSlider, endSlider] = ofType(tree, "input");
     (propsOf(startSlider).onChange as (event: { target: { value: string } }) => void)({ target: { value: "12.5" } });
     (propsOf(endSlider).onChange as (event: { target: { value: string } }) => void)({ target: { value: "700.1" } });
@@ -263,11 +350,17 @@ describe("the controls", () => {
     expect(FRAME_E2.rows.map((row) => row.id)).toEqual([1, 2]);
   });
 
-  it("F7 Cut this part, Make the new version, Go back to the original and Play the edit are off exactly when the frame or the play says so", () => {
-    const offOf = (tree: ReactElement): readonly unknown[] => [
-      ...[EDITOR_WORDS.cutThisPart, EDITOR_WORDS.goBack, EDITOR_WORDS.playEdit, EDITOR_WORDS.playOriginal].map((name) => propsOf(buttonNamed(tree, name)).disabled ?? false),
-      propsOf(makeButton(tree)).disabled,
-    ];
+  it("F7 Cut this part, Save new version, Go back to the original and Play the edit are off exactly when the frame or the play says so", () => {
+    // Save stays reachable with Tab while it is off, with the bar's line read as its reason (the save mock's S1 notes),
+    // so it is off by aria-disabled, with no handler, and never disabled outside a call (F4).
+    const offOf = (tree: ReactElement): readonly unknown[] => {
+      const save = propsOf(saveButton(tree));
+      expect([save.disabled, save.onClick === undefined]).toEqual([false, save["aria-disabled"] === true]);
+      return [
+        ...[EDITOR_WORDS.cutThisPart, EDITOR_WORDS.goBack, EDITOR_WORDS.playEdit, EDITOR_WORDS.playOriginal].map((name) => propsOf(buttonNamed(tree, name)).disabled ?? false),
+        save["aria-disabled"] ?? false,
+      ];
+    };
     // Opened: nothing changed, so Make is off; the live version has a cut, so Go back is on.
     expect(offOf(viewOf({ frame: frameOf(opened) }))).toEqual([true, false, false, false, true]);
     expect(offOf(viewOf({ frame: frameOf(MARKING) }))).toEqual([false, false, false, false, true]);
@@ -351,9 +444,92 @@ describe("the controls", () => {
   });
 });
 
-/** The right column and the make box, by their classes. */
+/** 99 cuts fill the 100 parts, so a marked cut that would split a part is refused for the limit alone (PV12). */
+function atLimit(): EditorFrame {
+  const full = Array.from({ length: 99 }, (_, i) => i)
+    .reduce((edit, i) => cutMarked(markEnd(markStart(edit, 5 * i + 2), 5 * i + 2.6)), openEdit({ originalMs: ORIGINAL_MS, kept: null }, CAP_SECONDS));
+  return frameOf(markEnd(markStart(full, 600), 601));
+}
+
+describe("the save bar and the lines that say why (the save mock)", () => {
+  it("F14 off, Save names the bar's line as its reason: what turns it on, or that the edit keeps nothing (S1 and its notes)", () => {
+    const nothing = frameOf(cutMarked(markEnd(markStart(opened, 4), 751)));
+    expect([nothing.keepsAnything, frameOf(opened).keepsAnything]).toEqual([false, true]);
+    const cases: readonly (readonly [EditorFrame, string])[] = [[frameOf(opened), EDITOR_WORDS.saveWhy], [nothing, EDITOR_WORDS.keepsNothing]];
+    for (const [frame, words] of cases) {
+      const tree = viewOf({ frame });
+      const line = lineOf(tree);
+      const save = saveButton(tree);
+      expect([textIn(line), classOf(line), propsOf(line).role]).toEqual([words, LINE_OFF, undefined]);
+      expect([propsOf(save)["aria-disabled"], propsOf(save)["aria-describedby"], propsOf(save).disabled, propsOf(save).onClick])
+        .toEqual([true, propsOf(line).id, false, undefined]);
+      // A real id, the page's only one.
+      const id = String(propsOf(line).id);
+      expect([id.length > 0, renderToStaticMarkup(tree).split(`id="${id}"`).length - 1]).toEqual([true, 1]);
+      // Go back and the day's limit stay beside it.
+      expect(visibleText(stripOf(tree))).toBe([words, EDITOR_WORDS.limit, EDITOR_WORDS.goBack, EDITOR_WORDS.save].join(" "));
+    }
+    // On, the line is the summary, which names no reason: Save is linked to nothing (S2).
+    const shown = viewOf();
+    expect([propsOf(saveButton(shown))["aria-describedby"], classOf(lineOf(shown)), textIn(lineOf(shown))]).toEqual([undefined, LINE_ON, FRAME_E2.saveLine]);
+  });
+
+  it("F15 Cut this part off for the half-second rule alone says why under it, and names that line (S5)", () => {
+    // S5: the preview opens paused at 0:00, so two presses mark 0:00 twice.
+    const atZero = frameOf(markEnd(markStart(openEdit({ originalMs: ORIGINAL_MS, kept: null }, CAP_SECONDS), 0), 0));
+    expect([atZero.cutTooShort, atZero.canCut, atZero.cutAtLimit]).toEqual([true, false, false]);
+    const tree = viewOf({ frame: atZero });
+    const cuts = cutsGroup(tree);
+    const line = one(withRole(cuts, "status"));
+    expect([line.type, classOf(line), textIn(line)]).toEqual(["p", "text-xs text-amber-700", EDITOR_WORDS.cutTooShort]);
+    const button = buttonNamed(tree, EDITOR_WORDS.cutThisPart);
+    expect([propsOf(button).disabled, propsOf(button)["aria-describedby"], typeof propsOf(line).id]).toEqual([true, propsOf(line).id, "string"]);
+    // Straight after Cut this part's row, where the limit line sits (PV12). This video has no cut, so no row follows it.
+    const kids = kidsOf(cuts);
+    const row = one(kids.filter((kid) => elementsOf(kid).includes(button)));
+    expect([kids.indexOf(line) - kids.indexOf(row), kids.indexOf(line)]).toEqual([1, kids.length - 1]);
+    // And before any cut's row: with Cut 1's row drawn and the marks too close, the line comes before the rows' list,
+    // as PV12's does. Save is off there too, so the bar's line carries its own id beside this one: this line's id is
+    // the page's only one, and Save names the bar's line, never this one.
+    const nearFrame = frameOf(markEnd(markStart(opened, 520), 520));
+    expect([nearFrame.cutTooShort, nearFrame.rows.length, nearFrame.canMake]).toEqual([true, 1, false]);
+    const near = viewOf({ frame: nearFrame });
+    const nearCuts = cutsGroup(near);
+    const nearLine = one(withRole(nearCuts, "status"));
+    const nearKids = kidsOf(nearCuts);
+    const nearRow = one(nearKids.filter((kid) => elementsOf(kid).includes(buttonNamed(near, EDITOR_WORDS.cutThisPart))));
+    expect([textIn(nearLine), nearKids.indexOf(nearLine) - nearKids.indexOf(nearRow), nearKids[nearKids.indexOf(nearLine) + 1]?.type])
+      .toEqual([EDITOR_WORDS.cutTooShort, 1, "ul"]);
+    const nearId = String(propsOf(nearLine).id);
+    expect([propsOf(buttonNamed(near, EDITOR_WORDS.cutThisPart))["aria-describedby"], renderToStaticMarkup(near).split(`id="${nearId}"`).length - 1])
+      .toEqual([nearId, 1]);
+    const saveNames = propsOf(saveButton(near))["aria-describedby"];
+    expect([typeof saveNames, saveNames, saveNames === nearId]).toEqual(["string", propsOf(lineOf(near)).id, false]);
+    // Only for that reason: not with one mark, not for marks that cut, not at the limit, and not on frame E2.
+    for (const frame of [frameOf(markStart(opened, 520)), frameOf(MARKING, 530), atLimit(), FRAME_E2]) {
+      const shown = viewOf({ frame });
+      expect([visibleText(shown).includes(EDITOR_WORDS.cutTooShort), propsOf(buttonNamed(shown, EDITOR_WORDS.cutThisPart))["aria-describedby"]])
+        .toEqual([false, undefined]);
+    }
+  });
+
+  it("F16 the make box is gone, its heading and its sentence with it; Save, Go back and the day's limit show once each, in the bar (S1's Words line)", () => {
+    const boxes: readonly MakeBox<unknown>[] = [IDLE, { kind: "failed", body: "sent" }, { kind: "limit", until: UNTIL }, { kind: "sending", body: "sent" }];
+    for (const make of boxes) {
+      const tree = viewOf({ make, frame: FRAME_E2P, pauses: PAUSES_E2P });
+      const text = visibleText(tree);
+      // The old words, typed here on purpose: no words module holds them any more.
+      expect(["Make the new version", "The new version is made from your original video"].filter((phrase) => text.includes(phrase))).toEqual([]);
+      expect([ofType(tree, "h2"), elementsOf(tree).filter((element) => classOf(element) === MAKE_BOX)]).toEqual([[], []]);
+      const inBar = visibleText(stripOf(tree));
+      expect([EDITOR_WORDS.save, EDITOR_WORDS.goBack, EDITOR_WORDS.limit].map((word) => [text.split(word).length - 1, inBar.includes(word)]))
+        .toEqual([[1, true], [1, true], [1, true]]);
+    }
+  });
+});
+
+/** The right column, by its class. */
 const COLUMN = "space-y-5 rounded-2xl border border-border bg-white p-4 shadow-sm";
-const MAKE_BOX = "space-y-3 rounded-2xl border border-border bg-white p-4 shadow-sm";
 /** The classes of the group's found line and of the note under it (the mock's t-xs c-500 mt-4). */
 const PAUSE_LINE = "mt-1 text-xs text-zinc-500";
 /** The slider's label: the mock's lbl mt-12 (editor.html:484). */
@@ -445,10 +621,11 @@ describe("the Pauses group", () => {
     const kids = kidsOf(reading);
     expect([kids.map((kid) => kid.type), textIn(kids[2]), textIn(kids[3]), kids.indexOf(one(withRole(reading, "status"))), propsOf(reading)["aria-busy"]])
       .toEqual([["legend", "label", "p", "p", "p", "label"], view.line, view.note, 4, true]);
-    // Unticked while the audio is read, the group looks as it does off (P1); the make box's mark is its own.
+    // Unticked while the audio is read, the group looks as it does off (P1); the save bar's buttons have their own mark
+    // (it was the make box's before the save mock).
     const off = viewOf({ analysing: true });
     expect([renderToStaticMarkup(off), withRole(groupOf(off), "status")]).toEqual([renderToStaticMarkup(viewOf()), []]);
-    expect([tree, off, quiet].map((shown) => propsOf(withClass(shown, MAKE_BOX))["aria-busy"])).toEqual([false, false, false]);
+    expect([tree, off, quiet].map((shown) => propsOf(withClass(shown, ACTIONS))["aria-busy"])).toEqual([false, false, false]);
   });
 
   it("PV5 the box hands back a boolean and the slider a whole number", () => {
@@ -504,28 +681,26 @@ describe("the Pauses group", () => {
     expect(withRole(viewOf({ pauses: view }), "alert")).toEqual([]);
   });
 
-  it("PV11 Make held", () => {
-    // The box ticked with nothing found, on an edit whose trim changed, so Make would be on without the hold.
+  it("PV11 Save held: the bar's line is the Pauses group's, which Save names as its reason, with the card under the bar", () => {
+    // The box ticked with nothing found, on an edit whose trim changed, so Save would be on without the hold.
     const held = editorFrame(withPauses(setTrimStart(opened, 10), { on: true, level: 10, found: null }), [], 0);
     expect([held.makeHeld, held.canMake, FRAME_E2.makeHeld]).toEqual([true, false, false]);
     const tree = viewOf({ frame: held, pauses: { ...BEFORE, on: true }, make: { kind: "failed", body: "sent" } });
-    const kids = kidsOf(withClass(tree, MAKE_BOX));
-    const line = one(kids.filter((kid) => textIn(kid) === PAUSE_WORDS.makeHeld));
-    const row = one(kids.filter((kid) => elementsOf(kid).includes(makeButton(tree))));
-    // Right after the buttons' row, before the card.
-    expect([line.type, classOf(line), kids.indexOf(line) - kids.indexOf(row), propsOf(kids[kids.indexOf(line) + 1]).role]).toEqual(["p", "text-xs text-zinc-500", 1, "alert"]);
-    expect(propsOf(makeButton(tree)).disabled).toBe(true);
+    // Before the save mock it sat under the make box's buttons; now it is the bar's line, in a reason's colours.
+    const line = lineOf(tree);
+    const save = saveButton(tree);
+    expect([line.type, classOf(line), textIn(line)]).toEqual(["p", LINE_OFF, PAUSE_WORDS.makeHeld]);
+    expect([propsOf(save)["aria-disabled"], propsOf(save)["aria-describedby"], propsOf(save).onClick]).toEqual([true, propsOf(line).id, undefined]);
+    // Once, in the bar, with the Failed card under it.
+    expect([visibleText(tree).split(PAUSE_WORDS.makeHeld).length - 1, propsOf(kidsOf(stripOf(tree))[1]).role]).toEqual([1, "alert"]);
     expect(visibleText(viewOf()).includes(PAUSE_WORDS.makeHeld)).toBe(false);
   });
 
   it("PV12 the limit line", () => {
-    // 99 cuts fill the 100 parts, so a marked cut that would split a part is refused for the limit alone.
-    const full = Array.from({ length: 99 }, (_, i) => i)
-      .reduce((edit, i) => cutMarked(markEnd(markStart(edit, 5 * i + 2), 5 * i + 2.6)), openEdit({ originalMs: ORIGINAL_MS, kept: null }, CAP_SECONDS));
-    const limit = frameOf(markEnd(markStart(full, 600), 601));
+    const limit = atLimit();
     expect([limit.cutAtLimit, limit.canCut, FRAME_E2.cutAtLimit]).toEqual([true, false, false]);
     const tree = viewOf({ frame: limit });
-    const cuts = one(ofType(tree, "fieldset").filter((fieldset) => textIn(one(ofType(fieldset, "legend"))) === EDITOR_WORDS.cutOut));
+    const cuts = cutsGroup(tree);
     const line = one(withRole(cuts, "status"));
     expect([line.type, classOf(line), textIn(line)]).toEqual(["p", "text-xs text-amber-700", EDITOR_WORDS.cutAtLimit]);
     // Straight after Cut this part's row, before the rows' list.

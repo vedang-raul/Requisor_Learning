@@ -3,15 +3,17 @@
 // boxes, recorder.html:481-492 and :626-647) and the named compositions C-R9, C-R10, C-R11 and C-R17, with the Upload
 // video tab's own look. It is a plain function that calls no hooks, so the tests call it and read every handler from
 // the tree it returns; the markup is read through a fragment. The Upload video tab is rendered beside it only to show
-// that R3's box is drawn as its U4 is, the ready recording's thumbnail and chip as its U5's are, and the off button
-// as its U6 i's is.
+// that R3's box is drawn as its U4 is, the ready recording's box as its U5's is, and the off button as its U6 i's is.
+// Since the owner's ask of 10 Dec (a trim for recorded video), the ready recording's box is the Upload tab's own, as
+// frames E3 (editor.html:505-548) and C1 b (the captions mock, :538-555) draw it: Edit video, E3 and E4's version block,
+// Record again waiting while a version is made, Remove with the card that stands in for the box, and the Captions area.
 import { join } from "node:path";
-import { Camera, Trash2 } from "lucide-react";
+import { Camera, Scissors, Trash2 } from "lucide-react";
 import * as React from "react";
 import { createElement, Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
-import { importedNames, nodesOf, parsePage } from "./fixtures/page-ast";
+import { functionsNamed, importedNames, nodesOf, parsePage } from "./fixtures/page-ast";
 import { recordTabVideo, type RecordTabVideoProps } from "@/components/tutor/record-tab-video";
 import { UploadVideoTab, type UploadVideoTabProps } from "@/components/tutor/upload-video-tab";
 import { Button } from "@/components/ui/button";
@@ -23,6 +25,10 @@ import type { UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
 import {
   COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, KEPT_FRAME, PROCESSING_FRAME, READY_FRAME, REPLACEMENT_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
+import {
+  doneLine, makingLengthLine, makingLine, versionLimitLines, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
+} from "@/lib/uploads/version-words";
+import { REMOVAL_WORDS } from "@/lib/uploads/video-removal";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -39,30 +45,46 @@ const SIZE = "284 MB";
 const HREF = "/app/tutor/record/?rid=k3x9w1mb2r&title=Pricing%20bread&lesson=intro-course-1733400000000";
 /** The mock's note-primary in Tailwind, as the Upload tab draws the line on what learners keep. */
 const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-zinc-800";
+/** The wizard's render, 205 seconds after the take started. */
+const NOW = Date.parse(CREATED) + 205_000;
+/** The lesson's live recording: another asset than the take R3's box shows. */
+const LIVE = "2d3e4f50-6172-4c83-9d94-e5f607182930";
+/** What the ready recording's box carries, by the Upload tab's rule (liveVideoFrame). The name is the take's file's, which the box never shows (C-R10). */
+const LIVE_BOX = { assetId: LIVE, fileName: "pricing-bread-recording.webm", durationMs: 761_000, canEdit: true };
+/** A stand-in for the Captions area the wizard hands the box (C1 b). */
+const SLOT = createElement("div", { "data-slot": "captions" }, "CAPTIONS");
 
 type Processing = Extract<RecordTabFrame, { readonly kind: "processing" }>;
+/** The ready recording's box: U5, E3 or E4's Failed. */
+type Ready = Extract<RecordTabFrame, { readonly kind: "ready" | "versionMaking" | "versionFailed" }>;
 /** R2's box: the take uploading from the recorder's tab, with 108 of its 284 MB held. */
 const TAKE: RecordTabFrame = { kind: "take", createdAt: CREATED, sizeBytes: 284 * MIB, uploadedBytes: 108 * MIB };
 /** R3's box: the recording processing, its owner's, with no live video beside it. */
 const PROCESSING: Processing = { kind: "processing", step: "processing", assetId: ASSET, createdAt: CREATED, sizeBytes: 284 * MIB, canRemove: true, replacing: false };
-const READY: RecordTabFrame = { kind: "ready", durationMs: 761_000 };
+const READY: Ready = { kind: "ready", ...LIVE_BOX, done: null };
+/** E3: a new version that keeps 12:16, asked for two minutes before the render. */
+const MAKING: Ready = { kind: "versionMaking", ...LIVE_BOX, keptMs: 736_000, startedAt: NOW - 120_000 };
+const FAILED: Ready = { kind: "versionFailed", ...LIVE_BOX };
+/** U5 with E4's Done: the new version went live, 12:16 down from 12:41. */
+const DONE: Ready = { kind: "ready", ...LIVE_BOX, durationMs: 736_000, done: { afterMs: 736_000, beforeMs: 761_000 } };
 const FAILED_CARD: RecordTabFrame = { kind: "card", stale: false };
 const [UPLOADED, CHECKED, PREPARING, WATCH] = PROCESSING_FRAME.steps;
 
 function propsWith(over: Partial<RecordTabVideoProps> = {}): RecordTabVideoProps {
   return {
     frame: TAKE, link: { href: HREF, onOpen: jest.fn() }, draftMade: false, lessonPublished: false, keeps: null, busy: false, discarding: false,
+    now: NOW, captions: null, versionLimit: null, onTryVersionAgain: jest.fn(), removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(),
     onRemove: jest.fn(), onRetryDraft: jest.fn(), onReload: jest.fn(), ...over,
   };
 }
 /** The Upload video tab's props for the same video, with all of its handlers. */
-function uploadPropsWith(frame: UploadTabFrame, keeps: KeptContent | null): UploadVideoTabProps {
+function uploadPropsWith(frame: UploadTabFrame, keeps: KeptContent | null, over: Partial<UploadVideoTabProps> = {}): UploadVideoTabProps {
   return {
-    frame, limits: { maxUploadBytes: 16 * GIB, maxDurationSeconds: 1800 }, now: Date.parse(CREATED) + 205_000, draftMade: false, lessonPublished: false, keeps,
+    frame, limits: { maxUploadBytes: 16 * GIB, maxDurationSeconds: 1800 }, now: NOW, draftMade: false, lessonPublished: false, keeps,
     captions: null, seconds: null, onFile: jest.fn(), onRetry: jest.fn(), onReload: jest.fn(), onRetryUpload: jest.fn(), onCancelUpload: jest.fn(), onDismiss: jest.fn(),
     versionLimit: null, onTryVersionAgain: jest.fn(),
     discarding: false, removing: null, onRemoveVideo: jest.fn(), onKeepVideo: jest.fn(), askReplace: jest.fn(async () => true),
-    onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false,
+    onReplaceFile: jest.fn(), onReplaceOther: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(), onRemove: jest.fn(), busy: false, ...over,
   };
 }
 
@@ -76,9 +98,13 @@ const textOf = (markup: string): string => markup.replace(/<[^>]*>/g, " ").repla
 const stepsIn = (markup: string): string => /<ol[\s\S]*?<\/ol>/.exec(markup)?.[0] ?? "";
 /** The class names of the markup's first button, sorted: its look, in whatever order the names are written. */
 const lookOf = (markup: string): readonly string[] => (/<button[^>]*class="([^"]*)"/.exec(markup)?.[1] ?? "").split(" ").sort();
-/** A video's box with its first control read as one mark and the Upload tab's hidden picker left out: what the two tabs should draw alike. */
+/**
+ * A video's box with its one differing control read as one mark and the Upload tab's hidden picker left out: what the two
+ * tabs should draw alike. The control is Record again, as the recorder's link or, while a new version is made, the
+ * switched-off button in its place, or the Upload tab's Replace video.
+ */
 const boxIn = (markup: string): string => markup.replace(/^<input[^>]*>/, "")
-  .replace(new RegExp(`<a [^>]*>${RECORDING_FRAME.recordAgain}</a>|<button[^>]*>${VIDEO_BUTTONS.replace}</button>`), "[again]");
+  .replace(new RegExp(`<a [^>]*>${RECORDING_FRAME.recordAgain}</a>|<button[^>]*>(${RECORDING_FRAME.recordAgain}|${VIDEO_BUTTONS.replace})</button>`), "[again]");
 
 /** Every element in the tree, the root included, in order. */
 function elementsOf(node: ReactNode): readonly ReactElement[] {
@@ -242,12 +268,16 @@ describe("the lesson's recording on the Record tab", () => {
     expect(rows.filter((row) => !row.recordBox.includes("[again]") || row.recordBox !== row.uploadBox).map((row) => row.name)).toEqual([]);
   });
 
-  it("U5 for a recording: Recording, Ready, its length and Record again in Replace video's place", () => {
-    const props = propsWith({ frame: READY });
+  it("U5 for a recording: Recording, Ready, its length, then Edit video, Record again in Replace video's place, and Remove", () => {
+    const onEditVideo = jest.fn();
+    const props = propsWith({ frame: READY, onEditVideo });
     const tree = treeOf(props);
     const markup = markupOf(props);
     // C-R10: headed "Recording", with no date. The badge on the thumbnail is for the eye; the length line reads it out.
-    const shown = ["12:41", RECORDING_FRAME.head, READY_FRAME.chip, "12:41", RECORDING_FRAME.recordAgain];
+    // The buttons changed on purpose for the owner's ask of 10 Dec (a trim for recorded video): C-R10 left Record again
+    // alone here, and frames E3 (editor.html:531-535) and C1 b (the captions mock, :545-548) draw Edit video, Record again
+    // and Remove, in the Upload tab's order of Edit video, Replace video and Remove.
+    const shown = ["12:41", RECORDING_FRAME.head, READY_FRAME.chip, "12:41", VERSION_BUTTONS.edit, RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove];
     expect(textOf(markup)).toBe([...shown, READY_FRAME.whenPublished].join(" "));
     expect(markup).toMatch(/aria-hidden="true"><svg[^>]*lucide-play/);
     expect(markup).toMatch(/emerald[^"]*">Ready</);
@@ -257,22 +287,215 @@ describe("the lesson's recording on the Record tab", () => {
     const chipIn = (drawn: string): string => /<span class="[^"]*">Ready<\/span>/.exec(drawn)?.[0] ?? "";
     expect([thumbIn(markup), chipIn(markup)]).toEqual([thumbIn(u5), chipIn(u5)]);
     expect([thumbIn(markup).includes("12:41"), chipIn(markup) !== ""]).toEqual([true, true]);
-    // Record again alone, the recorder's own link, where the Upload tab has Replace video.
+    // Record again is still the recorder's own link, where the Upload tab has Replace video; Edit video and Remove are
+    // buttons. Changed with the buttons above: this pin was the link alone, with no button.
     expect(linksIn(tree)).toEqual([{ href: HREF, target: "_blank", rel: "opener", onClick: props.link.onOpen, text: RECORDING_FRAME.recordAgain }]);
-    expect([ofType(tree, Button), handlersIn(tree)]).toEqual([[], ["onClick"]]);
+    expect([ofType(tree, Button).map((button) => textIn(button)), handlersIn(tree)]).toEqual([[VERSION_BUTTONS.edit, VIDEO_BUTTONS.remove], ["onClick", "onClick", "onClick"]]);
     // A published lesson leaves the line out, and a length the read doesn't have isn't drawn.
-    expect(textOf(markupOf(propsWith({ frame: READY, lessonPublished: true })))).toBe(shown.join(" "));
-    const unknown = markupOf(propsWith({ frame: { kind: "ready", durationMs: null }, lessonPublished: true }));
-    expect(textOf(unknown)).toBe([RECORDING_FRAME.head, READY_FRAME.chip, RECORDING_FRAME.recordAgain].join(" "));
+    expect(textOf(markupOf(propsWith({ frame: READY, onEditVideo, lessonPublished: true })))).toBe(shown.join(" "));
+    const unknown = markupOf(propsWith({ frame: { ...READY, durationMs: null }, onEditVideo, lessonPublished: true }));
+    expect(textOf(unknown)).toBe([RECORDING_FRAME.head, READY_FRAME.chip, VERSION_BUTTONS.edit, RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove].join(" "));
     expect(unknown).not.toContain("absolute bottom-1");
     // A text or code lesson's ready recording waits for the save that switches it (U5's line); U4's lines aren't U5's.
     const plain = textOf(markup);
-    const waiting = markupOf(propsWith({ frame: READY, keeps: "ready" }));
+    const waiting = markupOf(propsWith({ frame: READY, onEditVideo, keeps: "ready" }));
     expect(textOf(waiting)).toBe(`${plain} ${KEPT_FRAME.ready}`);
     expect(waiting.endsWith(`</div></div><p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p></div>`)).toBe(true);
-    for (const keeps of ["youtube", "text"] as const) expect(textOf(markupOf(propsWith({ frame: READY, keeps })))).toBe(plain);
-    // No date or file name, and none of Replace video, Remove, Preview or Edit video.
-    expect(markup).not.toMatch(/Nov 19|webm|Replace video|Remove|Preview|Edit video/);
+    for (const keeps of ["youtube", "text"] as const) expect(textOf(markupOf(propsWith({ frame: READY, onEditVideo, keeps })))).toBe(plain);
+    // No date or file name (C-R10), and neither Replace video nor Preview, which neither tab draws yet. Changed on purpose
+    // with the buttons above: this pin also named Remove and Edit video while C-R10 left them out of the box.
+    expect(markup).not.toMatch(/Nov 19|webm|Replace video|Preview/);
+  });
+
+  it("Edit video on the ready recording: exactly one, for someone who may edit, once the wizard hands a handler", () => {
+    const onEditVideo = jest.fn();
+    const props = propsWith({ frame: READY, onEditVideo });
+    const tree = treeOf(props);
+    const editsIn = (drawn: ReactElement): readonly ReactElement[] => ofType(drawn, Button).filter((button) => textIn(button) === VERSION_BUTTONS.edit);
+    // U5's own Edit video (upload-version-views.tsx), first in the row as frame E3 draws it (editor.html:533): outline and
+    // small, with the scissors.
+    expect(editsIn(tree)).toHaveLength(1);
+    const [edit] = editsIn(tree);
+    expect([propsOf(edit).variant, propsOf(edit).size, propsOf(edit).disabled, elementsOf(edit).some((element) => element.type === Scissors)])
+      .toEqual(["outline", "sm", false, true]);
+    expect(ofType(tree, Button)[0]).toBe(edit);
+    // It opens the editor on the live recording, the frame's own video, and does nothing else.
+    click(edit);
+    expect([onEditVideo.mock.calls, (props.onRemove as jest.Mock).mock.calls, (props.onRemoveVideo as jest.Mock).mock.calls, (props.link.onOpen as jest.Mock).mock.calls])
+      .toEqual([[[LIVE]], [], [], []]);
+    // None without a handler, nor for someone who may not edit, in each frame of the box.
+    for (const frame of [READY, MAKING, FAILED, DONE]) {
+      const count = (over: Partial<RecordTabVideoProps>): number => editsIn(treeOf(propsWith({ frame, ...over }))).length;
+      expect([frame.kind, count({ onEditVideo }), count({}), count({ frame: { ...frame, canEdit: false }, onEditVideo })]).toEqual([frame.kind, 1, 0, 0]);
+    }
+    // It waits while the tab is busy, a DELETE is out or a new version is made (editor.html:533, :548), and is on again
+    // once the version failed or went live.
+    const off = (frame: Ready, over: Partial<RecordTabVideoProps> = {}): unknown => propsOf(editsIn(treeOf(propsWith({ frame, onEditVideo, ...over })))[0]).disabled;
+    expect([off(READY, { busy: true }), off(READY, { discarding: true }), off(MAKING), off(FAILED), off(DONE)]).toEqual([true, true, true, false, false]);
+  });
+
+  it("E3 and E4 on the Record tab: the Upload tab's own version block, between the head and the buttons", () => {
+    // E3 (editor.html:521-535): the chip, both lengths, the step and what learners see.
+    const making = markupOf(propsWith({ frame: MAKING, onEditVideo: jest.fn() }));
+    expect(textOf(making)).toBe([
+      "12:41", RECORDING_FRAME.head, VERSION_MAKING.chip, makingLengthLine(761_000, 736_000), `In progress: ${VERSION_MAKING.step}`, makingLine(NOW - 120_000, NOW),
+      VERSION_BUTTONS.edit, RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove, READY_FRAME.whenPublished,
+    ].join(" "));
+    expect(making).toContain(`bg-primary/10 text-primary">${VERSION_MAKING.chip}<`);
+    expect(making).toMatch(/role="status"[^>]*><ol/);
+    expect(making).not.toContain(`>${READY_FRAME.chip}<`);
+    // E4's Failed (editor.html:576-584): Try again makes that version again, E4's own handler, never R3's Remove or U5's.
+    const failed = propsWith({ frame: FAILED, onEditVideo: jest.fn() });
+    expect(textOf(markupOf(failed))).toBe([
+      "12:41", RECORDING_FRAME.head, READY_FRAME.chip, "12:41", VERSION_FAILED.title, VERSION_FAILED.body, VERSION_FAILED.tryAgain,
+      VERSION_BUTTONS.edit, RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove, READY_FRAME.whenPublished,
+    ].join(" "));
+    const tryAgain = buttonNamed(treeOf(failed), VERSION_FAILED.tryAgain);
+    expect(propsOf(tryAgain).disabled).toBe(false);
+    click(tryAgain);
+    expect([(failed.onTryVersionAgain as jest.Mock).mock.calls, (failed.onRemove as jest.Mock).mock.calls, (failed.onRemoveVideo as jest.Mock).mock.calls])
+      .toEqual([[[LIVE]], [], []]);
+    expect(propsOf(buttonNamed(treeOf(propsWith({ frame: FAILED, busy: true })), VERSION_FAILED.tryAgain)).disabled).toBe(true);
+    // E4's Daily limit card in the Failed card's place while a limit met for this video stands (editor.html:591-599).
+    const until = NOW + 3_600_000;
+    expect(textOf(markupOf(propsWith({ frame: FAILED, versionLimit: { assetId: LIVE, until } })))).toBe([
+      "12:41", RECORDING_FRAME.head, READY_FRAME.chip, "12:41", ...versionLimitLines(until, NOW), RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove,
+      READY_FRAME.whenPublished,
+    ].join(" "));
+    // E4's Done (editor.html:562-570), above the buttons.
+    expect(textOf(markupOf(propsWith({ frame: DONE })))).toBe([
+      "12:16", RECORDING_FRAME.head, READY_FRAME.chip, "12:16", doneLine(736_000, 761_000), RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove,
+      READY_FRAME.whenPublished,
+    ].join(" "));
+    // The block is the Upload tab's versionBlock, called and never copied: the view imports it, declares none of its own,
+    // and takes only Edit video from the version views, whose other parts the block draws.
+    const source = parsePage(VIEW);
+    expect(importedNames(source, "@/components/tutor/upload-video-tab")).toContain("versionBlock");
+    expect(nodesOf(source).filter(ts.isCallExpression).map((call) => call.expression.getText(source))).toContain("versionBlock");
+    expect(functionsNamed(source, source, "versionBlock")).toEqual([]);
+    expect(importedNames(source, "@/components/tutor/upload-version-views")).toEqual(["editVideoButton"]);
+  });
+
+  it("Record again waits while a new version is made: a switched-off button in the link's place, as frame E3 draws it", () => {
+    const props = propsWith({ frame: MAKING, onEditVideo: jest.fn() });
+    const tree = treeOf(props);
+    const markup = markupOf(props);
+    // editor.html:534 and :548: Edit video and Record again wait until the new version is done. A link can't be switched
+    // off, so there is no link then: nothing opens the recorder's tab, whose take would replace the video.
+    expect([linksIn(tree), markup.includes("<a ")]).toEqual([[], false]);
+    // The small outline button the link is drawn as, switched off and read out so (disabled and aria-disabled, as the
+    // mocks' own off tab is, editor.html:515), with no handler.
+    const again = buttonNamed(tree, RECORDING_FRAME.recordAgain);
+    expect([propsOf(again).variant, propsOf(again).size, propsOf(again).disabled, propsOf(again)["aria-disabled"], propsOf(again).onClick])
+      .toEqual(["outline", "sm", true, "true", undefined]);
+    const againTag = new RegExp(`<button[^>]*>${RECORDING_FRAME.recordAgain}</button>`).exec(markup)?.[0] ?? "";
+    expect(againTag).toMatch(/ disabled="" aria-disabled="true">/);
+    // It is the Upload tab's switched-off Replace video in E3, mark for mark, but for its words and aria-disabled.
+    const u5 = uploadMarkupOf(uploadPropsWith({ ...MAKING, fileName: RECORDING_FRAME.head }, null));
+    const replaceTag = new RegExp(`<button[^>]*>${VIDEO_BUTTONS.replace}</button>`).exec(u5)?.[0] ?? "";
+    expect(againTag.replace(' aria-disabled="true"', "").replace(RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.replace)).toBe(replaceTag);
+    expect(replaceTag).toContain(' disabled=""');
+    // In order: Edit video, Record again, Remove; Edit video waits beside it and Remove stays on (editor.html:535).
+    expect(ofType(tree, Button).map((button) => [textIn(button), propsOf(button).disabled])).toEqual([
+      [VERSION_BUTTONS.edit, true], [RECORDING_FRAME.recordAgain, true], [VIDEO_BUTTONS.remove, false],
+    ]);
+    expect((props.link.onOpen as jest.Mock).mock.calls).toEqual([]);
+    // Once the version failed or went live it is the recorder's link again; and a busy tab alone never switches it off, as
+    // before, as the recorder's tab saves nothing of this wizard's.
+    for (const frame of [READY, FAILED, DONE]) {
+      for (const over of [{}, { busy: true }, { discarding: true }]) {
+        const shown = treeOf(propsWith({ frame, ...over }));
+        expect([frame.kind, over, linksIn(shown).map((link) => link.text), ofType(shown, Button).some((button) => textIn(button) === RECORDING_FRAME.recordAgain)])
+          .toEqual([frame.kind, over, [RECORDING_FRAME.recordAgain], false]);
+      }
+    }
+    // While a version is made it waits for every manager, not only one who may edit: no link and the button off for a
+    // manager who may not edit, when the wizard hands no Edit video, and while the tab is busy or a DELETE is out.
+    for (const over of [{ frame: { ...MAKING, canEdit: false } }, { onEditVideo: undefined }, { busy: true }, { discarding: true }]) {
+      const shown = treeOf(propsWith({ frame: MAKING, onEditVideo: jest.fn(), ...over }));
+      expect([over, linksIn(shown), propsOf(buttonNamed(shown, RECORDING_FRAME.recordAgain)).disabled]).toEqual([over, [], true]);
+    }
+  });
+
+  it("Remove on the ready recording asks the wizard, and the Upload tab's own card stands in for the box until the save", () => {
+    // U5's Remove (C1 b, editor.html:535): ghost and small with the bin, last in the row. It asks the wizard, which marks
+    // the save, so nothing goes before then; never R3's Remove, which drops a recording still processing at once.
+    for (const frame of [READY, MAKING, FAILED, DONE]) {
+      const props = propsWith({ frame });
+      const remove = buttonNamed(treeOf(props), VIDEO_BUTTONS.remove);
+      expect([frame.kind, propsOf(remove).variant, propsOf(remove).size, hasBin(remove), propsOf(remove).disabled]).toEqual([frame.kind, "ghost", "sm", true, false]);
+      click(remove);
+      expect([frame.kind, (props.onRemoveVideo as jest.Mock).mock.calls, (props.onRemove as jest.Mock).mock.calls]).toEqual([frame.kind, [[]], []]);
+      // It waits while the tab is busy or a DELETE is out; a version being made leaves it on.
+      for (const over of [{ busy: true }, { discarding: true }]) {
+        expect([frame.kind, over, propsOf(buttonNamed(treeOf(propsWith({ frame, ...over })), VIDEO_BUTTONS.remove)).disabled]).toEqual([frame.kind, over, true]);
+      }
+    }
+    // Remove chosen: the card that stands in for U5 until the save (removing-video-card.tsx, unchanged, in the removal
+    // mock's words), headed "Recording" as the box is (C-R10). No approved frame draws it on the Record tab: frame 3 of
+    // the removal mock draws it on the Upload tab.
+    const lines = [REMOVAL_WORDS.removed, REMOVAL_WORDS.untilThen, REMOVAL_WORDS.toSave];
+    const props = propsWith({ frame: READY, removing: lines, onEditVideo: jest.fn(), captions: SLOT, keeps: "ready" });
+    const tree = treeOf(props);
+    const markup = markupOf(props);
+    expect(textOf(markup)).toBe(["12:41", RECORDING_FRAME.head, "12:41", ...lines, REMOVAL_WORDS.keep].join(" "));
+    // Keep the video, the undo, alone: no Edit video, Record again or Remove, and no save line or Captions area under it.
+    expect([linksIn(tree), ofType(tree, Button).map((button) => textIn(button))]).toEqual([[], [REMOVAL_WORDS.keep]]);
+    expect([markup.includes("CAPTIONS"), markup.includes(KEPT_FRAME.ready)]).toEqual([false, false]);
+    click(buttonNamed(tree, REMOVAL_WORDS.keep));
+    expect([(props.onKeepVideo as jest.Mock).mock.calls, (props.onRemoveVideo as jest.Mock).mock.calls]).toEqual([[[]], []]);
+    // Keep the video waits as the Upload tab's does: while the tab is busy or a DELETE is out.
+    const keepOff = (over: Partial<RecordTabVideoProps>): unknown => propsOf(buttonNamed(treeOf(propsWith({ frame: READY, removing: lines, ...over })), REMOVAL_WORDS.keep)).disabled;
+    expect([keepOff({}), keepOff({ busy: true }), keepOff({ discarding: true })]).toEqual([false, true, true]);
+    // The card is the Upload tab's own, mark for mark, in each frame of the box, with "Recording" in the file name's place.
+    // Remove is offered to a manager who may not edit as well, so the card stands in for that manager's box too: else the
+    // save would be marked while the box still showed, with no Keep the video.
+    for (const frame of [READY, MAKING, FAILED, DONE].flatMap((shown) => [shown, { ...shown, canEdit: false }])) {
+      const upload = boxIn(uploadMarkupOf(uploadPropsWith({ ...frame, fileName: RECORDING_FRAME.head }, null, { removing: lines })));
+      expect([frame.kind, frame.canEdit, markupOf(propsWith({ frame, removing: lines }))]).toEqual([frame.kind, frame.canEdit, upload]);
+    }
+  });
+
+  it("the Captions area the wizard hands in ends the ready recording's box in each of its frames, and shows nowhere else", () => {
+    // C1 b (the captions mock, :551-555): the area sits last in the box, under the buttons, the save line and U5's note.
+    for (const frame of [READY, MAKING, FAILED, DONE]) {
+      expect([frame.kind, markupOf(propsWith({ frame, captions: SLOT })).endsWith('<div data-slot="captions">CAPTIONS</div></div>')]).toEqual([frame.kind, true]);
+      const kept = markupOf(propsWith({ frame, keeps: "ready", captions: SLOT }));
+      expect([frame.kind, kept.endsWith(`<p role="status" class="${KEPT_NOTE}">${KEPT_FRAME.ready}</p><div data-slot="captions">CAPTIONS</div></div>`)])
+        .toEqual([frame.kind, true]);
+    }
+    // Not under a take on its way, a recording still processing, the off state or the draft-failed card: the area shows
+    // only under a ready video (the captions mock's note, :585).
+    const others: readonly RecordTabFrame[] = [TAKE, PROCESSING, { kind: "off" }, FAILED_CARD];
+    expect(others.map((frame) => [frame.kind, markupOf(propsWith({ frame, captions: SLOT })).includes("CAPTIONS")])).toEqual(others.map((frame) => [frame.kind, false]));
+  });
+
+  it("the ready recording's box reads as the Upload tab's ready box, but for its head and Record again", () => {
+    // R3's note 655 and frame E3's note (editor.html:548): a recording shows "in the same states as an uploaded file (U4
+    // and U5), except that Replace video reads Record again". So for each frame of the box, editor, kept line, publish
+    // state, wait and Captions area, the box is the Upload tab's own markup with "Recording" where the file's name is,
+    // but for that one control, so neither tab's look drifts from the other's.
+    const editors = [{ canEdit: true, handler: true }, { canEdit: true, handler: false }, { canEdit: false, handler: true }];
+    const limit = { assetId: LIVE, until: NOW + 3_600_000 };
+    const frames: ReadonlyArray<readonly [name: string, frame: Ready, limited: Partial<Pick<RecordTabVideoProps, "versionLimit">>]> = [
+      ["ready", READY, {}], ["done", DONE, {}], ["making", MAKING, {}], ["making, length unknown", { ...MAKING, keptMs: null }, {}],
+      ["failed", FAILED, {}], ["failed, daily limit", FAILED, { versionLimit: limit }],
+    ];
+    const rows = frames.flatMap(([name, frame, limited]) => editors.flatMap(({ canEdit, handler }) => ([null, "ready", "youtube"] as const).flatMap((keeps) =>
+      [false, true].flatMap((lessonPublished) => [{}, { busy: true }, { discarding: true }].flatMap((wait) => [null, SLOT].map((captions) => {
+        const shown = { ...frame, canEdit };
+        const shared = { lessonPublished, captions, ...limited, ...wait, ...(handler ? { onEditVideo: jest.fn() } : {}) };
+        const record = markupOf(propsWith({ frame: shown, keeps, ...shared }));
+        const upload = uploadMarkupOf(uploadPropsWith({ ...shown, fileName: RECORDING_FRAME.head }, keeps, shared));
+        return {
+          name: `${name}, ${canEdit ? "may edit" : "may not edit"}${handler ? "" : ", no handler"}, keeps ${keeps}, ${lessonPublished ? "published" : "draft"}, `
+            + `${JSON.stringify(wait)}, ${captions === null ? "no captions" : "captions"}`,
+          record: textOf(record), upload: textOf(upload).replace(VIDEO_BUTTONS.replace, RECORDING_FRAME.recordAgain), recordBox: boxIn(record), uploadBox: boxIn(upload),
+        };
+      }))))));
+    expect(rows).toHaveLength(648);
+    expect(rows.filter((row) => row.record !== row.upload).map((row) => [row.name, row.record, row.upload])).toEqual([]);
+    expect(rows.filter((row) => !row.recordBox.includes("[again]") || row.recordBox !== row.uploadBox).map((row) => row.name)).toEqual([]);
   });
 
   it("the AI draft's off state", () => {

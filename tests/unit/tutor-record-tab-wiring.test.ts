@@ -5,7 +5,10 @@
 // does. Jest renders no page, so these tests read page.tsx with typescript, and each rule is shown to fail on
 // mutated(): the built page with one change. The browser check runs the lines. 3.3b hands the tab a box for the
 // lesson's recording, drawn in the launcher's place from the lesson's status, and keeps what the opener's draft save
-// came to, for the card a failed one leaves.
+// came to, for the card a failed one leaves. Since the owner's ask of 10 Dec (a trim for recorded video), the box's
+// ready recording is the Upload tab's ready box (frames E3 and C1 b), so it gets what U5 gets: the render the wizard
+// asked for, Edit video's opener with the editor's guard, E4's Try again and limit, Remove's lines and handlers, and
+// the one Captions area both tabs show.
 import { join } from "node:path";
 import * as ts from "typescript";
 import {
@@ -20,10 +23,19 @@ const STUDIO_PROPS = ["lessonId", "savedYoutube", "onOpen", "onReadyToLink", "on
 /** The Record tab's element: the props this task wires, as written, and none twice. */
 const studioOf = (source: Source) => tagged(wizardOf(source), source, "RecordStudio").map((element) =>
   Object.fromEntries(STUDIO_PROPS.map((name) => [name, attributesNamed(element, name, source).map((attribute) => writtenValue(attribute, source))])));
-/** The box for the lesson's recording (plan task 3.3b): the tab's frame from the status read, and the wizard's own handlers. */
-const BOX = "uploadOn ? (link) => recordTabVideo({ frame: recordTabFrame({ allowUploads, savedLesson: savedLesson !== null, card: recordCard, lesson: lessonEntry }), "
+/**
+ * The box for the lesson's recording (plan task 3.3b): the tab's frame from the status read, and the wizard's own handlers.
+ * Changed on purpose for the owner's ask of 10 Dec (a trim for recorded video): the box ended at onReload, which left the
+ * ready recording no Edit video, no new-version states, no Remove and no Captions area. It now also gets, as U5 does, the
+ * render the wizard asked for, the wizard's render time, the one Captions area, E4's limit and Try again, Edit video's
+ * opener, Remove's lines, Remove and Keep the video.
+ */
+const BOX = "uploadOn ? (link) => recordTabVideo({ frame: recordTabFrame({ allowUploads, savedLesson: savedLesson !== null, card: recordCard, lesson: lessonEntry, renderSince }), "
   + "link, draftMade, lessonPublished: wasPublished, keeps: video.keeps, busy: busy || tryingAgain, discarding, "
-  + "onRemove: (assetId) => void cancelUpload(assetId), onRetryDraft: () => void openRecorder(), onReload: () => void onReloadCourse?.() }) : undefined";
+  + "onRemove: (assetId) => void cancelUpload(assetId), onRetryDraft: () => void openRecorder(), onReload: () => void onReloadCourse?.(), "
+  + "now: Date.now(), captions: captionsArea, versionLimit, onTryVersionAgain: (assetId) => void tryVersionAgain(assetId), "
+  + "onEditVideo: (assetId) => setEditingAsset((open) => open ?? assetId), removing: removal === \"remove\" ? removingLines(uploadedVideo) : null, "
+  + "onRemoveVideo: () => void askRemove(), onKeepVideo: keepVideo }) : undefined";
 const STUDIO = {
   lessonId: ["uploadOn && allowUploads ? wizardLessonId : undefined"],
   savedYoutube: ["savedYoutubeVideo(savedLesson)"],
@@ -119,7 +131,9 @@ describe("the Record tab in the lesson wizard", () => {
     // card, a failed draft save would show only in the recorder; and without the read, no recording would show.
     expect(boxWith([["savedLesson: savedLesson !== null, card", "savedLesson: lesson !== null, card"]])).toBe(BOX.replace("savedLesson !== null, card", "lesson !== null, card"));
     expect(boxWith([["card: recordCard, lesson", "card: null, lesson"]])).toBe(BOX.replace("card: recordCard", "card: null"));
-    expect(boxWith([["card: recordCard, lesson: lessonEntry })", "card: recordCard, lesson: null })"]])).toBe(BOX.replace("lesson: lessonEntry })", "lesson: null })"));
+    // The piece holds renderSince since the box hands the frame the render the wizard asked for (the owner's ask of 10 Dec).
+    expect(boxWith([["card: recordCard, lesson: lessonEntry, renderSince })", "card: recordCard, lesson: null, renderSince })"]]))
+      .toBe(BOX.replace("lesson: lessonEntry, renderSince })", "lesson: null, renderSince })"));
     // Try again saves the draft again through the opener, which opens no tab; and Remove is 3.2d2's, so its DELETE goes
     // first and a refused one says why in the red line.
     expect(boxWith([["onRetryDraft: () => void openRecorder()", "onRetryDraft: () => { window.open(link.href); }"]]))
@@ -128,6 +142,32 @@ describe("the Record tab in the lesson wizard", () => {
       .toBe(BOX.replace("void cancelUpload(assetId)", "void uploads?.dismiss(assetId)"));
     // Remove and the card's Try again wait on the page's own busy, so neither runs beside a save or a pick.
     expect(boxWith([["busy: busy || tryingAgain, discarding", "busy: tryingAgain, discarding"]])).toBe(BOX.replace("busy: busy || tryingAgain", "busy: tryingAgain"));
+  });
+
+  it("the ready recording is handed what U5 is: Edit video's opener, E4's Try again and limit, Remove and the one Captions area", () => {
+    expect(studioOf(parsePage(PAGE)).map(({ box }) => box)).toEqual([[BOX]]);
+    const changes: readonly (readonly [from: string, to: string])[] = [
+      // Without the render the wizard asked for, E3 would wait for the next read after Save new version or E4's Try
+      // again, and the Failed card's Try again could be pressed twice.
+      ["card: recordCard, lesson: lessonEntry, renderSince })", "card: recordCard, lesson: lessonEntry })"],
+      // Without the opener the box draws no Edit video, the gap the owner met in the demo; without the editor's guard, a
+      // second Edit video under the open editor would send its cuts for another video.
+      ["onEditVideo: (assetId) => setEditingAsset((open) => open ?? assetId), ", ""],
+      ["setEditingAsset((open) => open ?? assetId), removing", "setEditingAsset(assetId), removing"],
+      // U6 g's Try again would process a failed first video again, not the version.
+      ["onTryVersionAgain: (assetId) => void tryVersionAgain(assetId)", "onTryVersionAgain: (assetId) => void tryAgain(assetId)"],
+      // With no lines the Record tab would still read Ready after Remove (board 3.3b-L1); for any mark it would stand in
+      // after a confirmed switch too, which has no Remove to undo.
+      ["removing: removal === \"remove\" ? removingLines(uploadedVideo) : null", "removing: null"],
+      ["removing: removal === \"remove\" ?", "removing: removal !== null ?"],
+      // A Remove that marks the save without asking, and a Keep the video that asks to remove it again.
+      ["onRemoveVideo: () => void askRemove()", "onRemoveVideo: () => setVideoRemoval(\"remove\")"],
+      ["onKeepVideo: keepVideo", "onKeepVideo: () => void askRemove()"],
+      // A recording's captions would be reached only from the Upload video tab, as before.
+      ["captions: captionsArea", "captions: null"],
+    ];
+    const boxWith = (from: string, to: string): string => studioOf(mutated(PAGE, [[from, to]]))[0].box[0];
+    expect(changes.map(([from, to]) => boxWith(from, to))).toEqual(changes.map(([from, to]) => BOX.replace(from, to)));
   });
 
   it("Record's switches to the link tab go through pickTab", () => {

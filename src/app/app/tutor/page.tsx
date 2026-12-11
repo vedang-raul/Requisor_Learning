@@ -2225,6 +2225,21 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   }
 
   const busy = saving || uploading || preparing;
+  // The Captions area for the ready video's box (plan task 5.1g), one element for both tabs that draw it: U5 on Upload
+  // video, and the ready recording on Record (C1 b). Its Remove asks C5's question through the wizard's own confirm box,
+  // as U5's Remove does: the words and the danger style come with the question.
+  const captionsArea = (
+    <LessonCaptions
+      lessonId={wizardLessonId}
+      live={lessonEntry?.status?.live ?? null}
+      readAt={lessonEntry?.sentAt ?? null}
+      now={Date.now()}
+      waiting={busy || tryingAgain || discarding}
+      confirmRemove={askRemoval}
+      onReload={() => void onReloadCourse?.()}
+      onEdit={(target) => setCaptionEdit((open) => open ?? target)}
+    />
+  );
   const checklist: { label: string; ok: boolean; optional?: boolean; waiting?: boolean; step: number }[] = [
     { label: "Title and description", ok: detailsOk, step: 0 },
     { ...video.row, ok: contentOk, step: 1 },
@@ -2399,11 +2414,15 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     onReadyToLink={() => pickTab("youtube")}
                     onVideoPosted={(videoId) => { setYoutubeId(videoId); pickTab("youtube"); }}
                     // With lecture video on, a box takes the launcher's place (plan task 3.3b): the lesson's recording as the
-                    // uploads provider last read it, the off state in an unsaved AI-draft course, or a failed draft's card.
+                    // uploads provider last read it, the off state in an unsaved AI-draft course, or a failed draft's card. A
+                    // ready recording gets what U5 gets on Upload video (frames E3 and C1 b), Edit video and Captions included.
                     box={uploadOn ? (link) => recordTabVideo({
-                      frame: recordTabFrame({ allowUploads, savedLesson: savedLesson !== null, card: recordCard, lesson: lessonEntry }),
+                      frame: recordTabFrame({ allowUploads, savedLesson: savedLesson !== null, card: recordCard, lesson: lessonEntry, renderSince }),
                       link, draftMade, lessonPublished: wasPublished, keeps: video.keeps, busy: busy || tryingAgain, discarding,
-                      onRemove: (assetId) => void cancelUpload(assetId), onRetryDraft: () => void openRecorder(), onReload: () => void onReloadCourse?.()
+                      onRemove: (assetId) => void cancelUpload(assetId), onRetryDraft: () => void openRecorder(), onReload: () => void onReloadCourse?.(),
+                      now: Date.now(), captions: captionsArea, versionLimit, onTryVersionAgain: (assetId) => void tryVersionAgain(assetId),
+                      onEditVideo: (assetId) => setEditingAsset((open) => open ?? assetId), removing: removal === "remove" ? removingLines(uploadedVideo) : null,
+                      onRemoveVideo: () => void askRemove(), onKeepVideo: keepVideo
                     }) : undefined}
                   />
                 )}
@@ -2415,20 +2434,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                     draftMade={draftMade}
                     lessonPublished={wasPublished}
                     keeps={video.keeps}
-                    // The Captions area for the ready video's box (plan task 5.1g). Its Remove asks C5's question through the wizard's
-                    // own confirm box, as U5's Remove does: the words and the danger style come with the question.
-                    captions={
-                      <LessonCaptions
-                        lessonId={wizardLessonId}
-                        live={lessonEntry?.status?.live ?? null}
-                        readAt={lessonEntry?.sentAt ?? null}
-                        now={Date.now()}
-                        waiting={busy || tryingAgain || discarding}
-                        confirmRemove={askRemoval}
-                        onReload={() => void onReloadCourse?.()}
-                        onEdit={(target) => setCaptionEdit((open) => open ?? target)}
-                      />
-                    }
+                    captions={captionsArea}
                     seconds={chosenSeconds}
                     versionLimit={versionLimit}
                     onTryVersionAgain={(assetId) => void tryVersionAgain(assetId)}

@@ -1,5 +1,5 @@
 // A new version of a lesson's live video, in the uploads controller (plan task E2d). Try again on a live video's
-// failed version, and Make the new version, are one POST each to the asset's renders route; a version that started
+// failed version, and Save new version, are one POST each to the asset's renders route; a version that started
 // is followed until a read sent since shows none being made, watched or not (uploads-store-versions.test.ts pins
 // that rule). Every lesson read answers the status the test shows, through the real status reader, so each live part
 // holds all eleven fields. The stand-ins are the controller tests' own, shared through fixtures/controller.ts, and
@@ -223,7 +223,7 @@ describe("a new version in the uploads controller (plan task E2d)", () => {
   });
 });
 
-describe("what Make the new version loads (plan task E2d)", () => {
+describe("what Save new version loads (plan task E2d)", () => {
   it("the controller never loads the span rules: makeVersion checks nothing in its body, so clips.ts stays out of every member's shell chunk", () => {
     const { files } = loadsFrom(join(SRC, "lib", "uploads", "uploads-controller.ts"));
     // The walk reaches the renders route's client, which names clips.ts for a type alone.

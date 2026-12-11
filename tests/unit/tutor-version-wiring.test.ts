@@ -56,9 +56,11 @@ const handedOf = (source: Source) => ({
     .flatMap((name) => attributesNamed(tab, name, source).map((attribute) => `${name}=${writtenValue(attribute, source)}`))),
   uses: usesIn(source, "versionLimit"),
 });
+// The uses changed on purpose for the owner's ask of 10 Dec (a trim for recorded video): the Record tab's box draws E4 for
+// a ready recording, so it is handed the same limit, first in the page (its Try again is tutor-record-tab-wiring.test.ts's).
 const HANDED = {
   props: ["onTryVersionAgain=(assetId) => void tryVersionAgain(assetId)", "versionLimit=versionLimit"],
-  uses: ["<UploadVideoTab versionLimit>: {versionLimit}"],
+  uses: ["<RecordStudio box>: versionLimit", "<UploadVideoTab versionLimit>: {versionLimit}"],
 };
 
 describe("Try again on a failed new version in the lesson wizard", () => {
@@ -93,6 +95,6 @@ describe("Try again on a failed new version in the lesson wizard", () => {
     expect(handedOf(mutated(PAGE, [[HANDLER, "onTryVersionAgain={(assetId) => void tryAgain(assetId)}"]])).props[0])
       .toBe("onTryVersionAgain=(assetId) => void tryAgain(assetId)");
     expect(handedOf(mutated(PAGE, [[HANDLER, "onTryVersionAgain={() => undefined}"]])).props[0]).toBe("onTryVersionAgain=() => undefined");
-    expect(handedOf(mutated(PAGE, [["versionLimit={versionLimit}", "versionLimit={null}"]]))).toEqual({ props: [HANDED.props[0], "versionLimit=null"], uses: [] });
+    expect(handedOf(mutated(PAGE, [["versionLimit={versionLimit}", "versionLimit={null}"]]))).toEqual({ props: [HANDED.props[0], "versionLimit=null"], uses: [HANDED.uses[0]] });
   });
 });

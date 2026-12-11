@@ -7,7 +7,11 @@
 // The middle dot, U+00B7, is written once as an escape, in DOT, and every other place uses DOT, so
 // the file stays ASCII. The Pauses group's state lines and Cut this part's limit line (P7) come from
 // the approved pauses states mock (Open Design project 'Requisor: removing pauses, the states (9 Dec)'),
-// each with its state there, and its ellipsis, U+2026, is written once as an escape, like DOT.
+// each with its state there, and its ellipsis, U+2026, is written once as an escape, like DOT. Since the
+// save mock of 11 Dec (Open Design project requisor-feedback-1211, editor-save.html) the make box's
+// heading, its sentence and its button are gone: the button is Save new version, in the save bar, whose
+// words and Cut this part's line for marks too close (S5) are quoted from that mock, each with its frame
+// and its line there.
 
 /** The mock's separator between the parts of a line. */
 export const DOT = " \u00b7 ";
@@ -23,9 +27,9 @@ export const EDITOR_WORDS = Object.freeze({
   quality: "This preview is lower quality. Learners see the video in full quality.", // 443
   playEdit: "Play the edit", // 446 (334)
   playOriginal: "Play the original", // 447
-  makeHeading: "Make the new version", // 450
-  makeText: "The new version is made from your original video with these cuts. Learners keep seeing the current version until it's ready.", // 451
-  make: "Make the new version", // 453
+  save: "Save new version", // S1, editor-save.html:564
+  saveWhy: "Trim, cut or remove pauses to make a new version.", // S1, editor-save.html:559
+  keepsNothing: "This edit keeps nothing. Bring back or undo a cut to make a new version.", // S1's notes, editor-save.html:715
   goBack: "Go back to the original", // 454
   limit: "You can make 10 new versions of this video a day.", // 456
   trim: "Trim", // 461 (348)
@@ -39,6 +43,7 @@ export const EDITOR_WORDS = Object.freeze({
   cutNew: "new", // 477
   selected: "Selected", // 328
   cutAtLimit: "Cutting this part would split the video into too many pieces. Bring back or undo a cut to make room.", // P7 (O6)
+  cutTooShort: "Play or drag to where the part ends and mark it again: a cut must be at least half a second long.", // S5, editor-save.html:1105
 });
 
 /** Frame E1's own words. Nothing draws them until the wave that builds frame E1. */
@@ -120,6 +125,12 @@ export function cutLinkLabel(link: "bringBack" | "undo", place: number): string 
 // "1 pause" or "14 pauses": the count with its word, the singular for 1.
 const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
+// "14 pauses cut" and "2 sections cut", each left out when it counts 0: the length line's parts and the summary's.
+const cutCounts = (pauses: number, sections: number): readonly string[] => [
+  ...(pauses > 0 ? [`${counted(pauses, "pause", "pauses")} cut`] : []),
+  ...(sections > 0 ? [`${counted(sections, "section", "sections")} cut`] : []),
+];
+
 /**
  * "New version runs 9:37 of the original 12:41, DOT, 14 pauses cut, DOT, 2 sections cut" for a
  * lesson (442) and "Edit runs 10:02 ..." for a take (332). A part that counts 0 is left out with
@@ -127,10 +138,18 @@ const counted = (count: number, one: string, many: string): string => `${count} 
  */
 export function lengthLine(source: "take" | "lesson", keptSeconds: number, originalSeconds: number, pauses: number, sections: number): string {
   const runs = source === "lesson" ? "New version runs" : "Edit runs";
-  const parts = [`${runs} ${editorClock(keptSeconds)} of the original ${editorClock(originalSeconds)}`];
-  if (pauses > 0) parts.push(`${counted(pauses, "pause", "pauses")} cut`);
-  if (sections > 0) parts.push(`${counted(sections, "section", "sections")} cut`);
-  return parts.join(DOT);
+  return [`${runs} ${editorClock(keptSeconds)} of the original ${editorClock(originalSeconds)}`, ...cutCounts(pauses, sections)].join(DOT);
+}
+
+/**
+ * The save bar's summary of what Save new version makes, in the order it reads: "Start 0:05, DOT, End
+ * 2:20, DOT, New length 2:15" (the save mock's S2, editor-save.html:740), with the pauses and the
+ * sections cut between, counted as the length line counts them: "Start 0:04, DOT, End 12:31, DOT, 14
+ * pauses cut, DOT, 2 sections cut, DOT, New length 9:37" (S2's notes, :811). A part that counts 0 is
+ * left out with its DOT; the times are the clock's whole seconds, as the length line's are.
+ */
+export function summaryLine(trimStart: number, trimEnd: number, pauses: number, sections: number, keptSeconds: number): string {
+  return [`Start ${editorClock(trimStart)}`, `End ${editorClock(trimEnd)}`, ...cutCounts(pauses, sections), `New length ${editorClock(keptSeconds)}`].join(DOT);
 }
 
 // The time cut pauses take away: each takes at least 0.25 s, so it reads at least 0:01, never 0:00,
