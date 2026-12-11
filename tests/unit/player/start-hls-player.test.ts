@@ -8,7 +8,7 @@
 // element plays HLS itself, it hands the element to Safari's own HLS instead, whose controller is
 // native-controller.test.ts's; the test of that hand-over uses native-video.ts's stand-in element.
 import { startHlsController, type Playback, type PlayerLink, type PlayerReport } from "@/lib/player/hls-controller";
-import { startHlsPlayer } from "@/lib/player/start-hls-player";
+import { startHlsPlayer, usesNativeHls } from "@/lib/player/start-hls-player";
 import { PLAYLIST_SRC, destroys, fakeHls, type Step } from "./fixtures/fake-hls";
 import { FakeNativeVideo } from "./fixtures/native-video";
 
@@ -216,5 +216,51 @@ describe("startHlsPlayer", () => {
     expect(destroys(steps)).toBe(1);
     expect(video.listening()).toEqual([]);
     expect(link.media).toBeNull();
+  });
+});
+
+// The one rule startHlsPlayer picks Safari's own HLS by, exposed so the control bar can ask it too:
+// its speeds stop at 2x where the phone's own player plays the video (bar-speeds.ts, the approved
+// mock's P7 b). It reads the same two facts startHlsPlayer reads, in the same order, and no user agent.
+describe("usesNativeHls", () => {
+  const cases: ReadonlyArray<readonly [hlsRuns: boolean, answer: string, native: boolean]> = [
+    [true, "", false],
+    [true, "maybe", false],
+    [true, "probably", false],
+    [false, "", false],
+    [false, "no", false],
+    [false, "maybe", true],
+    [false, "probably", true],
+  ];
+
+  it.each(cases)("where hls.js runs is %p and the element answers %p, says %p", (hlsRuns, answer, native) => {
+    const { Hls } = fakeHls({ supported: hlsRuns });
+    expect(usesNativeHls(Hls, fakeVideo(answer).element)).toBe(native);
+  });
+
+  // Desktop Safari and iPhones from iOS 17.1 answer "maybe" too, and keep hls.js.
+  it("asks the element about the playlist's type only where hls.js can't run, as startHlsPlayer does", () => {
+    const runs = fakeHls();
+    const desktop = fakeVideo("maybe");
+    usesNativeHls(runs.Hls, desktop.element);
+    expect({ steps: runs.steps, asked: desktop.asked }).toEqual({ steps: [["isSupported"]], asked: [] });
+    const cannot = fakeHls({ supported: false });
+    const phone = fakeVideo("maybe");
+    usesNativeHls(cannot.Hls, phone.element);
+    expect({ steps: cannot.steps, asked: phone.asked }).toEqual({ steps: [["isSupported"]], asked: [PLAYLIST_TYPE] });
+  });
+
+  // startHlsPlayer hands the element to Safari's own HLS exactly where the rule says so.
+  it("agrees with the controller startHlsPlayer starts", () => {
+    const native = new FakeNativeVideo({ answer: "maybe" });
+    const nativeHls = fakeHls({ supported: false });
+    expect(usesNativeHls(nativeHls.Hls, native.element)).toBe(true);
+    startHlsPlayer(nativeHls.Hls, native.element, START, fakeLink().link)?.();
+    expect(controller).not.toHaveBeenCalled();
+    const desktop = fakeVideo("maybe");
+    const { Hls } = fakeHls();
+    expect(usesNativeHls(Hls, desktop.element)).toBe(false);
+    startHlsPlayer(Hls, desktop.element, START, fakeLink().link)?.();
+    expect(controller).toHaveBeenCalledTimes(1);
   });
 });

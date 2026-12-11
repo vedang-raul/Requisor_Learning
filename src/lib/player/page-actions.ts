@@ -1,7 +1,9 @@
 // What the lesson player does to the page around the video (plan task 4.2.9): it leaves full
-// screen for a new version (D7), moves focus without scrolling (D16), reloads the page after an
-// error the boundary caught (D9), signs in again with a full page load (D13) and adds the render's
-// edit to the poster's path (D14). Each helper takes the document, element or window it acts on,
+// screen for a new version (D7), puts the whole player in full screen and takes it out again for
+// the learner's control bar (option B of the owner's mock of 11 Dec, P8), moves focus without
+// scrolling (D16), reloads the page after an error the boundary caught (D9), signs in again with a
+// full page load (D13) and adds the render's edit to the poster's path (D14). Each helper takes the
+// document, element or window it acts on,
 // so the tests hand it stand-ins: Jest runs in node, with no DOM. No React here, and nothing logs (D14).
 import { rememberAfterSignIn } from "@/lib/navigation/after-sign-in";
 import type { PlaybackSession } from "./playback-session";
@@ -16,6 +18,19 @@ type WebkitVideo = HTMLMediaElement & {
   readonly webkitPresentationMode?: string;
   webkitExitFullscreen(): void;
 };
+
+// The names for putting an element in full screen (option B of the owner's mock of 11 Dec, P8):
+// Safari before 16.4, and iPads, have only WebKit's call on an element, and an iPhone has neither,
+// only its video's own full screen, with the phone's own controls (P7's notes). Optional, since
+// browsers differ in which they have; an HTMLElement and an HTMLVideoElement fit them.
+type FullScreenFrame = { readonly requestFullscreen?: () => unknown; readonly webkitRequestFullscreen?: () => unknown };
+type PhoneVideo = { readonly webkitEnterFullscreen?: () => unknown };
+
+/** The parts of the document that say what is in full screen. The page's document fits it. */
+export type FullScreenDocument = Pick<Document, "fullscreenElement"> & { readonly webkitFullscreenElement?: Element | null };
+
+/** Where enterFullScreen asked for full screen: the whole player's frame, the video's own, or nowhere. */
+export type FullScreenEntry = "frame" | "video" | null;
 
 // WebKit's video flag is also true in picture-in-picture: it is the element's isFullscreen(), which
 // counts that window as a full screen mode, and the element's exit closes it too (WebKit's
@@ -66,6 +81,45 @@ export function leaveFullscreen(doc: Document, media: HTMLMediaElement | null): 
   else if (video?.webkitDisplayingFullscreen && !inPictureInPicture(video)) quietly(() => video.webkitExitFullscreen());
   else return false;
   return true;
+}
+
+/** The element the document shows in full screen: the standard name's, else WebKit's, which Safari before 16.4 alone has, else none. */
+export function fullScreenElement(doc: FullScreenDocument): Element | null {
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+/** Whether the very element given is the one the document shows in full screen; never for no element. */
+export function isFullScreen(doc: FullScreenDocument, element: unknown): boolean {
+  return element !== null && element !== undefined && fullScreenElement(doc) === element;
+}
+
+/**
+ * Puts the whole player in full screen (option B, P8): its frame, not the video, so our bar and our
+ * note show there, through the standard call or WebKit's. Where the frame can't go full screen, as
+ * on an iPhone, it opens the video's own full screen instead, which shows the phone's own controls.
+ * Each call is made on its own element, inside quietly, so a refusal, thrown or rejected, leaves the
+ * page as it is. Says where it asked, or null where it could ask nowhere.
+ */
+export function enterFullScreen(frame: FullScreenFrame | null, video: PhoneVideo | null): FullScreenEntry {
+  const request = frame?.requestFullscreen ?? frame?.webkitRequestFullscreen;
+  if (typeof request === "function") {
+    quietly(() => request.call(frame));
+    return "frame";
+  }
+  const own = video?.webkitEnterFullscreen;
+  if (typeof own !== "function") return null;
+  quietly(() => own.call(video));
+  return "video";
+}
+
+/**
+ * The bar's full-screen button and the F key (P8): leaves full screen while the whole player's
+ * frame is in it, through the name that reports it, and otherwise puts the player there. The video's
+ * own full screen on an iPhone shows the phone's own controls, which leave it themselves.
+ */
+export function toggleFullScreen(doc: Document, frame: FullScreenFrame | null, video: PhoneVideo | null): void {
+  if (isFullScreen(doc, frame)) leaveFullscreen(doc, null);
+  else enterFullScreen(frame, video);
 }
 
 /**

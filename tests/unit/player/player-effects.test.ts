@@ -191,9 +191,11 @@ type PageSettings = {
   /**
    * What reports full screen: the document, through the standard names, or only through WebKit's,
    * as Safari before 16.4 does ("webkit"), or only the video, as iPhone's own video full screen does
-   * (D7), or nothing, when the player is watched in the page.
+   * (D7), or nothing, when the player is watched in the page. "frame" and "webkitFrame": the
+   * document shows the whole player's frame, as the learner's control bar puts it there (option B
+   * of the owner's mock of 11 Dec, P8), through either name.
    */
-  readonly screen?: "document" | "webkit" | "video" | "none";
+  readonly screen?: "document" | "webkit" | "video" | "none" | "frame" | "webkitFrame";
   /** Where focus is: on the page's body, nowhere, on a button or on the video. */
   readonly focus?: "body" | "nowhere" | "button" | "video";
 };
@@ -215,11 +217,12 @@ function fakePage({ screen = "document", focus = "body" }: PageSettings = {}): P
     },
   };
   const body = { nodeName: "BODY" };
+  const frame = focusable("frame");
   const doc = {
     body,
     activeElement: { body, nowhere: null, button: focusable("button"), video }[focus],
-    fullscreenElement: screen === "document" ? video : null,
-    webkitFullscreenElement: screen === "webkit" ? video : null,
+    fullscreenElement: screen === "document" ? video : screen === "frame" ? frame : null,
+    webkitFullscreenElement: screen === "webkit" ? video : screen === "webkitFrame" ? frame : null,
     exitFullscreen: (): Promise<void> => {
       log.push("document.exitFullscreen");
       return Promise.resolve();
@@ -228,7 +231,7 @@ function fakePage({ screen = "document", focus = "body" }: PageSettings = {}): P
       log.push("document.webkitExitFullscreen");
     },
   };
-  return { doc: doc as unknown as Document, video: video as unknown as HTMLMediaElement, frame: focusable("frame"), log };
+  return { doc: doc as unknown as Document, video: video as unknown as HTMLMediaElement, frame, log };
 }
 
 const FOCUSED_VIDEO = 'video.focus({"preventScroll":true})';
@@ -636,6 +639,22 @@ describe("exitFullscreenFor", () => {
     const button = fakePage({ screen: "none", focus: "button" });
     exitFullscreenFor({ count: 1, doc: button.doc, link: { media: button.video }, frame: button.frame });
     expect(button.log).toEqual([]);
+  });
+
+  // Changed on purpose for the owner's mock of 11 Dec, option B (P8, and the approved default "the
+  // player stays in full screen when the tutor replaces the video"): in the whole player's full
+  // screen the note shows over the picture, so a new version leaves the learner there, and moves no
+  // focus. The video's own full screen, as an iPhone's or the editors' browser controls give, still
+  // leaves (above): the note can't show there.
+  it("stays in the whole player's full screen, where the note shows over the picture", () => {
+    for (const screen of ["frame", "webkitFrame"] as const) {
+      for (const focus of ["body", "nowhere", "button"] as const) {
+        const page = fakePage({ screen, focus });
+        exitFullscreenFor({ count: 1, doc: page.doc, link: { media: page.video }, frame: page.frame });
+        exitFullscreenFor({ count: 2, doc: page.doc, link: { media: null }, frame: page.frame });
+        expect(page.log).toEqual([]);
+      }
+    }
   });
 
   // As Dismiss does (task 4.2.14): with no video, the frame takes focus, so it isn't left on the page.

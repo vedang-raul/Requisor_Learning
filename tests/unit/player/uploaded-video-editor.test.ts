@@ -57,7 +57,7 @@ jest.mock("react", () => {
 jest.mock("@/lib/player/player-effects", () => {
   const actual = jest.requireActual<typeof import("@/lib/player/player-effects")>("@/lib/player/player-effects");
   const cleanup = (): (() => void) => () => undefined;
-  const stubs = ["runSessionRequest", "scheduleRenewal", "watchVisibility", "scheduleSlowLine", "startReread", "exitFullscreenFor"];
+  const stubs = ["runSessionRequest", "scheduleRenewal", "watchVisibility", "scheduleSlowLine", "startReread", "exitFullscreenFor", "watchFullScreen"];
   return { ...actual, ...Object.fromEntries(stubs.map((name) => [name, jest.fn(cleanup)])), noteMediaChange: jest.fn(actual.noteMediaChange) };
 });
 
@@ -90,6 +90,8 @@ const TITLE = "Week 1: Welcome";
 const MEDIA: LessonMedia = Object.freeze({ status: "ready", hasCaptions: false });
 const PROPS: Props = { lessonId: LESSON_ID, title: TITLE, media: MEDIA };
 const POSTER_NOW = `${POSTER}?v=${EDIT}`;
+// The YouTube frame's look (video-embed.tsx), as the editor's frame has it.
+const FRAME = "overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-soft";
 // The editor's preview track: a Blob URL of the edits as typed.
 const PREVIEW: SessionCaption = Object.freeze({ language: "en", label: "English", src: "blob:http://localhost:3000/0b0e5d4c-7a1f-4a57-9c1e-2f6d3b8a9c10" });
 
@@ -229,9 +231,37 @@ describe("UploadedVideo in the caption editor", () => {
     expect(player.preview).toBeNull();
   });
 
-  it("a learner's page still hands the player five props", () => {
+  // Changed on purpose for the owner's mock of 11 Dec, option B: a learner's player now gets a sixth
+  // prop, the bar, which the editor's never does (the test above, and the ones below).
+  it("a learner's page hands the player six props: the session's five and its control bar", () => {
     mount(readyWithCaptions());
-    expect(Object.keys(playerOf(renderOnce().tree)).sort()).toEqual(["captions", "link", "playback", "poster", "title"]);
+    expect(Object.keys(playerOf(renderOnce().tree)).sort()).toEqual(["bar", "captions", "link", "playback", "poster", "title"]);
+  });
+
+  it("a learner's bar is covered exactly while the loading or error look covers the picture", () => {
+    const states: ReadonlyArray<readonly [PlayerState, boolean]> = [
+      [readyWithCaptions(), false],
+      [watching(), false],
+      [run(initialPlayerState(), answer(1, okAt(OPENED))), true],
+      [run(readyWithCaptions(), report({ kind: "play" })), true],
+      [rereadingWithSession(), true],
+      [run(readyWithCaptions(), report({ kind: "unsupported" })), true],
+    ];
+    const covered = states.map(([state]) => {
+      mount(state);
+      return playerOf(renderOnce().tree).bar;
+    });
+    // Changed on purpose for option B's full screen (P8): the bar also hears whether the whole player is in it, and gets the frame.
+    expect(covered).toStrictEqual(states.map(([, isCovered]) => ({ covered: isCovered, fullScreen: false, frame: { current: null } })));
+  });
+
+  it("the editor's player gets no bar, and its frame keeps no room for one; a learner's frame keeps the bar's room", () => {
+    mount(readyWithCaptions());
+    const frameOf = (tree: ReactNode): AnyElement => elementsIn(tree).filter(({ props }) => props.tabIndex === -1)[0];
+    const editor = renderOnce(editing()).tree;
+    expect("bar" in playerOf(editor)).toBe(false);
+    expect(frameOf(editor).props.className).toBe(FRAME);
+    expect(frameOf(renderOnce().tree).props.className).toBe(`${FRAME} pb-[76px] sm:pb-16`);
   });
 
   // The tutor page answers the catalog's event by loading its courses, and remounts the open course
@@ -251,7 +281,8 @@ describe("UploadedVideo in the caption editor", () => {
     mount(watching());
     const learner = renderOnce();
     const editor = renderOnce(editing());
-    expect([learner.effects.length, editor.effects.length]).toEqual([9, 9]);
+    // Changed on purpose for option B's full screen (P8): a tenth effect watches the page's full screen, in the editor too.
+    expect([learner.effects.length, editor.effects.length]).toEqual([10, 10]);
     expect(editor.effects.filter(({ deps }, index) => rerunsFor(learner.effects[index].deps, deps))).toEqual([]);
     expect(boundaryOf(editor.tree).key).toBe(boundaryOf(learner.tree).key);
     expect(only(editor.tree, LazyHlsPlayer).key).toBe(only(learner.tree, LazyHlsPlayer).key);

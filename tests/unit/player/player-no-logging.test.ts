@@ -135,8 +135,11 @@ describe("the player's files", () => {
     sources = playerFiles().map((file) => parse(shown(file), readFileSync(file, "utf8")));
   });
 
-  // A folder or file the scan missed would pass every rule below by having nothing in it.
-  it("reads both player folders and both components", () => {
+  // A folder or file the scan missed would pass every rule below by having nothing in it. Since the
+  // owner's mock of 11 Dec (option B), the learner's control bar is the player's code too, so its
+  // folder is read with the other two; this test's name said "both player folders" before.
+  it("reads every player folder, the control bar's included, and both components", () => {
+    expect(PLAYER_FOLDERS.map(shown)).toContain("src/components/lesson/player-bar");
     const read = sources.map(({ fileName }) => fileName);
     const unread = [...PLAYER_FOLDERS, ...PLAYER_FILES].map(shown)
       .filter((path) => !read.some((name) => name === path || name.startsWith(`${path}/`)));

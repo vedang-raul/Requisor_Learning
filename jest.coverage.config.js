@@ -5,12 +5,14 @@
 // by hand, since a server render in node runs neither, and on each file in the uploaded video's
 // folder (src/components/lesson/uploaded-video, from plan task 4.2.10): Jest's glob expands the
 // braces in *.{ts,tsx}, so a .ts file there, such as the hook task 4.2.16 adds, is held as well as
-// the components. Each key is a glob because Jest checks a glob's floor against every file it
-// matches, but a folder's floor only once, against the folder's total, where a weak file can hide
-// behind strong ones. A file of types only, such as types.ts, compiles to no code that maps back
-// to it, so the report leaves it out and the floor never checks it. The floors live here rather
-// than in package.json because Jest fails any --coverage run that loads no file a key matches,
-// which would break a coverage run of a single unrelated test.
+// the components. The learner's control bar's folder (src/components/lesson/player-bar, the
+// owner's mock of 11 Dec, option B) is held the same way. Each key is a glob because Jest checks a
+// glob's floor against every file it matches, but a folder's floor only once, against the
+// folder's total, where a weak file can hide behind strong ones. A file of types only, such as
+// types.ts, compiles to no code that maps back to it, so the report leaves it out and the floor
+// never checks it. The floors live here rather than in package.json because Jest fails any
+// --coverage run that loads no file a key matches, which would break a coverage run of a single
+// unrelated test.
 //
 // The captions code has floors of its own (plan Q9, decision 32), set a little under today's
 // numbers so it cannot quietly lose its tests: 98% on each captions helper (src/lib/captions) and
@@ -32,6 +34,7 @@ module.exports = {
     "./src/lib/player/**/*.ts": FLOOR,
     "./src/components/lesson/*hls-player.tsx": FLOOR,
     "./src/components/lesson/uploaded-video/*.{ts,tsx}": FLOOR,
+    "./src/components/lesson/player-bar/*.{ts,tsx}": FLOOR,
     "./src/lib/captions/**/*.ts": CAPTIONS_FLOOR,
     "./src/components/tutor/*caption*.tsx": CAPTION_COMPONENTS_FLOOR,
   },

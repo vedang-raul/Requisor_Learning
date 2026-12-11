@@ -8,8 +8,15 @@
 // (player-effects.ts), and the buttons do what D9, D13 and D16 say. Nothing here decides anything
 // about playback, and nothing logs (D14). For the caption editor (plan task 5.2c) it hands the
 // player the editor's handle and preview track, and a refused session then reloads nothing on the page.
+// A learner's player gets our control bar in place of the browser's controls (the owner's mock of
+// 11 Dec, option B), told whether the overlay covers the picture, and the frame keeps the bar's
+// room under the picture from the start; the editor's keeps the browser's controls. The bar puts
+// the frame in full screen, the whole player (P8): the frame then fills the screen, the bar sits
+// over the picture, the note shows over the picture rather than under it, and a new version leaves
+// the learner there (exitFullscreenFor). An eighth effect tells the reducer of each change.
 import { useEffect, useReducer, useRef } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
+import { BAR_ROOM } from "@/components/lesson/player-bar/bar-room";
 import type { LessonMedia } from "@/lib/courses/lesson-video-mask";
 import type { Playback, PlayerLink, PlayerReport } from "@/lib/player/hls-controller";
 import { focusQuietly, reloadPage, signInAgain } from "@/lib/player/page-actions";
@@ -21,6 +28,7 @@ import {
   scheduleRenewal,
   scheduleSlowLine,
   startReread,
+  watchFullScreen,
   watchVisibility,
   type ReadClock,
   type TimerFns,
@@ -54,7 +62,27 @@ type UploadedVideoProps = {
 };
 
 // The YouTube frame's look (video-embed.tsx). It is always rendered, so Try again can focus it (D16).
+// A learner's keeps the room the control bar takes under the picture, so nothing jumps when it comes.
 const FRAME = "overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-soft";
+const LEARNER_FRAME = `${FRAME} ${BAR_ROOM}`;
+// P8: the whole screen is the player. The browser's own rules for an element in full screen make
+// the frame fixed over the whole screen; these take the page's edge, corners, shadow and the bar's
+// room away, and the aspect box and the wrapper fill it, so the picture is letterboxed in it.
+const FULL_SCREEN_FRAME = "h-full w-full overflow-hidden bg-black";
+const BOX = "relative aspect-video w-full";
+const FULL_SCREEN_BOX = "relative h-full w-full";
+
+/** The frame's look: the whole screen in full screen; else the editor's, or a learner's with the bar's room. */
+function frameLook(fullScreen: boolean, editor: boolean): string {
+  if (fullScreen) return FULL_SCREEN_FRAME;
+  return editor ? FRAME : LEARNER_FRAME;
+}
+
+/** The box around the video: invisible during an error (D5), and filling the screen in full screen. */
+function wrapperLook(hidden: boolean, fullScreen: boolean): string | undefined {
+  if (fullScreen) return hidden ? "invisible h-full" : "h-full";
+  return hidden ? "invisible" : undefined;
+}
 
 /** The one place the player reads the real clocks, afresh for each action as it happens (D2). */
 const now: ReadClock = () => ({ wall: Date.now(), mono: performance.now() });
@@ -73,7 +101,7 @@ const NO_PAGE: Pick<EventTarget, "dispatchEvent"> = Object.freeze({ dispatchEven
 
 export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, editor }: UploadedVideoProps) {
   const [state, dispatch] = useReducer(playerReducer, undefined, initialPlayerState);
-  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback } = state;
+  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback, fullScreen } = state;
   const view = viewOf(state);
   const frame = useRef<HTMLDivElement>(null);
   // The refusal startReread last handled, kept across renders, so a re-run never re-reads twice (D12).
@@ -109,6 +137,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
   useEffect(() => startReread({ rereadOf, handled, win: editor === undefined ? window : NO_PAGE, now, onRefused: () => onRefusedRef.current?.(), ...windowTimers(), dispatch }), [rereadOf]);
   useEffect(() => noteMediaChange({ dispatch }), [media]);
   useEffect(() => exitFullscreenFor({ count: fullscreenExits, doc: document, link: link.current, frame: frame.current }), [fullscreenExits]);
+  useEffect(() => watchFullScreen({ doc: document, frame: frame.current, dispatch }), []);
 
   // After an error the boundary caught, only a page load can retry the player (D9). Otherwise a new
   // session and a remount, and focus goes to the frame, since the button that had it goes (D16).
@@ -127,16 +156,24 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
   };
 
   // While an error shows, the box around the video is invisible, which takes the video and its
-  // controls out of the tab order without unmounting them (D5). The overlay covers it.
+  // controls out of the tab order without unmounting them (D5). The overlay covers it. In the whole
+  // player's full screen the note sits in the frame, over the picture, and none shows under it (P8).
   return (
     <div>
-      <div ref={frame} tabIndex={-1} className={FRAME}>
-        <div className="relative aspect-video w-full">
-          <div className={view.videoHidden ? "invisible" : undefined}>
+      <div ref={frame} tabIndex={-1} className={frameLook(fullScreen, editor !== undefined)}>
+        <div className={fullScreen ? FULL_SCREEN_BOX : BOX}>
+          <div className={wrapperLook(view.videoHidden, fullScreen)}>
             {view.showPlayer ? (
               <PlayerErrorBoundary key={mountKey} onCatch={() => dispatch({ type: "caught" })}>
                 {editor === undefined ? (
-                  <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} />
+                  <LazyHlsPlayer
+                    playback={playback}
+                    link={link.current}
+                    poster={view.poster}
+                    title={title}
+                    captions={view.captions}
+                    bar={{ covered: view.overlay.kind !== "none", fullScreen, frame }}
+                  />
                 ) : (
                   <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} preview={editor.preview} videoHandle={editor.handle} />
                 )}
@@ -147,8 +184,9 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
           </div>
           <VideoOverlay view={view.overlay} onTryAgain={tryAgain} onSignIn={() => signInAgain(window)} />
         </div>
+        {fullScreen ? <VideoNote message={view.note} onDismiss={dismiss} overPicture /> : null}
       </div>
-      <VideoNote message={view.note} onDismiss={dismiss} className="mt-3" />
+      {fullScreen ? null : <VideoNote message={view.note} onDismiss={dismiss} className="mt-3" />}
     </div>
   );
 }

@@ -9,9 +9,10 @@
 // the session's caption tracks. Since E1, a session that keeps its version and brings another edit
 // is the tutor's edit of the same video: the player carries on and shows the edit's note (decision
 // 24). Since E2f-1, an eager player, the editor's preview, loads its first session at once, paused
-// at 0, through a carry from EAGER_CARRY. It runs in the browser, Safari 15 included (package.json's
-// browserslist): no lookbehind, no regex v flag, and none of .at, findLast, toSorted, Object.hasOwn
-// or isWellFormed.
+// at 0, through a carry from EAGER_CARRY. Since the owner's mock of 11 Dec (option B, P8), it keeps
+// whether the whole player is in full screen, as the page reports it. It runs in the browser,
+// Safari 15 included (package.json's browserslist): no lookbehind, no regex v flag, and none of .at,
+// findLast, toSorted, Object.hasOwn or isWellFormed.
 import type { Carry, Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -91,12 +92,22 @@ export type PlayerState = {
    * session that keeps the version and brings another edit, until Dismiss or a new version.
    */
   readonly editedNote: boolean;
-  /** How many new versions have taken the page out of full screen (D7); the container acts on each. */
+  /**
+   * How many new versions have asked to take the page out of full screen (D7); the container acts on
+   * each, and leaves the whole player's own full screen as it is, where the note shows over the
+   * picture (option B of the owner's mock of 11 Dec, P8; exitFullscreenFor).
+   */
   readonly fullscreenExits: number;
   /** The error boundary's key: Try again remounts the boundary and the video (D5). */
   readonly mountKey: number;
   /** Whether the first session loads at once, paused at 0 (EAGER_CARRY). Set at the start and never changed. */
   readonly eager: boolean;
+  /**
+   * Whether the whole player, its frame, is in full screen, as the page last said (option B of the
+   * owner's mock of 11 Dec, P8): the container then lays the picture, the bar and the note out over
+   * the whole screen.
+   */
+  readonly fullScreen: boolean;
 };
 
 /**
@@ -105,13 +116,15 @@ export type PlayerState = {
  * playback its instance was started with, and tick the renewal timer or the tab coming back. slow
  * comes 10 s into a loading phase, rereadTimeout 15 s into a re-read, and mediaChanged with a fresh
  * media object for the lesson; retry is Try again, caught the error boundary's catch, and dismiss
- * the note's Dismiss.
+ * the note's Dismiss. fullScreen is the page's news that the whole player went into full screen or
+ * came out of it, by the bar's button, F, Escape or the browser's own exit (option B, P8).
  */
 export type PlayerAction =
   | { readonly type: "session"; readonly id: number; readonly result: SessionResult; readonly at: ClockReading }
   | { readonly type: "player"; readonly report: PlayerReport; readonly from: Playback; readonly at: ClockReading }
   | { readonly type: "tick"; readonly at: ClockReading }
-  | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" };
+  | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" }
+  | { readonly type: "fullScreen"; readonly on: boolean };
 
 /** What the container renders for a state. */
 export type PlayerView = {
@@ -373,6 +386,7 @@ export function initialPlayerState(start: PlayerStart = NOT_EAGER): PlayerState 
     fullscreenExits: 0,
     mountKey: 0,
     eager: start.eager === true,
+    fullScreen: false,
   };
 }
 
@@ -397,6 +411,8 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
     case "dismiss":
       // Both notes: only one shows at a time, and the other must not come up in its place.
       return update(state, { updatedNote: false, editedNote: false });
+    case "fullScreen":
+      return update(state, { fullScreen: action.on });
   }
 }
 

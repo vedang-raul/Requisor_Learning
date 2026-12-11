@@ -267,9 +267,11 @@ const isAbort = (error: unknown): boolean => isFields(error) && error.name === "
  * no cleanup before it, sets the speed back to the default: hls.js 1.7.4's own recoverMediaError
  * detaches and re-attaches the element (src/hls.ts:699-715), and hls.js calls it by itself on a
  * non-fatal error whose MediaSource needs a reset (error-controller.ts:252-257 and 497-500), which
- * the player doesn't act on.
+ * the player doesn't act on. So the learner's control bar sets every speed through this one
+ * (pickSpeed and watchBarMedia, bar-media.ts and bar-effects.ts), on Safari's own path too, whose
+ * controller has the same two steps.
  */
-function setSpeed(media: HTMLMediaElement, rate: number): void {
+export function setSpeed(media: Pick<HTMLMediaElement, "playbackRate" | "defaultPlaybackRate">, rate: number): void {
   media.playbackRate = rate;
   keepSpeedAsDefault(media);
 }
@@ -283,7 +285,7 @@ function setSpeed(media: HTMLMediaElement, rate: number): void {
  * default, which would hold the next source still, nor a speed below 0. An element that won't take
  * the default is left as it is, and the carry, the recovery or the cleanup goes on.
  */
-function keepSpeedAsDefault(media: HTMLMediaElement): void {
+function keepSpeedAsDefault(media: Pick<HTMLMediaElement, "playbackRate" | "defaultPlaybackRate">): void {
   try {
     const rate = media.playbackRate;
     if (Number.isFinite(rate) && rate > 0) media.defaultPlaybackRate = rate;

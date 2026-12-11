@@ -1,4 +1,6 @@
-// The lecture video player's markup (plan tasks 4.1, 4.2.8 and 5.1d), from the real component.
+// The lecture video player's markup (plan tasks 4.1, 4.2.8 and 5.1d), from the real component, as
+// the tutor's editors render it, with no bar: the browser's own controls. A learner's page passes a
+// bar since the owner's mock of 11 Dec (option B), and hls-player-bar.test.ts pins that player.
 // Jest runs in node, with no DOM, so this renders it to HTML as a server would, where effects never
 // run: hls-player-effect.test.ts runs the effect by hand, start-hls-player.test.ts tests what it
 // starts, and player-boundary.test.ts holds it to its form. React running the effect, and real

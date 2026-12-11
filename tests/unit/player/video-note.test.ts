@@ -2,7 +2,8 @@
 // D16), from the real component. Jest runs in node, with no DOM, so the markup comes from
 // renderToStaticMarkup, which drops event handlers: to fire Dismiss, a test calls the component as
 // a function and walks the elements it returns. The look is the mock's (player.html 132-133 and
-// 307-308); how screen readers announce it first shows in a browser, in task 4.2.17.
+// 307-308); how screen readers announce it first shows in a browser, in task 4.2.17. In the whole
+// player's full screen it sits over the picture instead (the owner's mock of 11 Dec, option B, P8).
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -19,11 +20,17 @@ type Clickable = ReactElement<{ readonly onClick: (event?: unknown) => void }>;
 const ignore = (): void => undefined;
 const render = (message: string | null, className?: string): string =>
   renderToStaticMarkup(createElement(VideoNote, { message, onDismiss: ignore, className }));
+const renderOver = (message: string | null): string => renderToStaticMarkup(createElement(VideoNote, { message, onDismiss: ignore, overPicture: true }));
 
 // The three notes the player shows: P5 under a replaced video, P6 b under one the tutor edited,
 // and P7 above a lesson that changed.
 const MESSAGES: readonly string[] = [PLAYER_WORDS.videoUpdated, PLAYER_WORDS.videoEdited, PLAYER_WORDS.lessonUpdated];
 const NOTE_LOOK = "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-primary/20 bg-primary/5 px-3 py-2.5 text-sm text-zinc-800";
+// P8 of the owner's mock of 11 Dec (player-controls.html, option B, .fsnote): over the picture, above
+// the bar, 24 px from the left and 100 px from the bottom, at most 640 px wide and never past the
+// screen's right edge, in a dark box at 88%, white words, marked for the high-contrast rules.
+const OVER_PICTURE_LOOK = "absolute bottom-[100px] left-6 z-10 flex max-w-[min(640px,calc(100%-48px))] items-center gap-2.5"
+  + " rounded-[14px] bg-zinc-950/[.88] py-1.5 pl-3.5 pr-1.5 text-sm text-white on-dark";
 
 const visibleText = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const classesIn = (attributes: string): readonly string[] => /\bclass="([^"]*)"/.exec(attributes)?.[1].split(" ") ?? [];
@@ -105,6 +112,32 @@ describe("VideoNote", () => {
       ];
     });
     expect(places).toEqual([null, ...MESSAGES].map(() => ["div", null, 3, ["p", null, "status"]]));
+  });
+
+  describe("over the picture, in the whole player's full screen (P8)", () => {
+    it("draws P8's dark box, with the icon in the theme's colour and Dismiss in white with a light edge", () => {
+      for (const message of MESSAGES) {
+        const html = renderOver(message);
+        expect(classesIn(/^<div([^>]*)>/.exec(html)?.[1] ?? "").join(" ")).toBe(OVER_PICTURE_LOOK);
+        expect(visibleText(html)).toBe(`${message} ${PLAYER_WORDS.dismiss}`);
+        expect(statusOf(html)).toEqual({ classes: ["flex-[1_1_140px]"], inner: message });
+        expect(classesIn(/<svg([^>]*)>/.exec(html)?.[1] ?? "")).toEqual(["lucide", "lucide-info", "h-4", "w-4", "flex-none", "text-primary"]);
+        const button = classesIn(/<button([^>]*)>/.exec(html)?.[1] ?? "");
+        expect(button).toEqual(expect.arrayContaining(["text-white", "border", "border-white/35", "hover:bg-white/10", "hover:text-white", "h-8", "ml-auto"]));
+        expect(button).not.toEqual(expect.arrayContaining(["text-zinc-700"]));
+      }
+    });
+
+    it("takes no space without a message, and keeps the status element where it is, Dismiss outside it", () => {
+      expect([renderOver(null), renderOver("")]).toEqual(['<div><p role="status"></p></div>', '<div><p role="status"></p></div>']);
+      const html = renderOver(PLAYER_WORDS.videoEdited);
+      expect(html.indexOf("<button")).toBeGreaterThan(html.indexOf("</p>"));
+      const onDismiss = jest.fn();
+      const [button] = elementsIn(VideoNote({ message: PLAYER_WORDS.videoEdited, onDismiss, overPicture: true }))
+        .filter((element): element is Clickable => element.type === Button);
+      button.props.onClick({ type: "click" });
+      expect(onDismiss.mock.calls).toEqual([[]]);
+    });
   });
 
   it("renders without a word on the console", () => {

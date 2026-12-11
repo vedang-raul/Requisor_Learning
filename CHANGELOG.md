@@ -54,8 +54,8 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   remembers its trim, cuts and pauses, so opening the editor on it again shows its pauses as
   pauses, not as section cuts. No database change.
 - **Lecture video in lessons** (learners, only while `MEDIA_PIPELINE` is on, and in no production
-  build for now): a lesson's uploaded video now plays in the lesson page with the browser's own
-  controls, and finishing it completes the lesson as a YouTube video does. If the video is
+  build for now): a lesson's uploaded video now plays in the lesson page with our own control bar
+  (below), and finishing it completes the lesson as a YouTube video does. If the video is
   replaced while someone watches, it goes back to the beginning, paused, with the note "This video
   was updated, so it starts from the beginning."; if the tutor edits the video while someone
   watches, it carries on at the same moment with the note "The tutor edited this video, so some
@@ -64,9 +64,41 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   refusal, and they don't come within 20 seconds, it shows that message instead of spinning for
   ever; if it can no longer play because the lesson itself changed, it shows what the lesson is
   now, with the note "This lesson was updated." above a YouTube video, reading or code lesson. On
-  iPhones older than iOS 17.1 it plays in Safari's own player. With `MEDIA_PIPELINE` off, and in
+  iPhones older than iOS 17.1 Safari plays it itself, and full screen opens the phone's own player.
+  With `MEDIA_PIPELINE` off, and in
   any production build for now, such a lesson says videos aren't available right now. No
   database change.
+- **Our own control bar for lecture video** (learners, only while `MEDIA_PIPELINE` is on, and in no
+  production build for now): a lesson's uploaded or recorded video now has our own control bar
+  under the picture in place of the browser's controls; the tutor's caption editor and editing
+  preview keep the browser's controls. The bar has play and pause, back and forward 10 seconds, a
+  seek bar, the time (3:12 / 41:05, and 0:00 before the first play), mute and volume, captions, a
+  speed menu from 0.75x to 3x, picture in picture and full screen. Before the first play our own
+  Play button sits over the poster, with no loading ring. The captions menu lists Off and each of
+  the video's caption languages; captions start off, as before, and the choice stays while the
+  player renews its link. Picture in picture shows only where the browser offers it (Chrome, Edge
+  and Safari; Firefox shows its own), and not on a phone held upright. Full screen now puts the
+  whole player in full screen, so the bar, the loading and error messages and the notes show there
+  too: the bar sits over the picture and hides 3 seconds after the mouse stops while the video
+  plays, but never while it is paused, a menu is open or keyboard focus is in the bar, and on a
+  phone or tablet a tap while it is hidden only brings it back, without pausing the video. When
+  the tutor replaces or edits the video, a learner in full screen stays there and the note shows
+  over the picture (an iPhone's own full-screen player still closes for a replaced video). On an
+  iPhone, full screen opens the phone's own player. The speed a learner
+  picks carries on to the next lesson in the same browser; on iPhones below iOS 17.1 the speeds
+  stop at 2x. While the player has focus, Space or K plays and pauses, also just after a click on
+  one of the bar's buttons (Space presses a button only when the keyboard put the focus on it);
+  J and L or the left and right arrows go back and forward 10 seconds; the > and < keys change
+  the speed; M mutes, C turns captions on or off and F switches full screen; a key held with Ctrl,
+  Alt or Cmd is left to the app. The keys keep working after our Play over the poster is pressed,
+  also with K or Space, and after the bar hides in full screen. Every control shows keyboard focus
+  as a white ring, which stands out on any university's colours; the seek bar is easier to hit on
+  a touch screen; and while the seek bar has the focus, the time a screen reader hears from it
+  changes only when the video jumps, starts or stops, not every second, while a screen reader that
+  reaches it without moving the focus there, as VoiceOver on an iPhone does, hears the current
+  time. On a phone held upright the bar is compact, with the times under the seek bar and no
+  volume or picture-in-picture button. No database change: the speed is kept in the browser's
+  local storage, under `requisor-player-speed`.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
   Record. Choosing or dropping a video file checks its type, size and length in the browser,

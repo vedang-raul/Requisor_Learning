@@ -11,8 +11,9 @@ import * as ts from "typescript";
 export const ROOT = resolve(__dirname, "..", "..", "..", "..");
 export const SRC = join(ROOT, "src");
 const LESSON = join(SRC, "components", "lesson");
-// The player's code: its helpers, the container's folder, and the player component and its loader.
-export const PLAYER_FOLDERS: readonly string[] = [join(SRC, "lib", "player"), join(LESSON, "uploaded-video")];
+// The player's code: its helpers, the container's folder, the learner's control bar (the owner's
+// mock of 11 Dec, option B), and the player component and its loader.
+export const PLAYER_FOLDERS: readonly string[] = [join(SRC, "lib", "player"), join(LESSON, "uploaded-video"), join(LESSON, "player-bar")];
 export const PLAYER_FILES: readonly string[] = [join(LESSON, "hls-player.tsx"), join(LESSON, "lazy-hls-player.tsx")];
 // Every code file, as the other scans read them: src/ holds .js and .jsx files too, a .js or .jsx
 // file in uploaded-video would run the same, and only src/lib/player is held to .ts

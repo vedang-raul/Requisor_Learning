@@ -11,7 +11,7 @@
 // standingMedia reads the link for the editor, which reads and moves the playhead.
 import type { PlayerLink } from "./hls-controller";
 import { requestLessonReread } from "./lesson-reread";
-import { focusQuietly, leaveFullscreen } from "./page-actions";
+import { focusQuietly, isFullScreen, leaveFullscreen, type FullScreenDocument } from "./page-actions";
 import { requestPlaybackSession, type FetchFn, type SessionResult } from "./playback-session";
 import type { PlayerAction, PlayerPhase, RequestReason, SessionRequest } from "./player-state";
 import type { ClockReading, RenewalClock } from "./renewal";
@@ -81,12 +81,25 @@ export type RereadInput<Id> = TimerFns<Id> & {
 export type MediaChangeInput = { readonly dispatch: PlayerDispatch };
 
 export type FullscreenExitInput = {
-  /** How many new versions have taken the page out of full screen (PlayerState.fullscreenExits). */
+  /** How many new versions have asked to take the page out of full screen (PlayerState.fullscreenExits). */
   readonly count: number;
   readonly doc: Document;
   readonly link: Pick<PlayerLink, "media">;
-  /** The player's frame, which takes focus when there is no video to take it (D16). */
+  /**
+   * The player's frame, which takes focus when there is no video to take it (D16). It is also what
+   * the learner's control bar puts in full screen, the whole player, which a new version leaves there.
+   */
   readonly frame: Pick<HTMLElement, "focus"> | null;
+};
+
+/** The parts of the document watchFullScreen uses. The page's document fits it. */
+export type FullScreenWatchDocument = FullScreenDocument & Pick<Document, "addEventListener" | "removeEventListener">;
+
+export type FullScreenWatchInput = {
+  readonly doc: FullScreenWatchDocument;
+  /** The player's frame: the whole player, which the learner's control bar puts in full screen. */
+  readonly frame: object | null;
+  readonly dispatch: PlayerDispatch;
 };
 
 // setTimeout keeps its delay in a signed 32-bit integer and fires a longer one at once.
@@ -112,6 +125,9 @@ const BACKGROUND_REASONS: ReadonlySet<RequestReason> = new Set<RequestReason>(["
 
 const NOTHING: Cleanup = () => undefined;
 const FAILED: SessionResult = Object.freeze({ kind: "failed" });
+
+/** The page's full-screen changes: the standard event, and WebKit's, which Safari before 16.4 alone sends. */
+export const FULL_SCREEN_EVENTS = Object.freeze(["fullscreenchange", "webkitfullscreenchange"] as const);
 
 /**
  * The time from the reading until either clock reaches the mark, in whole milliseconds, never below
@@ -232,9 +248,29 @@ export function noteMediaChange({ dispatch }: MediaChangeInput): Cleanup {
 }
 
 /**
- * Takes the page out of full screen for a new version (D7). The count goes up once for each, so
- * nothing happens at 0, the count at mount. Leaving full screen can drop focus to the page, which
- * leaves keyboard and screen-reader users nowhere, so once leaveFullscreen has called an exit, even
+ * Tells the reducer, on each full-screen change the page reports, whether the whole player's frame
+ * is the element in full screen (option B of the owner's mock of 11 Dec, P8), so the container lays
+ * its parts out for it. Every way out counts alike, the bar's button, F, Escape and the browser's
+ * own exit, since the page reports each one. A frame just mounted is never in full screen, so
+ * nothing is told at mount. Safari 16.4 and later may send both events for one change; the reducer
+ * gives back the very same state for news it has, so React skips the render. The cleanup takes
+ * exactly these listeners off.
+ */
+export function watchFullScreen({ doc, frame, dispatch }: FullScreenWatchInput): Cleanup {
+  const onChange = (): void => dispatch({ type: "fullScreen", on: isFullScreen(doc, frame) });
+  FULL_SCREEN_EVENTS.forEach((type) => doc.addEventListener(type, onChange));
+  return () => FULL_SCREEN_EVENTS.forEach((type) => doc.removeEventListener(type, onChange));
+}
+
+/**
+ * Takes the page out of full screen for a new version (D7), unless the whole player's frame is the
+ * element in full screen: there the note shows over the picture (option B of the owner's mock of 11
+ * Dec, P8, and its approved default that the player stays in full screen when the tutor replaces the
+ * video), so the learner stays, and focus stays where it is. The video's own full screen, an
+ * iPhone's or the one the editors' browser controls give, shows no note, so it is still left. The
+ * count goes up once for each new version, so nothing happens at 0, the count at mount. Leaving
+ * full screen can drop focus to the page, which leaves keyboard and screen-reader users nowhere,
+ * so once leaveFullscreen has called an exit, even
  * one the browser refuses, focus from the page goes to the video, or to the frame when there is no
  * video (D16). Only then (task 4.2.13a): a new version watched in the page drops no focus, so focus
  * on the page there is the learner's own, as a click on the lesson text puts it there, and moving it
@@ -243,7 +279,7 @@ export function noteMediaChange({ dispatch }: MediaChangeInput): Cleanup {
  * drop the exit itself makes goes unseen here; task 4.2.17 checks for one in a browser.
  */
 export function exitFullscreenFor({ count, doc, link, frame }: FullscreenExitInput): Cleanup {
-  if (count > 0) {
+  if (count > 0 && !isFullScreen(doc, frame)) {
     const calledExit = leaveFullscreen(doc, link.media);
     if (calledExit && (doc.activeElement === null || doc.activeElement === doc.body)) focusQuietly(link.media ?? frame);
   }

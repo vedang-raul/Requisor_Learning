@@ -236,6 +236,10 @@ describe("the media core in src/lib/media/", () => {
   // by file. Jest's glob expands the braces, so the one key reaches .ts and .tsx files alike.
   const UPLOADED_VIDEO_FOLDER = join(ROOT, "src", "components", "lesson", "uploaded-video");
   const UPLOADED_VIDEO_PER_FILE_FLOOR = "./src/components/lesson/uploaded-video/*.{ts,tsx}";
+  // The learner's control bar's folder (the owner's mock of 11 Dec, option B), held to it the same
+  // way, file by file. Added on purpose to the exact list below, which had seven keys before.
+  const PLAYER_BAR_FOLDER = join(ROOT, "src", "components", "lesson", "player-bar");
+  const PLAYER_BAR_PER_FILE_FLOOR = "./src/components/lesson/player-bar/*.{ts,tsx}";
   const FLOOR = { branches: 80, functions: 80, lines: 80, statements: 80 };
   // The captions helpers and the tutor's caption components (plan Q9, decision 32), each file held to a
   // floor a little under today's numbers, so the captions code cannot quietly lose its tests.
@@ -259,6 +263,7 @@ describe("the media core in src/lib/media/", () => {
       [PLAYER_PER_FILE_FLOOR]: FLOOR,
       [PLAYER_COMPONENTS_PER_FILE_FLOOR]: FLOOR,
       [UPLOADED_VIDEO_PER_FILE_FLOOR]: FLOOR,
+      [PLAYER_BAR_PER_FILE_FLOOR]: FLOOR,
       [CAPTIONS_PER_FILE_FLOOR]: CAPTIONS_FLOOR,
       [CAPTION_COMPONENTS_PER_FILE_FLOOR]: CAPTION_COMPONENTS_FLOOR,
     });
@@ -274,6 +279,16 @@ describe("the media core in src/lib/media/", () => {
     const files = listCodeFiles(UPLOADED_VIDEO_FOLDER);
     expect(files.length).toBeGreaterThan(0);
     expect(files.filter((file) => dirname(file) !== UPLOADED_VIDEO_FOLDER || !/\.tsx?$/.test(file)).map(shown)).toEqual([]);
+  });
+
+  it("pins the control bar's floor", () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- the config is CommonJS by design
+    const { coverageThreshold } = require(join(ROOT, "jest.coverage.config.js")) as JestSettings;
+    expect(coverageThreshold?.[PLAYER_BAR_PER_FILE_FLOOR]).toEqual(FLOOR);
+    // The key's * stops at the folder, so each code file must sit in it directly, as .ts or .tsx.
+    const files = listCodeFiles(PLAYER_BAR_FOLDER);
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((file) => dirname(file) !== PLAYER_BAR_FOLDER || !/\.tsx?$/.test(file)).map(shown)).toEqual([]);
   });
 
   it("pins the captions floor", () => {

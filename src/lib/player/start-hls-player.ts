@@ -9,6 +9,17 @@ import { startHlsController, type Playback, type PlayerLink } from "./hls-contro
 import { HLS_TYPE, playsHlsNatively, startNativeController } from "./native-controller";
 
 /**
+ * Whether the element plays through Safari's own HLS, the native controller, rather than hls.js:
+ * only where hls.js can't run and the element plays HLS itself, in practice iPhones below iOS 17.1
+ * (task 4.3). startHlsPlayer picks the controller by this one rule, and the control bar asks it
+ * too, to stop the speeds at 2x there (speedChoices, bar-speeds.ts), so the two can't part. The
+ * element is asked only where hls.js can't run, and no user agent is read.
+ */
+export function usesNativeHls(Hls: Pick<HlsLibrary, "isSupported">, media: Pick<HTMLMediaElement, "canPlayType">): boolean {
+  return !Hls.isSupported() && playsHlsNatively(media.canPlayType(HLS_TYPE));
+}
+
+/**
  * Hands the element, the playback request and the container's link to a controller, and returns
  * its cleanup. Starts nothing and returns no cleanup while the element isn't there or no request
  * has come yet. hls.js goes first wherever it runs, desktop Safari and iPhones from iOS 17.1
@@ -24,6 +35,6 @@ export function startHlsPlayer(
   link: PlayerLink,
 ): (() => void) | undefined {
   if (media === null || playback === null) return undefined;
-  if (!Hls.isSupported() && playsHlsNatively(media.canPlayType(HLS_TYPE))) return startNativeController({ media, playback, link });
+  if (usesNativeHls(Hls, media)) return startNativeController({ media, playback, link });
   return startHlsController({ Hls, media, playback, link });
 }

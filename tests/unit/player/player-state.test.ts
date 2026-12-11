@@ -59,6 +59,8 @@ describe("the player's state machine", () => {
       fullscreenExits: 0,
       mountKey: 0,
       eager: false,
+      // Added on purpose for the owner's mock of 11 Dec, option B (P8): whether the whole player is in full screen.
+      fullScreen: false,
     });
   });
 

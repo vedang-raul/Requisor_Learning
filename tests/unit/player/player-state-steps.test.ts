@@ -34,6 +34,7 @@ import {
 // Every action type, once each: tsc fails here when PlayerAction gains or loses one.
 const ACTION_TYPES = Object.keys({
   session: true, player: true, tick: true, slow: true, rereadTimeout: true, mediaChanged: true, retry: true, caught: true, dismiss: true,
+  fullScreen: true,
 } satisfies Record<PlayerAction["type"], true>) as readonly PlayerAction["type"][];
 
 // Every report kind, once each: tsc fails here when PlayerReport gains or loses one.
@@ -169,9 +170,12 @@ describe("the player's state machine", () => {
         { kind: "nativeError", at: 12 }, { kind: "nativeError", at: null },
       ];
       // One of each plain type, read from ACTION_TYPES, so a new plain type is sampled once it is
-      // listed there. A new type that carries data fails tsc on { type } until it joins these three.
-      const others = ACTION_TYPES.flatMap((type): PlayerAction[] =>
-        (type === "session" || type === "player" || type === "tick" ? [] : [{ type }]));
+      // listed there. A new type that carries data fails tsc on { type } until it joins these four.
+      // The page's full screen (option B of the owner's mock of 11 Dec, P8) is sampled both ways.
+      const others = ACTION_TYPES.flatMap((type): PlayerAction[] => {
+        if (type === "session" || type === "player" || type === "tick") return [];
+        return type === "fullScreen" ? [{ type, on: true }, { type, on: false }] : [{ type }];
+      });
       const current = state.playback;
       const fromReplaced = current === null ? [] : readings.flatMap((at) => reports.map((sent) => reportFrom({ ...current }, sent, at)));
       return [

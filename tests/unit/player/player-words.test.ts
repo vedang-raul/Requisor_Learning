@@ -2,7 +2,9 @@
 // the player comes from player-words.ts. The mock they are quoted from (player.html in the Open
 // Design project requisor-lecture-video-player-1201) is outside the repo, so this test holds the
 // literals: changing a word means changing it here too, on purpose.
-import { PLAYER_WORDS } from "@/lib/player/player-words";
+import { speedLabel } from "@/lib/player/bar-speeds";
+import { SKIP_SECONDS } from "@/lib/player/playback-choices";
+import { PLAYER_BAR_WORDS, PLAYER_WORDS } from "@/lib/player/player-words";
 
 // The mock's words, with the mock's line for each.
 const MOCK_WORDS = {
@@ -50,5 +52,67 @@ describe("PLAYER_WORDS", () => {
       PLAYER_WORDS.errors.d.title,
     ]);
     expect(words.filter((word) => word.includes("..."))).toEqual([]);
+  });
+});
+
+// The control bar's words (the owner's approved mock of 11 Dec: player-controls.html in the Open
+// Design project requisor-feedback-1211, option B), as P1 to P3, P6 and P8 list them, with the
+// frame and the mock's line for each. The quality button's words wait for the quality menu, B's
+// second step. There is no "Unmute": the Mute button reports its state with aria-pressed.
+const MOCK_BAR_WORDS = {
+  play: "Play", // P1, 562
+  pause: "Pause", // P2, 611
+  back: "Back 10 seconds", // P2, 611
+  forward: "Forward 10 seconds", // P2, 611
+  mute: "Mute", // P2, 611
+  volume: "Volume", // P2, 611
+  speed: "Speed", // P3, the menu's heading, 651
+  captions: "Captions", // P2, 611, and P6, the menu's heading, 729
+  captionsOff: "Off", // P6, 729
+  english: "English", // P6, 729
+  pictureInPicture: "Picture in picture", // P2, 611
+  fullScreen: "Full screen", // P2, 611
+  exitFullScreen: "Exit full screen", // P8, 794
+  position: "Video position", // P2, 611
+};
+
+describe("PLAYER_BAR_WORDS", () => {
+  // Changed on purpose: the seek bar's spoken value's words live here too, as functions.
+  it("quotes the mock word for word", () => {
+    const { speedButton, counted, positionOf, ...words } = PLAYER_BAR_WORDS;
+    expect(words).toEqual(MOCK_BAR_WORDS);
+    expect([typeof speedButton, typeof counted, typeof positionOf]).toEqual(["function", "function", "function"]);
+  });
+
+  // P2's Words line says the seek bar's value as "3 minutes 12 seconds of 41 minutes 5 seconds", 611.
+  // Its units, in the singular for exactly 1, and its joiner live here with every other word the
+  // player shows, so a change of wording is one edit; bar-time.ts puts them together.
+  it("counts each unit of a spoken time, in the singular for exactly 1", () => {
+    expect([0, 1, 2, 12].map((count) => PLAYER_BAR_WORDS.counted("second", count))).toEqual(["0 seconds", "1 second", "2 seconds", "12 seconds"]);
+    expect([1, 41].map((count) => PLAYER_BAR_WORDS.counted("minute", count))).toEqual(["1 minute", "41 minutes"]);
+    expect([1, 2].map((count) => PLAYER_BAR_WORDS.counted("hour", count))).toEqual(["1 hour", "2 hours"]);
+  });
+
+  it("joins the seek bar's position to the length", () => {
+    expect(PLAYER_BAR_WORDS.positionOf("3 minutes 12 seconds", "41 minutes 5 seconds")).toBe("3 minutes 12 seconds of 41 minutes 5 seconds");
+  });
+
+  // P2 names the button "Speed: 1x" and P3 "Speed: 1.5x", each with the speed the button shows.
+  it("names the speed button with the speed it shows", () => {
+    expect([PLAYER_BAR_WORDS.speedButton("1x"), PLAYER_BAR_WORDS.speedButton("1.5x")]).toEqual(["Speed: 1x", "Speed: 1.5x"]);
+    expect([1, 1.5, 3].map((speed) => PLAYER_BAR_WORDS.speedButton(speedLabel(speed)))).toEqual(["Speed: 1x", "Speed: 1.5x", "Speed: 3x"]);
+  });
+
+  it("names the skips as far as they go", () => {
+    expect([PLAYER_BAR_WORDS.back, PLAYER_BAR_WORDS.forward]).toEqual([`Back ${SKIP_SECONDS} seconds`, `Forward ${SKIP_SECONDS} seconds`]);
+  });
+
+  // Changed on purpose: the spoken time's units and joiner are checked too.
+  it("uses only printable ASCII, with no apostrophe, and names neither Unmute nor the quality", () => {
+    const units = (["hour", "minute", "second"] as const).flatMap((unit) => [1, 2].map((count) => PLAYER_BAR_WORDS.counted(unit, count)));
+    const words = [...wordsIn(PLAYER_BAR_WORDS), PLAYER_BAR_WORDS.speedButton("1x"), ...units, PLAYER_BAR_WORDS.positionOf("1 second", "2 hours")];
+    expect(words).toHaveLength(22);
+    expect(words.flatMap(codePoints).filter((code) => code < 0x20 || code > 0x7e)).toEqual([]);
+    expect(words.filter((word) => /'|unmute|quality|auto/i.test(word))).toEqual([]);
   });
 });
