@@ -1,5 +1,6 @@
 // What frame E2 reads for an edit (plan task E2c, decisions 7, 8, 13 to 15): the timeline's pieces in
-// percent, its tags, ruler and label, the length line, the sliders, the mark buttons, the cut list
+// percent, its tags, ruler and label, the length line, the trim's two ends (the sliders until the save
+// mock's S3, the handles and typed times since), the mark buttons, the cut list
 // and which buttons are on. The two approved frames are the acceptance test: fed frame E2's moment,
 // the frame gives every number and word frame E2 draws, and fed frame E1's, its numbers. The middle
 // dot is built from its code, so this file stays ASCII.
@@ -11,6 +12,7 @@ import {
 import { pausesCut, withPauses } from "@/lib/video/edit-pauses";
 import { editorFrame, type EditorFrame } from "@/lib/video/editor-frame";
 import { EDITOR_WORDS, PAUSE_WORDS } from "@/lib/video/editor-words";
+import { canNudgeTrim, trimBounds } from "@/lib/video/trim-input";
 import { CAP_SECONDS, E1_PIECES, E2_PIECES, LIVE_KEPT, ORIGINAL_MS, PAUSES, RULER } from "./fixtures/editor-frames";
 
 const D = ` ${String.fromCharCode(0x00b7)} `;
@@ -58,7 +60,14 @@ describe("editorFrame on the approved frames", () => {
 
   it("frame E2's controls, whole", () => {
     const frame = editorFrame(e2, PAUSES, FRAME_E2_POSITION);
-    expect(frame.trim).toEqual({ max: 761, start: { label: "Start at 0:04", value: 4 }, end: { label: "End at 12:31", value: 751 } });
+    // The save mock's S3 changed this on purpose: the sliders' labels went with the sliders, and each end carries its
+    // handle's place on the timeline's own scale and whether each of its nudges moves it. The review of 11 Dec added
+    // each end's bounds, as far as it can go with the other where it stands.
+    expect(frame.trim).toEqual({
+      max: 761,
+      start: { value: 4, min: 0, max: 750.5, left: 0.53, earlier: true, later: true },
+      end: { value: 751, min: 4.5, max: 761, left: 98.69, earlier: true, later: true },
+    });
     expect([frame.markStart, frame.markEnd, frame.canCut]).toEqual(["Mark start", "Mark end", false]);
     expect(frame.rows).toEqual([
       { id: 1, text: `Cut 1${D}3:12 to 4:05${D}53 s`, isNew: false, link: "bringBack", linkText: "Bring back", linkLabel: "Bring back cut 1" },
@@ -83,8 +92,10 @@ describe("the save bar's line (the save mock's S1, S2 and S1's notes)", () => {
     const trimmed = setTrimEnd(setTrimStart(neverEdited(146_000), 5), 140);
     const frame = frameOf(trimmed);
     expect([frame.canMake, frame.saveLine]).toEqual([true, `Start 0:05${D}End 2:20${D}New length 2:15`]);
-    // The same numbers as the trim's own labels and the length line under the timeline.
-    expect([frame.trim.start.label, frame.trim.end.label, frame.lengthLine]).toEqual(["Start at 0:05", "End at 2:20", "New version runs 2:15 of the original 2:26"]);
+    // The same numbers as the length line under the timeline, and S3's handles for them (editor-save.html:861, :862).
+    // The sliders' labels, "Start at 0:05" and "End at 2:20", went with the sliders (S3): the typed times show tenths.
+    expect([frame.trim.start.value, frame.trim.end.value, frame.lengthLine]).toEqual([5, 140, "New version runs 2:15 of the original 2:26"]);
+    expect([frame.trim.start.left, frame.trim.end.left, frame.pieces]).toEqual([3.42, 95.89, [{ kind: "kept", left: 3.42, width: 92.47 }]]);
   });
 
   it("frame E2's edit reads S2's longer form, with its pauses and its sections counted as the length line counts them", () => {
@@ -113,6 +124,33 @@ describe("the save bar's line (the save mock's S1, S2 and S1's notes)", () => {
     expect(edits.map((edit) => frameOf(edit)).map(({ canMake, saveLine }) => [canMake, saveLine.startsWith("Start "), reasons.includes(saveLine)]))
       .toEqual(edits.map((edit) => (frameOf(edit).canMake ? [true, true, false] : [false, false, true])));
     expect(edits.map((edit) => frameOf(edit).canMake)).toEqual([false, false, true, false, false, true, false, false]);
+  });
+});
+
+describe("the trim's two ends (the save mock's S3)", () => {
+  it("each end's handle sits on the timeline's scale, and its nudges are on exactly when they move it", () => {
+    const whole = neverEdited(146_000);
+    // With its bounds since the review of 11 Dec: the start up to half a second before the end, the end down to half a
+    // second after the start.
+    expect(frameOf(whole).trim).toEqual({
+      max: 146,
+      start: { value: 0, min: 0, max: 145.5, left: 0, earlier: false, later: true },
+      end: { value: 146, min: 0.5, max: 146, left: 100, earlier: true, later: false },
+    });
+    // Half a second apart, neither end's nudge toward the other moves it; the ones away from it still do.
+    const close = frameOf(setTrimStart(setTrimEnd(whole, 140), 139.5)).trim;
+    expect([close.start.earlier, close.start.later, close.end.earlier, close.end.later]).toEqual([true, false, false, true]);
+    // The flags are canNudgeTrim's own, the 100-part limit included (a damaged row past it), so the rule is written
+    // once; the bounds are trimBounds' own.
+    const damaged = openEdit({ originalMs: ORIGINAL_MS, kept: KEPT_121 }, CAP_SECONDS);
+    for (const edit of [whole, opened, e2, setTrimStart(opened, 139.5), damaged, neverEdited(0)]) {
+      const { start, end } = frameOf(edit).trim;
+      expect([start.earlier, start.later, end.earlier, end.later]).toEqual([
+        canNudgeTrim(edit, "start", -0.1), canNudgeTrim(edit, "start", 0.1), canNudgeTrim(edit, "end", -0.1), canNudgeTrim(edit, "end", 0.1),
+      ]);
+      expect([start.value, end.value]).toEqual([edit.trimStart, edit.trimEnd]);
+      expect([{ min: start.min, max: start.max }, { min: end.min, max: end.max }]).toEqual([trimBounds(edit, "start"), trimBounds(edit, "end")]);
+    }
   });
 });
 

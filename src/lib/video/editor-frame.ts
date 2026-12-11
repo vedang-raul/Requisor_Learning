@@ -1,22 +1,40 @@
 // What frame E2 reads for an edit (plan task E2c): the timeline's pieces in percent of the original,
-// its tags, ruler and label, the length line, the sliders, the mark buttons, the cut list and which
-// of the save bar's buttons are on, with the bar's line (the save mock of 11 Dec, S1 and S2). Fixed
-// words are the view's own, from editor-words.ts; this module holds none. It is the lesson's frame
-// only: what a take's rows read is still to be drawn (decision 10). Places are whole hundredths of a
-// percent, so every number of the approved frames comes out exactly, with no floating sum to drift
-// (decision 13).
+// its tags, ruler and label, the length line, the trim's two ends, the mark buttons, the cut list and
+// which of the save bar's buttons are on, with the bar's line (the save mock of 11 Dec, S1 and S2).
+// Since its S3 the trim's ends are drawn as handles on the timeline and typed times with nudges, not
+// as two sliders: each end carries its handle's place and bounds, and whether each of its nudges
+// moves it. Fixed words are the view's own, from editor-words.ts; this module holds none. It is the
+// lesson's frame only: what a take's rows read is still to be drawn (decision 10). Places are whole
+// hundredths of a percent, so every number of the approved frames comes out exactly, with no
+// floating sum to drift (decision 13).
 import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
 import { canCut, cutHeldAtLimit, cutHeldTooShort, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
 import {
-  cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, PAUSE_WORDS, startAtLine, summaryLine,
-  timelineLabel,
+  cutLinkLabel, cutName, cutRowText, EDITOR_WORDS, editorClock, lengthLine, markLabel, PAUSE_WORDS, summaryLine, timelineLabel,
 } from "@/lib/video/editor-words";
+import { canNudgeTrim, trimAt, trimBounds, type TrimSide } from "@/lib/video/trim-input";
 import type { Span } from "@/lib/video/video-editing";
 
 export type TimelinePiece = { readonly kind: "kept" | "cut" | "selected"; readonly left: number; readonly width: number };
 export type TimelineTag = { readonly text: string; readonly left: number; readonly selected: boolean };
 export type RulerTick = { readonly text: string; readonly left: number };
-export type TrimPoint = { readonly label: string; readonly value: number };
+/** One end of the trim, as its handle and its row draw it (the save mock's S3). */
+export type TrimPoint = {
+  /** Where it stands, in seconds of the original. */
+  readonly value: number;
+  /** The earliest it can go with the other end where it stands (trimBounds): its handle's aria-valuemin. */
+  readonly min: number;
+  /** The latest it can go with the other end where it stands (trimBounds): its handle's aria-valuemax. */
+  readonly max: number;
+  /** Its handle's left, in percent, on the scale the timeline's pieces use, so a handle meets its kept piece's edge. */
+  readonly left: number;
+  /** Its -0.1 s nudge moves it (canNudgeTrim): off at the video's start, or half a second after the start for the end. */
+  readonly earlier: boolean;
+  /** Its +0.1 s nudge moves it: off at the video's end, or half a second before the end for the start. */
+  readonly later: boolean;
+};
+/** The trim: the original's length, which the handles' places and a drag read, and its two ends. */
+export type TrimFrame = { readonly max: number; readonly start: TrimPoint; readonly end: TrimPoint };
 export type CutRow = {
   /** The cut's id, for bringBack or undoCut. */
   readonly id: number;
@@ -37,8 +55,8 @@ export type EditorFrame = {
   /** The timeline's text alternative (editor.html:415). */
   readonly label: string;
   readonly lengthLine: string;
-  /** The sliders run from 0 to max, in seconds. */
-  readonly trim: { readonly max: number; readonly start: TrimPoint; readonly end: TrimPoint };
+  /** The trim's two ends, each within its own bounds, from 0 to max at most, in seconds. */
+  readonly trim: TrimFrame;
   readonly markStart: string;
   readonly markEnd: string;
   readonly canCut: boolean;
@@ -112,6 +130,15 @@ function timelineOf(edit: Edit, kept: readonly Span[], scale: Scale): Pick<Edito
     : { pieces: [...pieces, pieceOf(scale, "selected", selection)], tags: [...tags, tagOf(scale, EDITOR_WORDS.selected, selection, true)] };
 }
 
+// One end of the trim: its bounds, its place on the timeline's scale, and its nudges as canNudgeTrim reads them, the
+// 100-part limit included, so the rule is trim-input.ts's and edit-cuts.ts's alone.
+function trimPointOf(edit: Edit, side: TrimSide, scale: Scale): TrimPoint {
+  const value = trimAt(edit, side);
+  return {
+    value, ...trimBounds(edit, side), left: scale(value) / 100, earlier: canNudgeTrim(edit, side, -0.1), later: canNudgeTrim(edit, side, 0.1),
+  };
+}
+
 function rulerOf(duration: number, scale: Scale): readonly RulerTick[] {
   const step = RULER_STEPS.find((each) => Math.ceil(duration / each) - 1 <= MAX_TICKS) ?? LAST_STEP;
   const ticks: RulerTick[] = [];
@@ -160,7 +187,7 @@ function saveLineOf(edit: Edit, keptSeconds: number, pauses: number, keeps: bool
 
 /** What frame E2 shows for the edit, with the pauses taken out and the playhead at position, in seconds. */
 export function editorFrame(edit: Edit, pauses: readonly Span[], position: number): EditorFrame {
-  const { duration, cuts, trimStart, trimEnd } = edit;
+  const { duration, cuts } = edit;
   const scale = scaleOf(duration);
   const kept = keptOf(edit, pauses);
   // The parts are whole milliseconds, so they are summed in those: a sum in seconds can fall just
@@ -179,7 +206,7 @@ export function editorFrame(edit: Edit, pauses: readonly Span[], position: numbe
     ruler: rulerOf(duration, scale),
     label,
     lengthLine: lengthLine("lesson", keptSeconds, duration, pauses.length, cuts.length),
-    trim: { max: duration, start: { label: startAtLine(trimStart), value: trimStart }, end: { label: endAtLine(trimEnd), value: trimEnd } },
+    trim: { max: duration, start: trimPointOf(edit, "start", scale), end: trimPointOf(edit, "end", scale) },
     markStart: markLabel("start", edit.startMark),
     markEnd: markLabel("end", edit.endMark),
     canCut: canCut(edit),

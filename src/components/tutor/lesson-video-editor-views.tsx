@@ -7,14 +7,16 @@
 // the tree they return. Every word comes from E2c's and E2e's words modules: the views hold none of
 // their own. The right column ends with the Pauses group (editor.html:480-485), its state lines as
 // the approved pauses states mock draws them (Open Design project 'Requisor: removing pauses, the
-// states (9 Dec)'). No text controls, no export, no Stop.
+// states (9 Dec)'). No text controls, no export, no Stop. Since the save mock's S3 the Trim group
+// and the timeline's two handles are trim-controls.tsx's, which replace the two sliders.
 import type { ReactElement, ReactNode } from "react";
 import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
+import { trimGroupOf, trimTimelineOf, type TrimControlsProps, type TrimDraft, type TrimHandlers } from "@/components/tutor/trim-controls";
 import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
 import { VERSION_FAILED, VERSION_MAKING, versionLimitLines } from "@/lib/uploads/version-words";
 import type { PausesView } from "@/lib/video/edit-pauses";
-import type { CutRow, EditorFrame, TimelinePiece, TrimPoint } from "@/lib/video/editor-frame";
+import type { CutRow, EditorFrame, TimelinePiece } from "@/lib/video/editor-frame";
 import type { MakeBox } from "@/lib/video/editor-shell";
 import { DOT, EDITOR_WORDS, PAUSE_WORDS, titlePart } from "@/lib/video/editor-words";
 
@@ -35,8 +37,10 @@ export type EditorViewProps = {
   readonly onMake: () => void;
   readonly onGoBack: () => void;
   readonly onTryAgain: () => void;
-  readonly onTrimStart: (seconds: number) => void;
-  readonly onTrimEnd: (seconds: number) => void;
+  /** The text being typed in one of the Trim group's time boxes, which the shell holds; null while none is. */
+  readonly trimDraft: TrimDraft | null;
+  /** The trim's handles, typed times, nudges and Set ... here, and a click on the timeline (the save mock's S3). */
+  readonly onTrim: TrimHandlers;
   readonly onMarkStart: () => void;
   readonly onMarkEnd: () => void;
   readonly onCut: () => void;
@@ -121,14 +125,22 @@ const bannerOf = (): ReactElement => (
   </div>
 );
 
-// The timeline, its tags and its ruler at the frame's percentages, then the legend (editor.html:415-439).
-function timelineOf(frame: EditorFrame): ReactElement {
+// The trim's controls from the frame and the shell (the save mock's S3). They wait while a call is out.
+const trimOf = (props: EditorViewProps, frame: EditorFrame): TrimControlsProps =>
+  ({ trim: frame.trim, playhead: frame.playhead, draft: props.trimDraft, waiting: props.make.kind === "sending", on: props.onTrim });
+
+// The timeline, its tags and its ruler at the frame's percentages, then the legend (editor.html:415-439). Since the
+// save mock's S3 the track sits in the trim's box (trimTimelineOf), which draws the playhead over it, the two handles,
+// and moves the video where it is clicked.
+function timelineOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
+  const track = (
+    <div role="img" aria-label={frame.label} className="relative h-7 overflow-hidden rounded-lg border border-border bg-zinc-200">
+      {frame.pieces.map((piece, index) => <span key={index} className={PIECE[piece.kind]} style={{ left: `${piece.left}%`, width: `${piece.width}%` }} />)}
+    </div>
+  );
   return (
     <div>
-      <div role="img" aria-label={frame.label} className="relative h-7 overflow-hidden rounded-lg border border-border bg-zinc-200">
-        {frame.pieces.map((piece, index) => <span key={index} className={PIECE[piece.kind]} style={{ left: `${piece.left}%`, width: `${piece.width}%` }} />)}
-        <span className="absolute inset-y-0 w-0.5 bg-zinc-900" style={{ left: `${frame.playhead}%` }} />
-      </div>
+      {trimTimelineOf(trimOf(props, frame), track)}
       <div aria-hidden="true" className="relative h-4 text-[10.5px] text-zinc-600">
         {frame.tags.map((tag, index) => <span key={index} className={tag.selected ? SELECTED_TAG : TAG} style={{ left: `${tag.left}%` }}>{tag.text}</span>)}
       </div>
@@ -239,27 +251,6 @@ function saveBarOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
   );
 }
 
-// The sliders move in steps of a tenth of a second.
-const STEPS_PER_SECOND = 10;
-
-// A slider over the original, named by its label, which hands on a number of seconds, never its text. A browser
-// holds its value to the steps at or below max, so the top is the original's end rounded up to a step, and the
-// edit holds a value past the end to the end.
-const sliderOf = (point: TrimPoint, max: number, onChange: (seconds: number) => void): ReactElement => (
-  <label className="block text-xs text-zinc-500">
-    {point.label}
-    <input type="range" className="mt-1 block w-full accent-primary" min={0} max={Math.ceil(max * STEPS_PER_SECOND) / STEPS_PER_SECOND} step={1 / STEPS_PER_SECOND} value={point.value} onChange={(event) => onChange(Number(event.target.value))} />
-  </label>
-);
-
-const trimOf = (props: EditorViewProps, frame: EditorFrame, sending: boolean): ReactElement => (
-  <fieldset disabled={sending} className="space-y-3">
-    <legend className="text-sm font-semibold">{EDITOR_WORDS.trim}</legend>
-    {sliderOf(frame.trim.start, frame.trim.max, props.onTrimStart)}
-    {sliderOf(frame.trim.end, frame.trim.max, props.onTrimEnd)}
-  </fieldset>
-);
-
 // A cut's row: an earlier cut's Bring back, or a new cut's "new" and Undo, each link named for its cut.
 function cutRowOf(props: EditorViewProps, row: CutRow): ReactElement {
   const follow = row.link === "bringBack" ? () => props.onBringBack(row.id) : () => props.onUndo(row.id);
@@ -337,7 +328,7 @@ function leftOf(props: EditorViewProps): ReactElement {
       <div className="overflow-hidden rounded-2xl border border-border bg-white p-3 shadow-sm">{props.preview}</div>
       {frame === null ? null : (
         <>
-          {timelineOf(frame)}
+          {timelineOf(props, frame)}
           {linesOf(frame)}
           {playRowOf(props, frame)}
         </>
@@ -351,7 +342,7 @@ function rightOf(props: EditorViewProps, frame: EditorFrame): ReactElement {
   const sending = props.make.kind === "sending";
   return (
     <div className="space-y-5 rounded-2xl border border-border bg-white p-4 shadow-sm">
-      {trimOf(props, frame, sending)}
+      {trimGroupOf(trimOf(props, frame))}
       {cutOf(props, frame, sending)}
       {pausesOf(props, sending)}
     </div>

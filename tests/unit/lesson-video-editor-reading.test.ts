@@ -606,8 +606,8 @@ describe("a reading that fails", () => {
     await end();
     render();
     expect([editNow().pauses, requests().length]).toEqual([{ on: false, level: 15, found: null }, 1]);
-    // A trim is no try, so the line stays (O3).
-    shown().onTrimStart(10);
+    // A trim is no try, so the line stays (O3). A dragged handle's move, the sliders' onTrimStart until the save mock's S3.
+    shown().onTrim.move("start", 10);
     render();
     expect([editNow().trimStart, shown().failedLine]).toEqual([10, pausesFailedLine(kind, false)]);
     // With no reading out, Make stores the level the slider shows.
@@ -661,8 +661,9 @@ describe("a reading and the newest step", () => {
   });
 
   it.each<readonly [string, (old: EditorViewProps) => void, boolean]>([
-    ["Trim start", (old) => old.onTrimStart(10), true],
-    ["Trim end", (old) => old.onTrimEnd(700), true],
+    // The trim's steps were the sliders' onTrimStart and onTrimEnd until the save mock's S3: a dragged handle's moves now.
+    ["Trim start", (old) => old.onTrim.move("start", 10), true],
+    ["Trim end", (old) => old.onTrim.move("end", 700), true],
     ["Bring back", (old) => old.onBringBack(1), true],
     ["Undo", (old) => old.onUndo(2), true],
     ["Make", (old) => old.onMake(), false],
@@ -742,8 +743,8 @@ describe("a reading and the newest step", () => {
     await answer(OK_AUDIO, READ);
     shown().onPausesOn(false);
     // 50.5 to 52.5 s kept, all inside the pause found from 50.18 to 52.82 s.
-    shown().onTrimStart(50.5);
-    shown().onTrimEnd(52.5);
+    shown().onTrim.move("start", 50.5);
+    shown().onTrim.move("end", 52.5);
     press(render().tree, EDITOR_WORDS.playEdit);
     render();
     expect([frameShown().keepsAnything, state().playing]).toEqual([true, true]);

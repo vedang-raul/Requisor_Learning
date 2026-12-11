@@ -11,7 +11,10 @@
 // save mock of 11 Dec (Open Design project requisor-feedback-1211, editor-save.html) the make box's
 // heading, its sentence and its button are gone: the button is Save new version, in the save bar, whose
 // words and Cut this part's line for marks too close (S5) are quoted from that mock, each with its frame
-// and its line there.
+// and its line there, as are the better trim's (its S3): the handles, the typed times and their nudges,
+// and Set start here and Set end here. The earlier nudge's minus sign, U+2212 (the mock's &minus;), is
+// written once as an escape, like the ellipsis, so it never reads as a hyphen. The sliders' labels,
+// startAtLine's and endAtLine's, went with the sliders (S3).
 
 /** The mock's separator between the parts of a line. */
 export const DOT = " \u00b7 ";
@@ -33,6 +36,17 @@ export const EDITOR_WORDS = Object.freeze({
   goBack: "Go back to the original", // 454
   limit: "You can make 10 new versions of this video a day.", // 456
   trim: "Trim", // 461 (348)
+  trimHelp: "Drag the handles on the timeline, or type a time.", // S3, editor-save.html:880
+  startAt: "Start at", // S3, editor-save.html:882
+  endAt: "End at", // S3, editor-save.html:891
+  nudgeEarlier: "\u2212" + "0.1 s", // S3, editor-save.html:884, :893
+  nudgeLater: "+0.1 s", // S3, editor-save.html:886, :895
+  startEarlier: "Start 0.1 second earlier", // S3, editor-save.html:884
+  startLater: "Start 0.1 second later", // S3, editor-save.html:886
+  endEarlier: "End 0.1 second earlier", // S3, editor-save.html:893
+  endLater: "End 0.1 second later", // S3, editor-save.html:895
+  setStartHere: "Set start here", // S3, editor-save.html:887
+  setEndHere: "Set end here", // S3, editor-save.html:896
   cutOut: "Cut out a section", // 466 (353)
   cutHelp: "Play or drag to where the part starts and mark it. Do the same where it ends, then cut it.", // 467 (354)
   markStart: "Mark start", // 469 (356)
@@ -92,12 +106,6 @@ export function editorClock(seconds: number): string {
 export function titlePart(title: string): string {
   return title.trim() === "" ? "" : `${DOT.slice(1)}${title}`;
 }
-
-/** "Start at 0:04" (462). */
-export const startAtLine = (seconds: number): string => `Start at ${editorClock(seconds)}`;
-
-/** "End at 12:31" (463). */
-export const endAtLine = (seconds: number): string => `End at ${editorClock(seconds)}`;
 
 /** "Mark start" and "Mark end" with no mark (469, 470); with one, its time after DOT (356, 357). */
 export function markLabel(which: "start" | "end", seconds: number | null): string {

@@ -10,7 +10,7 @@
 // HOLD; ASSET_ID, LESSON_ID, LEAVE, ASKED, LEAVE_TARGET, answers, makeVersion, onClose and PROPS; the
 // types AskedEffect, Slot, State, Action, Reducer, Props, Rendered, VideoProps (its onSession here
 // taking a Session), StandIn and Page; and the helpers mount, render, state, editNow, propsOf,
-// elementsOf, textIn, one, buttonOf, press, slide, videoOf, videoProps, alertText, standIn, onPage,
+// elementsOf, textIn, one, buttonOf, press, trimStart (slide until S3), videoOf, videoProps, alertText, standIn, onPage,
 // settle, lastInput and openWith, which here opens from a session that carries its stored state.
 // New here: the Session type, session, frameShown, the views' editorView and
 // PTa's pausesCut and storedStateOf, each watched as a jest.fn around the real one, and a fetch that
@@ -206,8 +206,14 @@ const buttonOf = (tree: ReactElement, name: string): ReactElement =>
   one(elementsOf(tree).filter((element) => element.type === "button" && textIn(element) === name));
 /** Presses the button the tree draws with this text: Save new version is the save bar's button, the one with its name. */
 const press = (tree: ReactElement, name: string): void => (propsOf(buttonOf(tree, name)).onClick as () => void)();
-const slide = (tree: ReactElement, which: 0 | 1, value: number): void =>
-  (propsOf(elementsOf(tree).filter((element) => element.type === "input")[which]).onChange as (event: { target: { value: string } }) => void)({ target: { value: String(value) } });
+/**
+ * The trim's start moved to a time on a fresh render, as a dragged handle moves it: the save mock's S3 took the sliders
+ * away, and with them this file's slide, which moved the start slider the same way.
+ */
+const trimStart = (seconds: number): void => {
+  render();
+  shown().onTrim.move("start", seconds);
+};
 const videoOf = (tree: ReactElement): ReactElement => one(elementsOf(tree).filter((element) => element.type === EditorVideo));
 const videoProps = (tree: ReactElement): VideoProps => propsOf(videoOf(tree)) as unknown as VideoProps;
 const alertText = (tree: ReactElement): readonly string[] =>
@@ -311,7 +317,7 @@ describe("reopening a version", () => {
 describe("making the new version", () => {
   it("PS10 Make sends the kept parts with the editor's state; Go back the whole video alone", async () => {
     openWith(standIn(), session(E1_KEPT, E1_STATE));
-    slide(render().tree, 0, 10);
+    trimStart(10);
     const edit = editNow();
     expect([edit.trimStart, pausesCut(edit).length]).toEqual([10, 14]);
     press(render().tree, EDITOR_WORDS.save);
@@ -336,7 +342,7 @@ describe("making the new version", () => {
 
   it("PS11 with no state to store, the body is the kept parts alone", () => {
     openWith(standIn(), session(E1_KEPT, E1_STATE));
-    slide(render().tree, 0, 10);
+    trimStart(10);
     const edit = editNow();
     jest.mocked(storedStateOf).mockReturnValueOnce(null);
     press(render().tree, EDITOR_WORDS.save);
@@ -349,7 +355,7 @@ describe("making the new version", () => {
   it("PS17 Make waits for the first reading", () => {
     openWith(standIn(), session(LIVE_KEPT, null));
     // A trim first, so Make would be on.
-    slide(render().tree, 0, 10);
+    trimStart(10);
     shown().onPausesOn(true);
     render();
     expect([frameShown().makeHeld, frameShown().canMake, jest.mocked(requestEditorAudio).mock.calls.length]).toEqual([true, false, 1]);
@@ -367,7 +373,7 @@ describe("making the new version", () => {
 
   it("PS18 a version made while a reopened version reads stores the shown level", () => {
     openWith(standIn(), session(E1_KEPT, E1_STATE));
-    slide(render().tree, 0, 10);
+    trimStart(10);
     shown().onPauseLevel(12);
     render();
     // The stored pauses stay cut while the new level is read, so nothing holds Make (PT-f).
@@ -436,7 +442,7 @@ describe("Close, the leave box and the session hold", () => {
   it("PC2 a trim on it is a change", async () => {
     openWith(standIn(), session(E1_KEPT, E1_STATE));
     expect(editNow().pauses.on).toBe(true);
-    slide(render().tree, 0, 10);
+    trimStart(10);
     const trimmed = render();
     expect([trimmed.effects[LEAVE_BOX].deps, trimmed.effects[HOLD].deps]).toEqual([[true], [PAUSED_HOLD_MS]]);
     trimmed.effects[LEAVE_BOX].effect();
@@ -460,7 +466,7 @@ describe("the pauses cut", () => {
     render();
     expect([state().position, worked()]).toEqual([42, 1]);
     // A trim is a new edit: its pauses are worked out once, at the next render, and then kept.
-    slide(render().tree, 0, 10);
+    trimStart(10);
     render();
     const trimmed = worked();
     render();

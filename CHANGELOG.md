@@ -32,8 +32,9 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   Nothing changes for learners until Save captions. No database change.
 - **Video editor** (tutors, only while `MEDIA_PIPELINE` is on, and in no production build for
   now): in step 2 of the lesson wizard, Edit video on a lesson's ready uploaded video opens it full
-  screen, for someone who may edit the video. Trim the start and end with two sliders; mark a
-  start and an end and cut the part between them; bring an earlier cut back, or undo a new one;
+  screen, for someone who may edit the video. Trim the start and end with handles on the timeline
+  or typed times; mark a start and an end and cut the part between them; bring an earlier cut
+  back, or undo a new one;
   and Play the edit, which skips the cut parts, or Play the original. The preview plays at a lower
   quality than learners see. Save new version makes a new version from the original video
   with the cuts, and Go back to the original makes one from the whole original. Learners keep
@@ -434,6 +435,22 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Video editor: a better trim** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
+  build for now): the two Trim sliders are gone. Drag the start and end handles on the timeline,
+  and the video shows that spot; a handle moves only once the pointer has moved, so pressing one
+  never shifts a time. Or type a time under "Start at" or "End at": Enter sets it and shows it in
+  the video, and moving on to another control sets it and leaves the video where it is, so "Set
+  start here", "Set end here", Mark start and Mark end pressed straight from a time box still use
+  where the video stood. Or nudge either by a tenth of a second with "−0.1 s" and "+0.1 s"; a
+  nudge that can't go further is dimmed but keeps the keyboard's place. "Set start here" and "Set
+  end here" use where the video stands, as Mark start and Mark end do for a cut. The handles take
+  the arrow keys too, a tenth of a second a press or a whole second with Shift, and Home and End,
+  and tell a screen reader how far each can go. When the two handles meet, the one that can still
+  move is on top. Clicking the timeline moves the video there. Times show tenths, such as 0:05.0,
+  with the hours first from an hour on, such as 1:02:41.0. A time that can't be read, or lies past
+  the video's end, goes back to the last good one, and so does Escape; the start stays at least
+  half a second before the end, as before. The save bar's summary still shows whole seconds, and
+  what a new version is made from is unchanged. No database change.
 - **Video editor: Save new version** (tutors, only while `MEDIA_PIPELINE` is on, and in no
   production build for now): the button that makes the new version is now called "Save new
   version". It sits in a bar under the editor's heading, above the video and Trim, with "Go back to

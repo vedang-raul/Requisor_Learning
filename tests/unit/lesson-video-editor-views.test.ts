@@ -10,6 +10,8 @@
 // project requisor-feedback-1211, editor-save.html, its V1) the make box is gone: Save new version, Go
 // back to the original and the day's limit sit in the save bar under the heading, held in view as the
 // dialog scrolls, with the cards under it, and Cut this part says why when the marks are too close (S5).
+// Its S3 took the two sliders away: two handles over the timeline and the Trim group's typed times, drawn
+// by trim-controls.tsx, whose own test drives them; here they are checked in their places.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AlertCircle, Info, Loader2, Play, Scissors, X } from "lucide-react";
@@ -19,6 +21,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import { ancestorsOf, nodesOf, parse } from "./fixtures/page-ast";
 import { editorView, type EditorViewProps } from "@/components/tutor/lesson-video-editor-views";
+import type { TrimHandlers } from "@/components/tutor/trim-controls";
 import { FullWindow } from "@/components/ui/full-window";
 import { PAUSE_LEVEL_MAX } from "@/lib/media/editor-state";
 import { VERSION_FAILED, VERSION_MAKING, versionLimitLines } from "@/lib/uploads/version-words";
@@ -35,6 +38,7 @@ import { CAP_SECONDS, LESSON_TITLE, LIVE_KEPT, ORIGINAL_MS, PAUSES } from "./vid
 
 const VIEWS = join(__dirname, "..", "..", "src", "components", "tutor", "lesson-video-editor-views.tsx");
 const SHELL = join(__dirname, "..", "..", "src", "components", "tutor", "lesson-video-editor.tsx");
+const TRIM = join(__dirname, "..", "..", "src", "components", "tutor", "trim-controls.tsx");
 /**
  * The dialog's root: over the whole window; !mt-0, since the wizard's space-y-4 gives a later child a margin a plain mt-0
  * loses to; and overscroll-contain, so the wheel at the dialog's end leaves the page behind it alone (ER1-F2).
@@ -118,11 +122,16 @@ const UNTIL = new Date(2026, 11, 10, 14, 14).getTime();
 const PREVIEW = createElement("video", { "data-stand-in": "preview" });
 const IDLE: MakeBox<unknown> = Object.freeze({ kind: "idle" });
 
-type Handlers = Pick<EditorViewProps, "onClose" | "onPlayEdit" | "onPlayOriginal" | "onMake" | "onGoBack" | "onTryAgain" | "onTrimStart" | "onTrimEnd"
+type Handlers = Pick<EditorViewProps, "onClose" | "onPlayEdit" | "onPlayOriginal" | "onMake" | "onGoBack" | "onTryAgain" | "onTrim"
   | "onMarkStart" | "onMarkEnd" | "onCut" | "onBringBack" | "onUndo" | "onPausesOn" | "onPauseLevel">;
+// The sliders' onTrimStart and onTrimEnd went with them (the save mock's S3): the handles, the typed times, the nudges
+// and Set ... here all call the shell through onTrim.
+const trimHandlers = (): { readonly [K in keyof TrimHandlers]: jest.Mock } => ({
+  move: jest.fn(), key: jest.fn(), nudge: jest.fn(), type: jest.fn(), leave: jest.fn(), here: jest.fn(), draft: jest.fn(), seek: jest.fn(),
+});
 const handlers = (): Handlers => ({
   onClose: jest.fn(), onPlayEdit: jest.fn(), onPlayOriginal: jest.fn(), onMake: jest.fn(), onGoBack: jest.fn(), onTryAgain: jest.fn(),
-  onTrimStart: jest.fn(), onTrimEnd: jest.fn(), onMarkStart: jest.fn(), onMarkEnd: jest.fn(), onCut: jest.fn(), onBringBack: jest.fn(), onUndo: jest.fn(),
+  onTrim: trimHandlers(), onMarkStart: jest.fn(), onMarkEnd: jest.fn(), onCut: jest.fn(), onBringBack: jest.fn(), onUndo: jest.fn(),
   onPausesOn: jest.fn(), onPauseLevel: jest.fn(),
 });
 let on = handlers();
@@ -133,7 +142,7 @@ const callsOf = (fn: unknown): readonly unknown[] => (fn as jest.Mock).mock.call
 
 const viewOf = (changes: Partial<EditorViewProps> = {}): ReactElement => editorView({
   title: LESSON_TITLE, frame: FRAME_E2, make: IDLE, playing: false, now: NOW, preview: PREVIEW, pauses: BEFORE, analysing: false, failedLine: null,
-  ...on, ...changes,
+  trimDraft: null, ...on, ...changes,
 });
 const visibleText = (tree: ReactElement): string => textOf(renderToStaticMarkup(tree));
 const frameOf = (edit: Edit, position = 0): EditorFrame => editorFrame(edit, [], position);
@@ -163,7 +172,10 @@ function frameE2Text(card: readonly string[] = [], line: string = FRAME_E2.saveL
     ...FRAME_E2.tags.map((tag) => tag.text), ...FRAME_E2.ruler.map((tick) => tick.text),
     EDITOR_WORDS.legendKept, EDITOR_WORDS.legendGap, EDITOR_WORDS.legendCut,
     FRAME_E2.lengthLine, EDITOR_WORDS.quality, EDITOR_WORDS.playEdit, EDITOR_WORDS.playOriginal,
-    EDITOR_WORDS.trim, FRAME_E2.trim.start.label, FRAME_E2.trim.end.label,
+    // The sliders' labels, "Start at 0:04" and "End at 12:31", went with them (S3): the help line, then each row's
+    // label and its buttons; its time is the box's value, not text.
+    EDITOR_WORDS.trim, EDITOR_WORDS.trimHelp, EDITOR_WORDS.startAt, EDITOR_WORDS.nudgeEarlier, EDITOR_WORDS.nudgeLater, EDITOR_WORDS.setStartHere,
+    EDITOR_WORDS.endAt, EDITOR_WORDS.nudgeEarlier, EDITOR_WORDS.nudgeLater, EDITOR_WORDS.setEndHere,
     EDITOR_WORDS.cutOut, EDITOR_WORDS.cutHelp, FRAME_E2.markStart, FRAME_E2.markEnd, EDITOR_WORDS.cutThisPart,
     first.text, first.linkText, `${second.text}${DOT}${EDITOR_WORDS.cutNew}`, second.linkText,
     PAUSE_WORDS.legend, PAUSE_WORDS.remove, PAUSE_WORDS.sensitivity,
@@ -181,18 +193,22 @@ describe("frame E2", () => {
     expect(classOf(one(elementsOf(h1).filter((element) => element.type === "span")))).toBe("text-sm font-normal text-zinc-500");
     expect(propsOf(one(withRole(tree, "img")))["aria-label"]).toBe(FRAME_E2.label);
     expect(classOf(one(withRole(tree, "status")))).toBe("flex items-start gap-2 rounded-[14px] border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-zinc-800");
-    // Two sliders over the original, at the trim's two points, each named by its label; then the Pauses group's box
-    // and its sensitivity slider, at the level it is given.
-    const sliders = ofType(tree, "input");
-    expect(sliders.map((input) => [propsOf(input).type, propsOf(input).min, propsOf(input).max, propsOf(input).step, propsOf(input).value]))
+    // The two sliders went on purpose (the save mock's S3): the trim's two typed times, in tenths, each labelled; then
+    // the Pauses group's box and its sensitivity slider, at the level it is given. The trim's handles are sliders by
+    // role, over the timeline, valued as the trim stands, each within its own bounds since the review of 11 Dec.
+    const inputs = ofType(tree, "input");
+    expect(inputs.map((input) => [propsOf(input).type, propsOf(input).min, propsOf(input).max, propsOf(input).step, propsOf(input).value]))
       .toEqual([
-        ["range", 0, FRAME_E2.trim.max, 0.1, FRAME_E2.trim.start.value], ["range", 0, FRAME_E2.trim.max, 0.1, FRAME_E2.trim.end.value],
+        ["text", undefined, undefined, undefined, "0:04.0"], ["text", undefined, undefined, undefined, "12:31.0"],
         ["checkbox", undefined, undefined, undefined, undefined], ["range", 0, 20, 1, 10],
       ]);
     expect(ofType(tree, "label").map((label) => textIn(label)))
-      .toEqual([FRAME_E2.trim.start.label, FRAME_E2.trim.end.label, PAUSE_WORDS.remove, PAUSE_WORDS.sensitivity]);
+      .toEqual([EDITOR_WORDS.startAt, EDITOR_WORDS.endAt, PAUSE_WORDS.remove, PAUSE_WORDS.sensitivity]);
+    expect(withRole(tree, "slider").map((handle) => ["aria-label", "aria-valuemin", "aria-valuenow", "aria-valuemax"].map((name) => propsOf(handle)[name])))
+      .toEqual([[EDITOR_WORDS.startAt, 0, 4, 750.5], [EDITOR_WORDS.endAt, 4.5, 751, 761]]);
     // The rows' links with their accessible names; only the new cut says "new", in a class that reads 4.5:1 on white.
-    const links = buttons(tree).filter((button) => propsOf(button)["aria-label"] !== undefined);
+    // Until the save mock's S3 they were the only buttons named apart from their text: the trim's nudges are too now.
+    const links = ofType(tree, "li").flatMap((row) => buttons(row));
     expect(links.map((link) => [textIn(link), propsOf(link)["aria-label"]])).toEqual(FRAME_E2.rows.map((row) => [row.linkText, row.linkLabel]));
     expect(FRAME_E2.rows.map((row) => row.isNew)).toEqual([false, true]);
     expect(ofType(tree, "li").map(classOf)).toEqual([
@@ -335,13 +351,15 @@ describe("the controls", () => {
     // Marks alone change nothing, so Save is off there, with no handler at all: it is pressed where it is on.
     expect(propsOf(saveButton(tree)).onClick).toBeUndefined();
     press(saveButton(viewOf()));
-    const [startSlider, endSlider] = ofType(tree, "input");
-    (propsOf(startSlider).onChange as (event: { target: { value: string } }) => void)({ target: { value: "12.5" } });
-    (propsOf(endSlider).onChange as (event: { target: { value: string } }) => void)({ target: { value: "700.1" } });
     expect([on.onClose, on.onPlayEdit, on.onPlayOriginal, on.onGoBack, on.onMarkStart, on.onMarkEnd, on.onCut, on.onMake].map(callsOf))
       .toEqual([[[]], [[]], [[]], [[]], [[]], [[]], [[]], [[]]]);
-    // A number of seconds, never the slider's text.
-    expect([callsOf(on.onTrimStart), callsOf(on.onTrimEnd)]).toStrictEqual([[[12.5]], [[700.1]]]);
+    // The sliders' onChange went with them (S3): the trim's controls call the shell's onTrim, as trim-controls.test.ts
+    // shows control by control. Here, that the views hand them the shell's own.
+    press(buttonNamed(tree, EDITOR_WORDS.setStartHere));
+    (propsOf(one(withRole(tree, "slider").filter((handle) => propsOf(handle)["aria-label"] === EDITOR_WORDS.endAt))).onKeyDown as (event: object) => void)(
+      { key: "ArrowLeft", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, preventDefault: () => undefined },
+    );
+    expect([callsOf(on.onTrim.here), (on.onTrim.key as jest.Mock).mock.calls.map(([side]) => side)]).toEqual([[["start"]], ["end"]]);
 
     const rows = viewOf();
     press(buttonNamed(rows, EDITOR_WORDS.bringBack));
@@ -384,10 +402,13 @@ describe("the controls", () => {
       cut: "absolute inset-y-0 bg-[repeating-linear-gradient(135deg,theme(colors.zinc.600)_0_4px,theme(colors.zinc.500)_4px_8px)]",
       selected: "absolute inset-y-0 rounded border-2 border-amber-500 bg-amber-500/[0.28]",
     };
-    expect(ofType(timeline, "span").map((span) => [classOf(span), propsOf(span).style])).toEqual([
-      ...frame.pieces.map((piece) => [PIECE[piece.kind], { left: `${piece.left}%`, width: `${piece.width}%` }]),
-      ["absolute inset-y-0 w-0.5 bg-zinc-900", { left: `${frame.playhead}%` }],
-    ]);
+    expect(ofType(timeline, "span").map((span) => [classOf(span), propsOf(span).style]))
+      .toEqual(frame.pieces.map((piece) => [PIECE[piece.kind], { left: `${piece.left}%`, width: `${piece.width}%` }]));
+    // The playhead was a line inside the track until the save mock's S3, which draws it over the track with a knob above
+    // it (its tl-play), beside the two handles, in the box a click moves the video along.
+    const [track, playhead, ...handles] = kidsOf(one(elementsOf(tree).filter((element) => kidsOf(element).includes(timeline))));
+    expect([track, propsOf(playhead)["aria-hidden"], propsOf(playhead).style, handles.map((handle) => propsOf(handle).role)])
+      .toEqual([timeline, "true", { left: `${frame.playhead}%` }, ["slider", "slider"]]);
     expect(new Set(frame.pieces.map((piece) => piece.kind))).toEqual(new Set(["kept", "cut", "selected"]));
     const [tags, ruler] = elementsOf(tree).filter((element) => propsOf(element)["aria-hidden"] === "true" && ofType(element, "span").length > 1);
     expect([classOf(tags), classOf(ruler)]).toEqual(["relative h-4 text-[10.5px] text-zinc-600", "relative mt-0.5 h-3.5 text-[11px] text-zinc-600"]);
@@ -428,19 +449,25 @@ describe("the controls", () => {
       expect(BANNED.filter((phrase) => text.includes(phrase))).toEqual([]);
       expect([PAUSE_WORDS.remove, PAUSE_WORDS.sensitivity, "pauses found"].map((phrase) => timesIn(text, phrase))).toEqual([1, 1, 1]);
     }
-    // No text control: the one input that is not a slider is the Pauses group's box.
-    expect(ofType(viewOf(), "input").filter((input) => propsOf(input).type !== "range").map((input) => propsOf(input).type)).toEqual(["checkbox"]);
+    // No text control, the take editor's on-screen text: until the save mock's S3 the one input that was not a slider
+    // was the Pauses group's box; since then the trim's two typed times, labelled Start at and End at, come before it.
+    const notRanges = ofType(viewOf(), "input").filter((input) => propsOf(input).type !== "range");
+    expect(notRanges.map((input) => propsOf(input).type)).toEqual(["text", "text", "checkbox"]);
+    expect(ofType(viewOf(), "label").slice(0, 2).map((label) => [textIn(label), propsOf(label).htmlFor])).toEqual(notRanges.slice(0, 2).map((box, index) => [
+      [EDITOR_WORDS.startAt, EDITOR_WORDS.endAt][index], propsOf(box).id,
+    ]));
   });
 
-  it("F12 each slider's top is on its 0.1 s steps, at the original's end or less than a step past it", () => {
-    // A browser holds a range input's value to its steps at or below max (HTML's step rule), so a top off the steps
-    // can't be reached: the end slider dragged back to its end would trim the last few milliseconds off.
+  it("F12 the end handle's top is the original's end itself, on its 0.1 s steps or off them; the start's, half a second before the end", () => {
+    // Until the save mock's S3 the sliders' tops were rounded up to their 0.1 s steps (761.3 for 761.234 s), since a
+    // browser holds a range input to its steps (HTML's step rule). The handles have no steps: the top is the end. Until
+    // the review of 11 Dec the start's was too; it is as far as the start can go now, as screen readers are told.
     const offTheSteps = frameOf(openEdit({ originalMs: 761_234, kept: null }, CAP_SECONDS));
     expect(offTheSteps.trim.max).toBe(761.234);
-    // The Pauses group's box has no top, and its slider tops at level 20 whatever the video.
-    expect(ofType(viewOf({ frame: offTheSteps }), "input").map((input) => propsOf(input).max)).toEqual([761.3, 761.3, undefined, 20]);
-    // On the steps already, the top is the original's end itself.
-    expect(ofType(viewOf(), "input").map((input) => propsOf(input).max)).toEqual([FRAME_E2.trim.max, FRAME_E2.trim.max, undefined, 20]);
+    const tops = (frame: EditorFrame): readonly unknown[] => withRole(viewOf({ frame }), "slider").map((handle) => propsOf(handle)["aria-valuemax"]);
+    expect([tops(offTheSteps), tops(FRAME_E2)]).toEqual([[760.734, 761.234], [750.5, 761]]);
+    // The Pauses group's box has no top, and its slider tops at level 20 whatever the video; the typed times have none.
+    expect(ofType(viewOf({ frame: offTheSteps }), "input").map((input) => propsOf(input).max)).toEqual([undefined, undefined, undefined, 20]);
   });
 });
 
@@ -740,14 +767,17 @@ function ownWords(path: string, text: string): readonly string[] {
 }
 
 describe("the files", () => {
-  it("F11 the editor's two files hold no word of their own", () => {
+  it("F11 the editor's two files, and the trim's controls (the save mock's S3), hold no word of their own", () => {
     const views = readFileSync(VIEWS, "utf8");
     const shell = readFileSync(SHELL, "utf8");
-    expect([ownWords(VIEWS, views), ownWords(SHELL, shell)]).toEqual([[], []]);
-    // The views are plain functions: no hook and no directive.
-    const source = parse(VIEWS, views);
-    expect(nodesOf(source).filter(ts.isCallExpression).map((call) => call.expression.getText(source)).filter((name) => /^(React\.)?use[A-Z]/.test(name))).toEqual([]);
-    expect(views.startsWith('"use client"')).toBe(false);
+    const trim = readFileSync(TRIM, "utf8");
+    expect([ownWords(VIEWS, views), ownWords(SHELL, shell), ownWords(TRIM, trim)]).toEqual([[], [], []]);
+    // The views and the trim's controls are plain functions: no hook and no directive.
+    for (const [path, text] of [[VIEWS, views], [TRIM, trim]]) {
+      const source = parse(path, text);
+      expect(nodesOf(source).filter(ts.isCallExpression).map((call) => call.expression.getText(source)).filter((name) => /^(React\.)?use[A-Z]/.test(name))).toEqual([]);
+      expect(text.startsWith('"use client"')).toBe(false);
+    }
     // Shown to fail on a copy with one word typed in, in each form a word can take.
     const close = "{EDITOR_WORDS.close}";
     expect(views.split(close)).toHaveLength(2);

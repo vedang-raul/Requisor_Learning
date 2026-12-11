@@ -11,11 +11,14 @@
 // (PTd-2) reads the copy's audio once, in the tutor's browser, through the audio route and PTc's
 // chunked reader, with one decoding context per reading; the slider then finds again at once from
 // the loudness held. The newest edit lives in a ref, so a step or an answer that lands after an
-// await starts from it; Close aborts the reading.
+// await starts from it; Close aborts the reading. Since the save mock's S3 the trim is set by the
+// timeline's handles, typed times with their nudges, and Set start here and Set end here, each
+// through trim-input.ts; the shell holds the text being typed, so the views keep no state.
 import { useEffect, useReducer, useRef, useState } from "react";
 import { browserLeaveTarget } from "@/components/layout/uploads-provider";
 import { EditorVideo, type EditorVideoHandle, type PreviewMedia } from "@/components/lesson/uploaded-video/editor-video";
 import { editorView, type EditorViewProps } from "@/components/tutor/lesson-video-editor-views";
+import type { TrimDraft, TrimHandlers } from "@/components/tutor/trim-controls";
 import { askConfirm } from "@/components/ui/confirm-dialog";
 import { closeOnEscape } from "@/lib/captions/caption-editor-effects";
 import { leaveQuestion } from "@/lib/captions/caption-editor-words";
@@ -28,8 +31,7 @@ import { useSessionHold } from "@/lib/session/session-holds";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { ENVELOPE_RATE, loudnessOfM4a, type DecodeAt8k, type Envelope } from "@/lib/video/audio-envelope";
 import {
-  bringBack, cutMarked, DEFAULT_PAUSE_LEVEL, keptOf, markEnd, markStart, openEdit, setTrimEnd, setTrimStart, undoCut, type Edit,
-  type EditSource,
+  bringBack, cutMarked, DEFAULT_PAUSE_LEVEL, keptOf, markEnd, markStart, openEdit, undoCut, type Edit, type EditSource,
 } from "@/lib/video/edit-cuts";
 import { foundPauses, pausesCut, pausesView, reopenEdit, storedStateOf, withPauses, type PausesView } from "@/lib/video/edit-pauses";
 import { requestEditorAudio, type EditorAudio } from "@/lib/video/editor-audio";
@@ -37,6 +39,7 @@ import { editorFrame } from "@/lib/video/editor-frame";
 import { initialShellState, pollEditorVideo, shellReducer, versionStep, waitOf, type ShellAction, type ShellState } from "@/lib/video/editor-shell";
 import { pausesFailedLine } from "@/lib/video/editor-words";
 import { playEdit } from "@/lib/video/play-edit";
+import { moveTrim, nudgeTrim, trimAt, trimKey, typeTrim, type TrimSide } from "@/lib/video/trim-input";
 import type { Span } from "@/lib/video/video-editing";
 
 export type LessonVideoEditorProps = {
@@ -57,7 +60,7 @@ export type LessonVideoEditorProps = {
 type State = ShellState<Edit, EditRequestBody>;
 type Action = ShellAction<Edit, EditRequestBody>;
 type Handlers = Omit<
-  EditorViewProps, "title" | "frame" | "make" | "playing" | "now" | "preview" | "onClose" | "pauses" | "analysing" | "failedLine"
+  EditorViewProps, "title" | "frame" | "make" | "playing" | "now" | "preview" | "onClose" | "pauses" | "analysing" | "failedLine" | "trimDraft"
 >;
 
 const reduce = (state: State, action: Action): State => shellReducer(state, action);
@@ -206,6 +209,8 @@ type Calls = {
   readonly shownLevel: { current: number };
   readonly setAnalysing: (on: boolean) => void;
   readonly setFailedLine: (line: string | null) => void;
+  /** The text being typed in one of the Trim group's time boxes, or null to drop it. */
+  readonly setTrimDraft: (draft: TrimDraft | null) => void;
 };
 
 /**
@@ -364,20 +369,61 @@ function makeNow({ latest, reading, shownLevel }: Calls): EditRequestBody | null
   return makeBodyOf(reading.current === null ? base : withPauses(base, { ...base.pauses, level: shownLevel.current }));
 }
 
+/** A change to the trim or the cuts, from the newest edit, which a step from an old tree would otherwise undo. */
+function changeFrom(calls: Calls, step: (current: Edit) => Edit): Edit | null {
+  const base = calls.latest.current.edit;
+  return changeTo(calls, base === null ? null : step(base));
+}
+
+/**
+ * A move of one end of the trim, from the newest edit. The video then shows the new start or end, so the tutor sees
+ * where the new version starts or ends, as the sliders' moves did (S3's notes); a move that changes nothing leaves it.
+ */
+function trimTo(calls: Calls, side: TrimSide, step: (current: Edit) => Edit): void {
+  const next = changeFrom(calls, step);
+  const element = calls.standing();
+  if (next !== null && element !== null) element.currentTime = trimAt(next, side);
+}
+
+/**
+ * The trim's inputs (the save mock's S3), each through trim-input.ts, which holds every move as edit-cuts.ts does: to
+ * the video, and the start half a second before the end. A drag, a key, a nudge and a time typed with Enter show the
+ * new end in the video. A time committed by leaving its box leaves the video where it stands: the click that left the
+ * box may be Set ... here or a mark, which reads where the video stands (the review of 11 Dec). A typed time drops the
+ * draft whatever it was, so a refused one shows the last good time again. Set start here and Set end here take where
+ * the video stands, as Mark start and Mark end do, and leave it there; with no video standing they do nothing. A click
+ * on the timeline moves the video alone.
+ */
+function trimHandlersOf(calls: Calls): TrimHandlers {
+  const { standing, setTrimDraft } = calls;
+  return {
+    move: (side, seconds) => trimTo(calls, side, (current) => moveTrim(current, side, seconds)),
+    key: (side, key) => trimTo(calls, side, (current) => trimKey(current, side, key) ?? current),
+    nudge: (side, step) => trimTo(calls, side, (current) => nudgeTrim(current, side, step)),
+    type: (side, text) => {
+      setTrimDraft(null);
+      trimTo(calls, side, (current) => typeTrim(current, side, text));
+    },
+    leave: (side, text) => {
+      setTrimDraft(null);
+      changeFrom(calls, (current) => typeTrim(current, side, text));
+    },
+    here: (side) => {
+      const element = standing();
+      if (element !== null) changeFrom(calls, (current) => moveTrim(current, side, element.currentTime));
+    },
+    draft: setTrimDraft,
+    seek: (seconds) => {
+      const element = standing();
+      if (element !== null) element.currentTime = seconds;
+    },
+  };
+}
+
 function handlersOf(calls: Calls, { make, signedOut }: State): Handlers {
   const { dispatch, standing, latest } = calls;
   const send = (body: EditRequestBody | null): void => {
     if (body !== null) void sendVersion(calls, body);
-  };
-  // A change to the trim or the cuts, from the newest edit, which a step from an old tree would otherwise undo.
-  const change = (step: (current: Edit) => Edit): Edit | null => {
-    const base = latest.current.edit;
-    return changeTo(calls, base === null ? null : step(base));
-  };
-  // The trim moves the video to its new point, so the tutor sees where the new version starts or ends.
-  const moveTo = (next: Edit | null, seconds: (moved: Edit) => number): void => {
-    const element = standing();
-    if (next !== null && element !== null) element.currentTime = seconds(next);
   };
   // A mark reads where the standing video is, and keeps the edit playing.
   const mark = (step: (current: Edit, seconds: number) => Edit): void => {
@@ -401,13 +447,12 @@ function handlersOf(calls: Calls, { make, signedOut }: State): Handlers {
       send(base === null ? null : wholeBody(base.originalMs, base.capSeconds));
     },
     onTryAgain: () => send(make.kind === "failed" ? make.body : null),
-    onTrimStart: (seconds) => moveTo(change((current) => setTrimStart(current, seconds)), (moved) => moved.trimStart),
-    onTrimEnd: (seconds) => moveTo(change((current) => setTrimEnd(current, seconds)), (moved) => moved.trimEnd),
+    onTrim: trimHandlersOf(calls),
     onMarkStart: () => mark(markStart),
     onMarkEnd: () => mark(markEnd),
-    onCut: () => change(cutMarked),
-    onBringBack: (id) => change((current) => bringBack(current, id)),
-    onUndo: (id) => change((current) => undoCut(current, id)),
+    onCut: () => changeFrom(calls, cutMarked),
+    onBringBack: (id) => changeFrom(calls, (current) => bringBack(current, id)),
+    onUndo: (id) => changeFrom(calls, (current) => undoCut(current, id)),
     ...pauseHandlersOf(calls),
   };
 }
@@ -418,6 +463,8 @@ export function LessonVideoEditor(props: LessonVideoEditorProps) {
   // Whether the copy's audio is being read, and the line of the last reading that failed, until the next try.
   const [analysing, setAnalysing] = useState(false);
   const [failedLine, setFailedLine] = useState<string | null>(null);
+  // The text being typed in one of the Trim group's time boxes (the save mock's S3), until Enter, leaving the box or Escape.
+  const [trimDraft, setTrimDraft] = useState<TrimDraft | null>(null);
   const video = useRef<EditorVideoHandle | null>(null);
   const open = useRef(false);
   const calling = useRef(false);
@@ -447,7 +494,9 @@ export function LessonVideoEditor(props: LessonVideoEditorProps) {
   useEffect(() => (changed ? warnWhile(browserLeaveTarget()) : undefined), [changed]);
   useEffect(() => closeOnEscape({ doc: document, asking, onClose: () => closing.current() }), []);
   useSessionHold(changed ? PAUSED_HOLD_MS : null);
-  const calls: Calls = { props, dispatch, standing, open, calling, asking, changed, latest, envelope, reading, shownLevel, setAnalysing, setFailedLine };
+  const calls: Calls = {
+    props, dispatch, standing, open, calling, asking, changed, latest, envelope, reading, shownLevel, setAnalysing, setFailedLine, setTrimDraft,
+  };
   // Set at every render, as the caption editor sets its own, so Escape runs this render's close.
   closing.current = () => void closeEditor(calls);
   const opened = (source: Session): void => openSession(calls, source);
@@ -457,7 +506,7 @@ export function LessonVideoEditor(props: LessonVideoEditorProps) {
   const preview = <EditorVideo key={assetId} assetId={assetId} title={title} signedOut={signedOut} onSession={opened} onHandle={handed} onGone={onClose} />;
   return editorView({
     title, frame: edit === null ? null : editorFrame(edit, cutOf(edit), position ?? 0), make, playing, now: Date.now(), preview,
-    pauses: edit === null ? BEFORE_OPEN : pausesShown(edit), analysing, failedLine,
+    pauses: edit === null ? BEFORE_OPEN : pausesShown(edit), analysing, failedLine, trimDraft,
     ...handlersOf(calls, state), onClose: () => closing.current(),
   });
 }

@@ -6,18 +6,21 @@
 // states mock (Open Design project 'Requisor: removing pauses, the states (9 Dec)'), each with its
 // state there. The save bar's words and Cut this part's line for marks too close are quoted from the
 // save mock of 11 Dec (Open Design project requisor-feedback-1211, editor-save.html), each with its
-// frame and its line there. The middle dot and the ellipsis are built from their codes, so this file
-// stays ASCII.
+// frame and its line there, and so are the better trim's words (its S3). The middle dot, the ellipsis
+// and the trim's minus sign are built from their codes, so this file stays ASCII.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import * as words from "@/lib/video/editor-words";
 import {
-  cutLinkLabel, cutName, cutRowText, DOT, EDITOR_WORDS, editorClock, endAtLine, lengthLine, markLabel, PAUSE_WORDS,
-  pausesCutLine, pausesFailedLine, pausesFoundLine, startAtLine, summaryLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
+  cutLinkLabel, cutName, cutRowText, DOT, EDITOR_WORDS, editorClock, lengthLine, markLabel, PAUSE_WORDS,
+  pausesCutLine, pausesFailedLine, pausesFoundLine, summaryLine, TAKE_WORDS, timelineLabel, titlePart, uploadsLine,
 } from "@/lib/video/editor-words";
 import { LESSON_TITLE } from "./fixtures/editor-frames";
 
 const MIDDLE_DOT = String.fromCharCode(0x00b7);
 const ELLIPSIS = String.fromCharCode(0x2026);
+// The save mock's &minus; (S3), U+2212, not a hyphen.
+const MINUS = String.fromCharCode(0x2212);
 const D = ` ${MIDDLE_DOT} `;
 const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "video", "editor-words.ts");
 
@@ -25,6 +28,9 @@ const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "video", "edi
 // purpose (its S1 Words line): the make box's heading, makeHeading ("Make the new version", 450), and its sentence,
 // makeText ("The new version is made from your original video with these cuts. ...", 451), are gone with the box,
 // and its button, make ("Make the new version", 453), is now save, in the save bar with Go back and the day's limit.
+// Its S3 changed it again on purpose: the trim's eleven words came with the handles, the typed times and their nudges
+// (S3's Words line, editor-save.html:923). The sliders' labels, "Start at 0:04" and "End at 12:31" (462, 463), were
+// startAtLine's and endAtLine's, not this list's, and went with the sliders.
 const MOCK_EDITOR_WORDS = {
   heading: "Edit your video", // 398 (300)
   close: "Close", // 399 (301)
@@ -41,6 +47,17 @@ const MOCK_EDITOR_WORDS = {
   goBack: "Go back to the original", // 454
   limit: "You can make 10 new versions of this video a day.", // 456
   trim: "Trim", // 461 (348)
+  trimHelp: "Drag the handles on the timeline, or type a time.", // S3, editor-save.html:880
+  startAt: "Start at", // S3, editor-save.html:882
+  endAt: "End at", // S3, editor-save.html:891
+  nudgeEarlier: `${MINUS}0.1 s`, // S3, editor-save.html:884, :893
+  nudgeLater: "+0.1 s", // S3, editor-save.html:886, :895
+  startEarlier: "Start 0.1 second earlier", // S3, editor-save.html:884
+  startLater: "Start 0.1 second later", // S3, editor-save.html:886
+  endEarlier: "End 0.1 second earlier", // S3, editor-save.html:893
+  endLater: "End 0.1 second later", // S3, editor-save.html:895
+  setStartHere: "Set start here", // S3, editor-save.html:887
+  setEndHere: "Set end here", // S3, editor-save.html:896
   cutOut: "Cut out a section", // 466 (353)
   cutHelp: "Play or drag to where the part starts and mark it. Do the same where it ends, then cut it.", // 467 (354)
   markStart: "Mark start", // 469 (356)
@@ -93,7 +110,9 @@ describe("the editor's words", () => {
   it("frame E2's fixed words, character for character", () => {
     expect(EDITOR_WORDS).toEqual(MOCK_EDITOR_WORDS);
     // 25 before the save mock: its three make box words went, and its four new words came (S1, S1's notes, S5).
-    expect(Object.keys(EDITOR_WORDS)).toHaveLength(26);
+    // Then 26, until its S3's eleven came: the help line, Start at and End at, the two nudges and the four names a
+    // screen reader reads for them, and Set start here and Set end here.
+    expect(Object.keys(EDITOR_WORDS)).toHaveLength(37);
     expect(["makeHeading", "makeText", "make"].filter((key) => key in EDITOR_WORDS)).toEqual([]);
   });
 
@@ -119,7 +138,9 @@ describe("the editor's words", () => {
     expect(lengthLine("lesson", 576.919, 761, 14, 2)).toBe(`New version runs 9:37 of the original 12:41${D}14 pauses cut${D}2 sections cut`); // 442
     expect([markLabel("start", 520), markLabel("end", 545)]).toEqual([`Mark start${D}8:40`, `Mark end${D}9:05`]); // 356, 357
     expect([markLabel("start", null), markLabel("end", null)]).toEqual(["Mark start", "Mark end"]); // 469, 470
-    expect([startAtLine(4), endAtLine(751)]).toEqual(["Start at 0:04", "End at 12:31"]); // 462, 463
+    // The sliders' labels, "Start at 0:04" and "End at 12:31" (462, 463), went with the sliders on purpose (the save
+    // mock's S3): its rows say "Start at" and "End at" with the time in its own box, in tenths (trim-input.ts).
+    expect(["startAtLine", "endAtLine"].filter((name) => name in words)).toEqual([]);
     expect(cutName(1)).toBe("Cut 1"); // 437
     expect(cutRowText(1, 192, 245)).toBe(`Cut 1${D}3:12 to 4:05${D}53 s`); // 476
     expect(cutRowText(2, 520, 545)).toBe(`Cut 2${D}8:40 to 9:05${D}25 s`); // 477
@@ -180,15 +201,17 @@ describe("the editor's words", () => {
     expect(lines).toEqual([MOCK_PAUSE_WORDS.retryFirst, MOCK_PAUSE_WORDS.retryStayed, MOCK_PAUSE_WORDS.noRetryFirst, MOCK_PAUSE_WORDS.noRetryStayed]);
   });
 
-  it("the file holds U+00B7 and U+2026 only as one escape each, with no byte past ASCII and no CR", () => {
+  it("the file holds U+00B7, U+2026 and U+2212 only as one escape each, with no byte past ASCII and no CR", () => {
     const bytes = readFileSync(WORDS_FILE);
     expect([...bytes].filter((byte) => byte > 127 || byte === 13)).toEqual([]);
     const text = bytes.toString("latin1");
-    expect(["\\u00b7", "\\u2026"].map((escape) => text.split(escape).length - 1)).toEqual([1, 1]);
+    expect(["\\u00b7", "\\u2026", "\\u2212"].map((escape) => text.split(escape).length - 1)).toEqual([1, 1, 1]);
     // While the strings hold the characters themselves.
     expect(DOT).toBe(D);
     expect(Array.from(DOT, (character) => character.codePointAt(0))).toEqual([0x20, 0xb7, 0x20]);
     expect(PAUSE_WORDS.listening.endsWith(ELLIPSIS)).toBe(true);
+    // The earlier nudge starts with the minus sign itself, U+2212, not a hyphen (0x2d).
+    expect(Array.from(EDITOR_WORDS.nudgeEarlier, (character) => character.codePointAt(0))).toEqual([0x2212, 0x30, 0x2e, 0x31, 0x20, 0x73]);
   });
 
   it("every list of words is frozen, with straight apostrophes only", () => {

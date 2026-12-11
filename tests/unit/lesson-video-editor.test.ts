@@ -183,8 +183,35 @@ const press = (tree: ReactElement, name: string): void => (propsOf(buttonOf(tree
 /** The mark button whose label starts with this word, whatever time it shows. */
 const pressMark = (tree: ReactElement, word: string): void =>
   (propsOf(one(elementsOf(tree).filter((element) => element.type === "button" && textIn(element).startsWith(word)))).onClick as () => void)();
-const slide = (tree: ReactElement, which: 0 | 1, value: number): void =>
-  (propsOf(elementsOf(tree).filter((element) => element.type === "input")[which]).onChange as (event: { target: { value: string } }) => void)({ target: { value: String(value) } });
+type Fn = (event: unknown) => void;
+/** The trim's time box a row's label names (the save mock's S3, which took the sliders and this file's slide away). */
+function boxOf(tree: ReactElement, word: string): Props {
+  const label = one(elementsOf(tree).filter((element) => element.type === "label" && textIn(element) === word));
+  return propsOf(one(elementsOf(tree).filter((element) => element.type === "input" && propsOf(element).id === propsOf(label).htmlFor)));
+}
+/** Types a time in a row's box and presses Enter, each on the newest render, as a tutor does. */
+function typeTime(word: string, text: string): void {
+  (boxOf(render().tree, word).onChange as Fn)({ target: { value: text } });
+  (boxOf(render().tree, word).onKeyDown as Fn)({ key: "Enter", preventDefault: () => undefined, stopPropagation: () => undefined });
+}
+/**
+ * Drags the handle with this name from its middle to x, on a timeline 1,000 px wide from 0, each step on the newest
+ * render. Its middle is its value on the video's length, the frame's trim.max: until the review of 11 Dec the length
+ * was read from the handle's aria-valuemax, which is now as far as that handle can go.
+ */
+function drag(word: string, x: number): void {
+  const held = new Set<unknown>();
+  const element = {
+    parentElement: { getBoundingClientRect: () => ({ left: 0, width: 1000 }) }, hasPointerCapture: (id: unknown) => held.has(id),
+    setPointerCapture: (id: unknown) => { held.add(id); }, releasePointerCapture: (id: unknown) => { held.delete(id); },
+  };
+  const handle = (): Props => propsOf(one(elementsOf(render().tree).filter((each) => propsOf(each).role === "slider" && propsOf(each)["aria-label"] === word)));
+  const middle = (1000 * Number(handle()["aria-valuenow"])) / editNow().duration;
+  const at = (clientX: number) => ({ currentTarget: element, pointerId: 1, button: 0, clientX });
+  (handle().onPointerDown as Fn)(at(middle));
+  (handle().onPointerMove as Fn)(at(x));
+  (handle().onPointerUp as Fn)(at(x));
+}
 const videoOf = (tree: ReactElement): ReactElement => one(elementsOf(tree).filter((element) => element.type === EditorVideo));
 const videoProps = (tree: ReactElement): VideoProps => propsOf(videoOf(tree)) as unknown as VideoProps;
 const alertText = (tree: ReactElement): readonly string[] =>
@@ -199,9 +226,10 @@ const standIn = (currentTime = 0): StandIn => ({
  */
 const NO_OP = (): void => undefined;
 const OFF_VIEW: PausesView = Object.freeze({ on: false, level: 10, line: null, note: null, candidates: 0, long: false });
+const NO_TRIM = Object.freeze({ move: NO_OP, key: NO_OP, nudge: NO_OP, type: NO_OP, leave: NO_OP, here: NO_OP, draft: NO_OP, seek: NO_OP });
 const expectedText = (frame: EditorFrame | null, make: MakeBox<unknown> = { kind: "idle" }, now = 0): string => visibleText(editorView({
   title: LESSON_TITLE, frame, make, playing: false, now, preview: null, onClose: NO_OP, onPlayEdit: NO_OP, onPlayOriginal: NO_OP, onMake: NO_OP,
-  onGoBack: NO_OP, onTryAgain: NO_OP, onTrimStart: NO_OP, onTrimEnd: NO_OP, onMarkStart: NO_OP, onMarkEnd: NO_OP, onCut: NO_OP, onBringBack: NO_OP, onUndo: NO_OP,
+  onGoBack: NO_OP, onTryAgain: NO_OP, trimDraft: null, onTrim: NO_TRIM, onMarkStart: NO_OP, onMarkEnd: NO_OP, onCut: NO_OP, onBringBack: NO_OP, onUndo: NO_OP,
   pauses: OFF_VIEW, analysing: false, failedLine: null, onPausesOn: NO_OP, onPauseLevel: NO_OP,
 }));
 
@@ -491,30 +519,33 @@ describe("cutting and playing", () => {
   });
 
   it("L10 Trim moves the video to the new point and pauses an edit that is playing", () => {
+    // The sliders did this until the save mock's S3; the typed times do it here, the handles and the nudges in
+    // lesson-video-editor-trim.test.ts.
     const element = standIn(100);
     const shown = openWith(element);
     press(shown.tree, EDITOR_WORDS.playEdit);
-    slide(render().tree, 0, 30);
+    typeTime(EDITOR_WORDS.startAt, "0:30");
     expect([editNow().trimStart, element.currentTime, element.pause.mock.calls.length, state().playing]).toEqual([30, 30, 1, false]);
-    slide(render().tree, 1, 700);
+    typeTime(EDITOR_WORDS.endAt, "11:40");
     expect([editNow().trimEnd, element.currentTime, element.pause.mock.calls.length]).toEqual([700, 700, 1]);
     // A move that changes nothing does nothing: the edit plays on, and the video stays where it is.
     press(render().tree, EDITOR_WORDS.playEdit);
     element.currentTime = 650;
     const sent = mockHooks.dispatched.length;
-    slide(render().tree, 1, 700);
+    typeTime(EDITOR_WORDS.endAt, "11:40");
     expect([element.currentTime, element.pause.mock.calls.length, state().playing, mockHooks.dispatched.length]).toEqual([650, 1, true, sent]);
     // Held to the end, the start moves the video to where it was held.
-    slide(render().tree, 0, 761);
+    typeTime(EDITOR_WORDS.startAt, "12:41");
     expect([editNow().trimStart, element.currentTime]).toEqual([699.5, 699.5]);
   });
 
-  it("L21 the end slider dragged back to its end keeps a whole video whole, whatever its length", () => {
-    // A browser hands on the top of the slider's 0.1 s steps at or below its max (HTML's step rule).
-    const browserTop = (max: number): number => Math.floor(max * 10 + 1e-6) / 10;
-    const shown = openWith(standIn(), PROPS, { originalMs: 761_234, kept: null });
-    const end = elementsOf(shown.tree).filter((element) => element.type === "input")[1];
-    slide(shown.tree, 1, browserTop(propsOf(end).max as number));
+  it("L21 the end handle dragged back to the timeline's end keeps a whole video whole, whatever its length", () => {
+    // The end slider did this until the save mock's S3, its top held to its 0.1 s steps. The handle reads the far right
+    // as the exact end, even where the end's tenth rounds down: 761.234 s shows 12:41.2.
+    openWith(standIn(), PROPS, { originalMs: 761_234, kept: null });
+    drag(EDITOR_WORDS.endAt, 500);
+    expect(editNow().trimEnd).toBe(380.6);
+    drag(EDITOR_WORDS.endAt, 1000);
     const after = render();
     expect([editNow().trimEnd, after.effects[LEAVE_BOX].deps, after.effects[HOLD].deps]).toEqual([761.234, [false], [null]]);
   });
