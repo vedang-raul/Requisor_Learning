@@ -14,7 +14,7 @@
 // calls them, passes.
 import { readFileSync } from "node:fs";
 import * as ts from "typescript";
-import type { HlsLibrary, HlsPlayback } from "@/lib/player/attach-hls";
+import type { HlsLevel, HlsLibrary, HlsPlayback } from "@/lib/player/attach-hls";
 import {
   startHlsController, type Carry, type Playback, type PlayerLink, type PlayerReport,
 } from "@/lib/player/hls-controller";
@@ -237,7 +237,10 @@ type Video = {
 
 const once = (names: readonly string[]): readonly string[] => [...new Set(names)];
 
-/** The lesson's video element as the controller uses it: listeners, the three fields it reads and a play() that resolves. */
+/**
+ * The lesson's video element as the controller uses it: listeners, the three fields it reads, the
+ * screen it is shown on and a play() that resolves.
+ */
 function fakeVideo(): Video {
   let listening: ReadonlyArray<readonly [event: string, listener: () => void]> = [];
   let added: readonly string[] = [];
@@ -245,6 +248,9 @@ function fakeVideo(): Video {
     currentTime: 0,
     paused: true,
     playbackRate: 1,
+    // A 1366x768 screen, so the manifest's sizes below cap Auto, and the listener runs the branch
+    // that writes the cap to the live instance (hls-controller-quality.test.ts holds the cap itself).
+    ownerDocument: { defaultView: { screen: { width: 1366, height: 768 }, devicePixelRatio: 1 } },
     addEventListener: (event: string, listener: () => void): void => {
       listening = [...listening, [event, listener]];
       added = [...added, event];
@@ -287,11 +293,15 @@ type EventNames = { readonly hls: readonly string[]; readonly media: readonly st
 
 const MEDIA_EVENTS: readonly MediaEvent[] = ["play", "playing", "seeking", "pause"];
 
+// The renditions the manifest lists, lowest first, as hls.js sorts them: 1080p is over the floor
+// of 720 lines and more than the element's 1366x768 screen shows, so Auto is capped at 720p.
+const SIZED_LEVELS: readonly HlsLevel[] = [{ width: 640, height: 360 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }];
+
 /**
  * Fires every event the wire listens for, so a hook set later, in a listener, shows too: the
- * manifest, the element's events, a buffered fragment, an end, a fatal media error, which the
- * controller recovers from, and then the run's last error. Returns the events it fired, which the
- * drive checks against those the wire listens for.
+ * manifest, with sizes that cap Auto, the element's events, a buffered fragment, an end, a fatal
+ * media error, which the controller recovers from, and then the run's last error. Returns the
+ * events it fired, which the drive checks against those the wire listens for.
  */
 function fireEveryEvent({ Hls, emit }: Fake, video: Video, ending: Ending): EventNames {
   const { Events, ErrorTypes } = Hls;
@@ -300,7 +310,7 @@ function fireEveryEvent({ Hls, emit }: Fake, video: Video, ending: Ending): Even
     fired.push(event);
     emit(event, data);
   };
-  fire(Events.MANIFEST_PARSED, { levels: [], firstLevel: 0 });
+  fire(Events.MANIFEST_PARSED, { levels: SIZED_LEVELS, firstLevel: 0 });
   MEDIA_EVENTS.forEach((event) => video.fire(event));
   fire(Events.FRAG_BUFFERED, { id: "main", frag: { start: 0, duration: 6 } });
   fire(Events.MEDIA_ENDED, { stalled: false });
@@ -317,7 +327,8 @@ type Hooks = {
 };
 
 const NO_HOOKS: Hooks = { instance: [], config: [], userConfig: [] };
-const CARRY: Carry = { time: 42, paused: false, rate: 1.5 };
+// With a bandwidth estimate, so the carry run's listener writes it to the live instance too.
+const CARRY: Carry = { time: 42, paused: false, rate: 1.5, estimate: 2_000_000 };
 
 // The in operator finds a hook however it was put there: inherited, or defined as not enumerable.
 const hooksIn = (target: object): readonly string[] => REQUEST_HOOKS.filter((hook) => hook in target);
@@ -376,8 +387,15 @@ function drive(resume: Playback["resume"], ending: Ending) {
 // error handling's recover, halt and report branches.
 const RUNS = [["start", "halt"], ["carry", "report"]] as const;
 
-/** The calls every run makes: the listeners loaded and recovered, and the cleanup destroyed the instance. */
-const EVERY_RUN_CALLS: readonly string[] = ["startLoad", "recoverMediaError", "destroy"];
+/**
+ * The calls every run makes: the listeners capped Auto, loaded and recovered, and the cleanup
+ * destroyed the instance. The carry run also starts hls.js's estimate from the carry's.
+ */
+const EVERY_RUN_CALLS: readonly string[] = ["autoLevelCapping", "startLoad", "recoverMediaError", "destroy"];
+const RUN_CALLS: Readonly<Record<Playback["resume"], readonly string[]>> = {
+  start: EVERY_RUN_CALLS,
+  carry: [...EVERY_RUN_CALLS, "bandwidthEstimate"],
+};
 
 describe("hls.js's request setup", () => {
   let sources: readonly ts.SourceFile[] = [];
@@ -600,7 +618,10 @@ describe("hls.js's request setup", () => {
   // attachHls's wire call). The listeners the wire adds run too, so a hook set later, by one of
   // them, fails here as well, and so does one put in the class's DefaultConfig, which hls.js
   // copies into each new instance's config. Each run also shows it fired every event the wire
-  // listened for and ended in the branch it was meant to, so no listener or branch went unrun.
+  // listened for and ended in the branch it was meant to, so no listener or branch went unrun. That
+  // includes the quality core's two writes to the live instance once the manifest is parsed: the
+  // cap on Auto in both runs, and the carried estimate in the carry run, so a hook set in either
+  // branch fails here too.
   it("the controller's wire leaves hls.js's request setup alone", () => {
     expect(RUNS.map(([resume, ending]) => drive(resume, ending))).toEqual(RUNS.map(([resume, ending]) => ({
       resume,
@@ -611,7 +632,7 @@ describe("hls.js's request setup", () => {
       neverFired: { hls: [], media: [] },
       lastReport: LAST_REPORT[ending],
       // A halt shows as stopLoad; a report calls nothing on hls.js.
-      calls: expect.arrayContaining(ending === "halt" ? [...EVERY_RUN_CALLS, "stopLoad"] : EVERY_RUN_CALLS),
+      calls: expect.arrayContaining(ending === "halt" ? [...RUN_CALLS[resume], "stopLoad"] : RUN_CALLS[resume]),
     })));
   });
 });

@@ -110,6 +110,51 @@ describe("attachHls", () => {
     ]);
   });
 
+  // The quality core (after the 10 Dec demo) reads the levels and the bandwidth estimate, and sets
+  // the estimate and the cap on Auto (hls-names.test.ts holds hls.js to these). hls.js fills its
+  // levels before it sends MANIFEST_PARSED, with the array that event carries, and so does the
+  // fake. Each setting is written down, in order, among the other calls; reading writes nothing.
+  it("hands the wiring a player whose levels come with the manifest, and whose estimate and cap settings are written down", () => {
+    const { Hls, steps, emit } = fakeHls({ estimate: 2_400_000 });
+    const levels = [{ width: 640, height: 360 }, { width: 1280, height: 720 }];
+    const seen: unknown[] = [];
+    attachHls({
+      Hls,
+      media: video,
+      src: SRC,
+      wire: (hls) => {
+        seen.push(hls.levels, hls.bandwidthEstimate, hls.autoLevelCapping);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => seen.push(hls.levels));
+        hls.bandwidthEstimate = 3_100_000;
+        hls.autoLevelCapping = 1;
+        seen.push(hls.bandwidthEstimate, hls.autoLevelCapping);
+      },
+    });
+    emit("hlsManifestParsed", { levels, firstLevel: 0 });
+    expect(seen).toEqual([[], 2_400_000, -1, 3_100_000, 1, levels]);
+    expect(seen[seen.length - 1]).toBe(levels);
+    expect(steps).toEqual([
+      ["isSupported"], ["new", hlsOptions()], ["on", "hlsManifestParsed"], ["bandwidthEstimate", 3_100_000], ["autoLevelCapping", 1],
+      ["loadSource", SRC], ["attachMedia", video],
+    ]);
+  });
+
+  // hls.js's bandwidthEstimate is NaN only without an estimator, which hls.js 1.7.4 always has while
+  // it lives. The fake answers NaN unless a test gives an estimate, so a carry holds one only where
+  // a test means it to.
+  it("the fake answers NaN for the estimate unless a test gives one", () => {
+    const { Hls } = fakeHls();
+    expect(new Hls(hlsOptions()).bandwidthEstimate).toBeNaN();
+  });
+
+  // hls.js always sends MANIFEST_PARSED with its levels, so a test that sends one without them is mistaken.
+  it("the fake refuses a MANIFEST_PARSED without its levels", () => {
+    const { Hls, emit } = fakeHls();
+    attachHls({ Hls, media: video, src: SRC });
+    expect(() => emit("hlsManifestParsed", undefined)).toThrow("these tests send MANIFEST_PARSED with its levels, as hls.js does");
+    expect(() => emit("hlsManifestParsed", { firstLevel: 0 })).toThrow("these tests send MANIFEST_PARSED with its levels, as hls.js does");
+  });
+
   it("destroys the player and rethrows when wiring throws", () => {
     const { Hls, steps } = fakeHls();
     const wire = (): void => {

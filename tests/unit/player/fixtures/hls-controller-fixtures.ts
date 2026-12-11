@@ -3,12 +3,16 @@
 // word for word, adding only export, when it split that file under 800 lines. Jest runs in node,
 // with no DOM, so the element is a stand-in with listeners, the three fields the controller reads
 // and a play() promise, and hls.js is fake-hls.ts's fake, made to reset the element where
-// hls.js's detachMedia does. Event and error data are typed from hls.js's own declarations, so
-// npx tsc --noEmit -p . fails on a field hls.js doesn't have. Builders only: a helper that calls
-// Jest's expect stays in a test file.
+// hls.js's detachMedia does. Since the quality core (after the 10 Dec demo) the element also has
+// a default speed, which its reset honours, and a document whose window's screen caps Auto
+// (hls-controller-quality.test.ts), and speedWrites writes down each speed a controller sets on
+// it, and refuseSpeed makes it refuse one, for both controllers' tests. Event and error data are
+// typed from hls.js's own declarations, so npx tsc --noEmit -p . fails on a field hls.js doesn't
+// have. Builders only: a helper that calls Jest's expect stays in a test file.
 import type { ErrorData, FragBufferedData, IErrorAction, MediaEndedData } from "hls.js";
-import type { HlsLibrary } from "@/lib/player/attach-hls";
+import type { HlsLevel, HlsLibrary } from "@/lib/player/attach-hls";
 import { startHlsController, type Carry, type Playback, type PlayerLink, type PlayerReport } from "@/lib/player/hls-controller";
+import type { ScreenView } from "@/lib/player/playback-choices";
 import { PLAYLIST_SRC, fakeHls, type Fake, type Step } from "./fake-hls";
 
 /** The element events the controller listens to. Typed, so tsc rejects a misspelt one. */
@@ -17,21 +21,32 @@ export const MEDIA_EVENTS: readonly MediaEvent[] = ["play", "playing", "pause", 
 
 export type PlayResult = "resolve" | "reject" | "abort" | "throw";
 
+/** A window as the controller reads it to cap Auto: its screen in CSS pixels and its devicePixelRatio. */
+export const windowWith = (width: number, height: number, devicePixelRatio: number): ScreenView =>
+  ({ screen: { width, height }, devicePixelRatio });
+
 /**
  * Stands in for the lesson's video element. play() acts as a browser's does: allowed, it unpauses
  * at once; refused by the autoplay rules, it leaves the element paused and rejects with
  * NotAllowedError. "abort" unpauses, then rejects with AbortError, as a pending play() does when
  * the element reloads or pause() comes first. "throw" stands for an element that breaks outright.
+ * Its document has the window given, whose screen the controller reads to cap Auto, or none.
  */
 export class FakeVideo {
   currentTime = 0;
   paused = true;
   playbackRate = 1;
+  /** The speed the browser's load algorithm sets playbackRate back to on every new source. */
+  defaultPlaybackRate = 1;
   plays = 0;
+  /** The element's document: the window it is shown in, or none, as for a document without one. */
+  ownerDocument: { readonly defaultView: ScreenView | null };
   /** Protected, so native-video.ts's stand-in can fire the events Safari's own HLS listens to (task 4.3). */
   protected listeners: ReadonlyArray<readonly [type: string, listener: () => void]> = [];
 
-  constructor(private readonly playResult: PlayResult = "resolve") {}
+  constructor(private readonly playResult: PlayResult = "resolve", view: ScreenView | null = null) {
+    this.ownerDocument = { defaultView: view };
+  }
 
   addEventListener(type: string, listener: () => void): void {
     this.listeners = [...this.listeners, [type, listener]];
@@ -56,12 +71,12 @@ export class FakeVideo {
 
   /**
    * What hls.js's detachMedia does to the element: it takes the source away, so the browser's load
-   * algorithm rewinds it to 0, pauses it and sets its speed back to the default.
+   * algorithm rewinds it to 0, pauses it and sets its speed back to the default, defaultPlaybackRate.
    */
   reset(): void {
     this.currentTime = 0;
     this.paused = true;
-    this.playbackRate = 1;
+    this.playbackRate = this.defaultPlaybackRate;
   }
 
   /** The event types listened for, in the order they were added. */
@@ -80,10 +95,64 @@ export class FakeVideo {
   }
 }
 
+/** The element's speed, and the default speed the browser's load algorithm sets it back to. */
+export type SpeedField = "playbackRate" | "defaultPlaybackRate";
+
+/**
+ * Writes down each speed set on the element from now on, as [field, value], in order. The
+ * stand-in's own reset is left out: that is the browser's load algorithm setting playbackRate back
+ * to the default on a new source, which no controller writes.
+ */
+export function speedWrites(video: FakeVideo): ReadonlyArray<readonly [field: SpeedField, value: number]> {
+  const writes: Array<readonly [field: SpeedField, value: number]> = [];
+  let inReset = false;
+  const reset = video.reset.bind(video);
+  Object.defineProperty(video, "reset", {
+    configurable: true,
+    value: (): void => {
+      inReset = true;
+      try {
+        reset();
+      } finally {
+        inReset = false;
+      }
+    },
+  });
+  const fields: readonly SpeedField[] = ["playbackRate", "defaultPlaybackRate"];
+  fields.forEach((field) => {
+    let speed = video[field];
+    Object.defineProperty(video, field, {
+      configurable: true,
+      get: () => speed,
+      set: (next: number) => {
+        if (!inReset) writes.push([field, next]);
+        speed = next;
+      },
+    });
+  });
+  return writes;
+}
+
+/**
+ * Makes one of the element's speed setters throw, as an element refusing a speed might: one it
+ * can't play throws NotSupportedError. Reading it still gives the speed it had.
+ */
+export function refuseSpeed(video: FakeVideo, field: SpeedField): void {
+  const speed = video[field];
+  Object.defineProperty(video, field, {
+    configurable: true,
+    get: () => speed,
+    set: () => {
+      throw new Error("the element refused the speed");
+    },
+  });
+}
+
 /**
  * The fake hls.js, made to reset the element where hls.js 1.7.4 detaches it: destroy() and
  * recoverMediaError() both call detachMedia (src/hls.ts:462-466, 699-715). So a controller that
- * reads the element after either call reads 0, paused and speed 1, as it would in a browser.
+ * reads the element after either call reads 0, paused and its default speed, as it would in a
+ * browser.
  */
 export function resetting(Hls: HlsLibrary, video: FakeVideo): HlsLibrary {
   return class extends Hls {
@@ -132,12 +201,18 @@ export type Settings = {
   readonly extend?: (Hls: HlsLibrary) => HlsLibrary;
   /** The link's answer to whether the renewal is due or the session has expired (4.2.7a); not due unless given. */
   readonly renewalDue?: () => boolean;
+  /** The window the element is shown in, whose screen the controller reads to cap Auto; none unless given. */
+  readonly screen?: ScreenView;
+  /** What the fake hls.js's bandwidthEstimate answers until it is set: NaN unless given. */
+  readonly estimate?: number;
 };
 
 /** Starts a controller on a fresh fake hls.js and element, with a link that writes down every report, and gives back the playback it started with. */
-export function setup({ resume = "start", carry = null, supported = true, play = "resolve", report, extend, renewalDue }: Settings = {}) {
-  const fake = fakeHls({ supported });
-  const video = new FakeVideo(play);
+export function setup({
+  resume = "start", carry = null, supported = true, play = "resolve", report, extend, renewalDue, screen, estimate,
+}: Settings = {}) {
+  const fake = fakeHls({ supported, estimate });
+  const video = new FakeVideo(play, screen ?? null);
   const reports: PlayerReport[] = [];
   const link: PlayerLink = { carry, media: null, report: report ?? ((sent) => { reports.push(sent); }), renewalDue: renewalDue ?? (() => false) };
   const Hls = resetting(fake.Hls, video);
@@ -154,8 +229,13 @@ export const ofKind = (reports: readonly PlayerReport[], kind: PlayerReport["kin
 // Lets a play() promise settle, and anything it chains.
 export const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-// hls.js's MANIFEST_PARSED data; the controller reads none of it.
+// hls.js's MANIFEST_PARSED data, listing no levels. The controller reads none of it: the fake fills
+// hls.levels from it, as hls.js does, and the controller reads that.
 export const PARSED = { levels: [], firstLevel: 0 };
+
+/** MANIFEST_PARSED's data listing the levels given, which should be lowest first, as hls.js sorts them. */
+export const parsedWith = (levels: readonly HlsLevel[]): { readonly levels: readonly HlsLevel[]; readonly firstLevel: number } =>
+  ({ levels, firstLevel: 0 });
 export const PLAYING_CARRY: Carry = { time: 42, paused: false, rate: 1.5 };
 export const PAUSED_CARRY: Carry = { time: 42, paused: true, rate: 2 };
 

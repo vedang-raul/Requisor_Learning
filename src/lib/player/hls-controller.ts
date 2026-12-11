@@ -4,15 +4,26 @@
 // once hls.js has no rendition left, and task 4.2.12a names in every report the playback its
 // instance was started with, and reports a pause that a carry or a recovery puts back. hls.js's
 // class comes in as an argument and is reached only through attach-hls.ts's types, so this module
-// never names hls.js (tests/unit/player/player-boundary.test.ts).
+// never names hls.js (tests/unit/player/player-boundary.test.ts). The quality core (the owner's
+// asks after the 10 Dec demo) caps Auto at the screen once the manifest is parsed, carries hls.js's
+// bandwidth estimate to the next instance, and makes a speed it puts back the element's default
+// when it is above 0.
 import { attachHls, type HlsLibrary, type HlsListener, type HlsPlayback } from "./attach-hls";
+import { autoCapIndex, screenPixels } from "./playback-choices";
 import { readHlsError, readNonFatalRefusal, type HlsRefusalStatus, type NonFatalRefusal } from "./playback-errors";
 
 /** What the player plays (D6): the playlist, and whether to wait for play and start at 0, or carry on from link.carry. */
 export type Playback = { readonly src: string; readonly resume: "start" | "carry" };
 
-/** Where the element stood when its last hls.js instance stopped (D6): the time in seconds, whether it was paused, and its speed. */
-export type Carry = { readonly time: number; readonly paused: boolean; readonly rate: number };
+/**
+ * Where the element stood when its last hls.js instance stopped (D6): the time in seconds, whether
+ * it was paused, and its speed. Since the quality core, also hls.js's bandwidth estimate in bits
+ * per second, which the next instance starts from. hls.js 1.7.4 always answers one (estimateOf),
+ * so it is absent on Safari's own path, in a carry the container makes itself, such as
+ * EAGER_CARRY (player-state.ts), and otherwise only where the defensive checks turn the answer
+ * down.
+ */
+export type Carry = { readonly time: number; readonly paused: boolean; readonly rate: number; readonly estimate?: number };
 
 /**
  * What the controller tells the player's container. refused and failed come from the first fatal
@@ -179,6 +190,35 @@ function position({ media, progress }: Context): number {
 
 const where = (ctx: Context): Carry => ({ time: position(ctx), paused: ctx.media.paused, rate: ctx.media.playbackRate });
 
+/** Whether a bandwidth estimate can start an instance: a positive, finite number of bits per second. */
+const isEstimate = (value: number | undefined): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * hls.js's bandwidth estimate, or undefined where it gives none an instance could start from.
+ * hls.js 1.7.4 always answers one while it lives: its default (500 kbps, raised to the first
+ * variant's bitrate, up to 5 Mbps, while the manifest is parsed) until it has measured, so an
+ * unmeasured carry starts the next instance where it would have started anyway. The checks for NaN,
+ * 0, a negative number or an infinity are defensive. A read that throws counts as none, so this
+ * read never stops a cleanup from going on to destroy hls.js. That holds for the estimate read
+ * alone: the carry read itself (where) has no guard, as before the quality core, so an element
+ * whose currentTime, paused or playbackRate throws when read stops a loaded instance's cleanup
+ * there, before its listeners come off and hls.js is destroyed.
+ */
+function estimateOf(hls: HlsPlayback): number | undefined {
+  try {
+    const estimate = hls.bandwidthEstimate;
+    return isEstimate(estimate) ? estimate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The carry a cleanup writes: where the element stood, with hls.js's estimate when it has one. */
+function carryFrom(ctx: Context, hls: HlsPlayback): Carry {
+  const estimate = estimateOf(hls);
+  return estimate === undefined ? where(ctx) : { ...where(ctx), estimate };
+}
+
 const isFields = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null;
 
 /**
@@ -216,16 +256,54 @@ function load(ctx: Context, hls: HlsPlayback, from: number): void {
 const isAbort = (error: unknown): boolean => isFields(error) && error.name === "AbortError";
 
 /**
- * Puts back the speed and the play state. A new source resets both, as the browser's load
- * algorithm does on every attach. A refused play() counts as a pause (D6). An element left paused
- * is reported as paused too, since the container may never have heard that pause (4.2.12a's
- * review, S1): the reducer drops what a replaced instance sends before its cleanup runs, and
- * hls.js's detach reloads the element, which drops a pause event still queued
- * (buffer-controller.ts:605-609). An element the learner has played since the attach plays, and its
- * play was reported.
+ * Sets the element's speed, then makes it the element's default speed (keepSpeedAsDefault). The
+ * browser's load algorithm sets the speed back to the default on every new source, as hls.js's
+ * attach and detach give it, so with both set the next reload keeps the speed instead of dropping
+ * to 1x until it is put back. The speed goes first, so a carry or a recovery is never worse off
+ * than before the quality core, which set the speed alone: an element that won't take the default
+ * still gets the speed, and resume goes on to its play or its pause report. A speed of 0, or one
+ * below 0, which Safari accepts, is put back but never made the default. A control that offers
+ * PLAYBACK_SPEEDS must set both speeds too, as this does, since a reload within one version, with
+ * no cleanup before it, sets the speed back to the default: hls.js 1.7.4's own recoverMediaError
+ * detaches and re-attaches the element (src/hls.ts:699-715), and hls.js calls it by itself on a
+ * non-fatal error whose MediaSource needs a reset (error-controller.ts:252-257 and 497-500), which
+ * the player doesn't act on.
+ */
+function setSpeed(media: HTMLMediaElement, rate: number): void {
+  media.playbackRate = rate;
+  keepSpeedAsDefault(media);
+}
+
+/**
+ * Makes the element's speed its default speed and leaves the speed itself alone, so a reload keeps
+ * the speed. setSpeed calls it once it has put a speed back, and the cleanup calls it, so the
+ * reload the cleanup causes, and the next instance's attach, keep the speed the learner has,
+ * however it was set: Chrome's and Edge's own menu sets both speeds, but a control may set
+ * playbackRate alone. Only a finite speed above 0 becomes the default, so neither makes 0 the
+ * default, which would hold the next source still, nor a speed below 0. An element that won't take
+ * the default is left as it is, and the carry, the recovery or the cleanup goes on.
+ */
+function keepSpeedAsDefault(media: HTMLMediaElement): void {
+  try {
+    const rate = media.playbackRate;
+    if (Number.isFinite(rate) && rate > 0) media.defaultPlaybackRate = rate;
+  } catch {
+    // Dropped on purpose: a carry or a recovery goes on, and a cleanup still destroys hls.js and
+    // lets go of the element.
+  }
+}
+
+/**
+ * Puts back the speed (as the default speed too, when it is above 0 and the element takes it; see
+ * setSpeed) and the play state. A new source resets both, as the browser's load algorithm does on
+ * every attach. A refused play() counts as a pause (D6). An element left paused is reported as
+ * paused too, since the container may never have heard that pause (4.2.12a's review, S1): the
+ * reducer drops what a replaced instance sends before its cleanup runs, and hls.js's detach reloads
+ * the element, which drops a pause event still queued (buffer-controller.ts:605-609). An element
+ * the learner has played since the attach plays, and its play was reported.
  */
 function resume(ctx: Context, to: Carry): void {
-  ctx.media.playbackRate = to.rate;
+  setSpeed(ctx.media, to.rate);
   if (to.paused) {
     if (ctx.media.paused) tell(ctx, { kind: "pause" });
     return;
@@ -241,17 +319,55 @@ function loadOnPlay(ctx: Context, hls: HlsPlayback): void {
   if (ctx.carried === null && parsed && playAsked && !loading) load(ctx, hls, 0);
 }
 
-/** A halted instance has reported its refusal and will never load, so it has nothing to be ready for or to play. */
+/**
+ * Caps Auto at the highest rendition the screen the element is shown on is offered, so the first
+ * rendition and every later one hls.js picks by bandwidth stay within it: the connection first,
+ * then the screen, in the owner's order. playback-choices.ts decides which: every rendition of 720
+ * lines or fewer (FLOOR_LINES), and a higher one the screen counts as showing, which it does from
+ * 80% of the rendition's size (FIT_MIN_ZOOM), since browsers that read the screen times the page
+ * zoom must not lose 1080p to a slight zoom-out. It runs once the manifest has listed the
+ * renditions and before anything loads, since loadSource sets the cap back to none. Without a
+ * window to read the screen from, or with every rendition offered, Auto stays as hls.js has it.
+ * Nothing about the screen is reported, but the cap limits which renditions hls.js asks the server
+ * for, so request logs can hint whether the screen was offered the higher ones, mixed up with what
+ * the connection allows.
+ */
+function capAtScreen({ media }: Context, hls: HlsPlayback): void {
+  const cap = autoCapIndex(hls.levels, screenPixels(media.ownerDocument.defaultView));
+  if (cap !== null) hls.autoLevelCapping = cap;
+}
+
+/**
+ * Starts hls.js's bandwidth estimate from the one the last instance carried, so a renewal's first
+ * rendition follows the connection that instance measured, not hls.js's 500 kbps default or the
+ * manifest's first variant. Setting bandwidthEstimate makes the value hls.js's
+ * abrEwmaDefaultEstimate and starts its estimator again from it. While it parses the manifest,
+ * hls.js lifts its starting estimate to the first variant's bitrate unless abrEwmaDefaultEstimate
+ * was a setting, and hls.js is made from hlsOptions() alone, the same for every instance
+ * (player-no-logging.test.ts). So the carried estimate goes in here, at MANIFEST_PARSED: after the
+ * lift, and before the load picks the first rendition (hls-names.test.ts holds hls.js to both).
+ */
+function startFrom(hls: HlsPlayback, carried: Carry): void {
+  if (isEstimate(carried.estimate)) hls.bandwidthEstimate = carried.estimate;
+}
+
+/**
+ * A halted instance has reported its refusal and will never load, so it has nothing to be ready for
+ * or to play. Quality comes before the load, and runs guarded: whatever it throws, the video loads.
+ */
 function onManifestParsed(ctx: Context, hls: HlsPlayback): void {
   if (ctx.progress.halted) return;
   ctx.progress.parsed = true;
   tell(ctx, { kind: "ready" });
-  if (ctx.carried === null) {
+  guarded(() => capAtScreen(ctx, hls))();
+  const { carried } = ctx;
+  if (carried === null) {
     loadOnPlay(ctx, hls);
     return;
   }
-  load(ctx, hls, ctx.carried.time);
-  resume(ctx, ctx.carried);
+  guarded(() => startFrom(hls, carried))();
+  load(ctx, hls, carried.time);
+  resume(ctx, carried);
 }
 
 /**
@@ -324,15 +440,21 @@ function mediaListeners(ctx: Context, hls: HlsPlayback): readonly MediaListening
 
 /**
  * Stops the instance, once. The carry is read (see where) before hls.js is destroyed, since
- * destroying detaches and rewinds the element. An instance that never loaded leaves the carry alone, so
- * Strict Mode's extra mount in dev can't wipe the position (D6).
+ * destroying detaches and rewinds the element. hls.js's bandwidth estimate is read with it, though
+ * hls.js 1.7.4's destroy keeps its estimator. An instance that never loaded leaves the carry alone,
+ * so Strict Mode's extra mount in dev can't wipe the position (D6). Then the element's speed is
+ * made its default (keepSpeedAsDefault), loaded or not, since destroying reloads the element and
+ * the reload sets the speed back to the default. So the reload and the next instance's attach keep
+ * the speed the learner had, however it was set, and a new version, whose start mode leaves the
+ * speed alone, plays on at it.
  */
-function stop(ctx: Context, destroy: () => void, listening: readonly MediaListening[]): void {
+function stop(ctx: Context, hls: HlsPlayback, destroy: () => void, listening: readonly MediaListening[]): void {
   const { media, link, progress } = ctx;
   if (progress.stopped) return;
   progress.stopped = true;
-  if (progress.loading) link.carry = where(ctx);
+  if (progress.loading) link.carry = carryFrom(ctx, hls);
   listening.forEach(([event, listener]) => media.removeEventListener(event, listener));
+  keepSpeedAsDefault(media);
   destroy();
   link.media = null;
 }
@@ -342,7 +464,12 @@ function stop(ctx: Context, destroy: () => void, listening: readonly MediaListen
  * can't play, it reports unsupported, touches nothing and returns no cleanup (D8). The element's
  * listeners go on only once hls.js is attached, so an attach that throws leaves none behind.
  * A start instance clears link.carry once attached: it plays a new version from 0 and waits for
- * play, so a carry instance after it that never loaded must not take the old version's place.
+ * play, so a carry instance after it that never loaded must not take the old version's place. It
+ * leaves the speed alone, as before the quality core: the attach sets it to the element's default
+ * speed, and the old instance's cleanup made the speed the learner had the default before the
+ * reload (stop). So a new version plays on at the speed the learner had, however it was set:
+ * through Chrome's or Edge's own menu, which sets both speeds, or a control that sets playbackRate
+ * alone.
  */
 export function startHlsController({ Hls, media, playback, link }: HlsControllerInput): (() => void) | undefined {
   const progress: Progress = {
@@ -351,11 +478,14 @@ export function startHlsController({ Hls, media, playback, link }: HlsController
   };
   const ctx: Context = { Hls, media, playback, link, carried: playback.resume === "carry" ? link.carry : null, progress };
   const listening: MediaListening[] = [];
+  // wire runs before attachHls returns attached, so the cleanup always has the instance it made.
+  let player: HlsPlayback;
   const attached = attachHls({
     Hls,
     media,
     src: playback.src,
     wire: (hls) => {
+      player = hls;
       hlsListeners(ctx, hls).forEach(([event, listener]) => hls.on(event, guarded(listener)));
       listening.push(...mediaListeners(ctx, hls).map(([event, listener]): MediaListening => [event, guarded(listener)]));
     },
@@ -367,5 +497,5 @@ export function startHlsController({ Hls, media, playback, link }: HlsController
   listening.forEach(([event, listener]) => media.addEventListener(event, listener));
   link.media = media;
   if (playback.resume === "start") link.carry = null;
-  return () => stop(ctx, attached.destroy, listening);
+  return () => stop(ctx, player, attached.destroy, listening);
 }

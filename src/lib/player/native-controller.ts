@@ -114,15 +114,51 @@ const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const isAbort = (error: unknown): boolean => isFields(error) && error.name === "AbortError";
 
 /**
- * Puts back the speed and the play state, which setting src has just reset: the load algorithm
- * pauses the element and sets its speed back to the default. A refused play() counts as a pause
- * (D6). A paused carry is reported as paused, since the container may never have heard that
- * pause: the reducer drops what a replaced instance sends, and the new source drops a pause event
- * still queued. The element is always paused here, so unlike hls-controller.ts's resume, which
- * runs once the manifest is parsed, this needs no check that it still is.
+ * Sets the element's speed, then makes it the element's default speed (keepSpeedAsDefault), as
+ * hls-controller.ts's setSpeed does: the load algorithm sets the speed back to the default on every
+ * new source, so with both set the next one keeps the speed instead of dropping to 1x until it is
+ * put back. The speed goes first, so a carry is never worse off than before the quality core, which
+ * set the speed alone: an element that won't take the default still gets the speed and its play or
+ * its pause report, and the metadata still marks the instance loaded, so the next cleanup writes a
+ * fresh carry. A speed of 0, or one below 0, which Safari accepts, is put back but never made the
+ * default. A control that offers PLAYBACK_SPEEDS must set both speeds too, as this does, since on
+ * hls.js's path a reload within one version sets the speed back to the default: hls.js's own
+ * recoverMediaError detaches and re-attaches the element (hls-controller.ts's setSpeed).
+ */
+function setSpeed(media: HTMLMediaElement, rate: number): void {
+  media.playbackRate = rate;
+  keepSpeedAsDefault(media);
+}
+
+/**
+ * Makes the element's speed its default speed and leaves the speed itself alone, as
+ * hls-controller.ts's keepSpeedAsDefault does, so a reload keeps the speed. setSpeed calls it once
+ * it has put a speed back, and the cleanup calls it, so the load() the cleanup runs, and the next
+ * source, keep the speed the learner has, however it was set. Only a finite speed above 0 becomes
+ * the default, so neither makes 0 the default nor a speed below 0. An element that won't take the
+ * default is left as it is, and the carry or the cleanup goes on.
+ */
+function keepSpeedAsDefault(media: HTMLMediaElement): void {
+  try {
+    const rate = media.playbackRate;
+    if (Number.isFinite(rate) && rate > 0) media.defaultPlaybackRate = rate;
+  } catch {
+    // Dropped on purpose: a carry goes on, and a cleanup still lets the source go and lets go of
+    // the element.
+  }
+}
+
+/**
+ * Puts back the speed (as the default speed too, when it is above 0 and the element takes it; see
+ * setSpeed) and the play state, which setting src has just reset: the load algorithm pauses the
+ * element and sets its speed back to the default. A refused play() counts as a pause (D6). A paused
+ * carry is reported as paused, since the container may never have heard that pause: the reducer
+ * drops what a replaced instance sends, and the new source drops a pause event still queued. The
+ * element is always paused here, so unlike hls-controller.ts's resume, which runs once the manifest
+ * is parsed, this needs no check that it still is.
  */
 function resume(ctx: Context, to: Carry): void {
-  ctx.media.playbackRate = to.rate;
+  setSpeed(ctx.media, to.rate);
   if (to.paused) {
     tell(ctx, { kind: "pause" });
     return;
@@ -135,8 +171,9 @@ function resume(ctx: Context, to: Carry): void {
 /**
  * A carry seeks once the element has its metadata, since before then it has nothing to seek in.
  * Only the first loadedmetadata counts, so a later one never takes the learner back. The speed goes
- * back once more, in case the element set it back while loading. The instance has loaded from here,
- * so its cleanup writes the carry.
+ * back once more (as the default speed too, when it is above 0 and the element takes it; see
+ * setSpeed), in case the element set it back while loading. The instance has loaded from here, so
+ * its cleanup writes the carry.
  */
 function onMetadata(ctx: Context): void {
   const { media, carried, progress } = ctx;
@@ -144,7 +181,7 @@ function onMetadata(ctx: Context): void {
   progress.metadata = true;
   if (carried === null) return;
   if (carried.time > 0) media.currentTime = carried.time;
-  media.playbackRate = carried.rate;
+  setSpeed(media, carried.rate);
   progress.loading = true;
 }
 
@@ -211,8 +248,11 @@ function elementListeners(ctx: Context): readonly Listening[] {
 /**
  * Stops the instance, once. The carry is read first, since load() rewinds and pauses the element.
  * An instance that never loaded leaves the carry alone, so Strict Mode's extra mount in dev can't
- * wipe the position (D6). Removing src alone would leave the old source loading, so load() follows
- * it to let the source go.
+ * wipe the position (D6). Then the element's speed is made its default (keepSpeedAsDefault),
+ * loaded or not, since load() sets the speed back to the default, and so does the next src. So a
+ * new version, whose start mode leaves the speed alone, plays on at the speed the learner had,
+ * however it was set. Removing src alone would leave the old source loading, so load() follows it
+ * to let the source go.
  */
 function stop(ctx: Context, listening: readonly Listening[]): void {
   const { media, link, progress } = ctx;
@@ -220,6 +260,7 @@ function stop(ctx: Context, listening: readonly Listening[]): void {
   progress.stopped = true;
   if (progress.loading) link.carry = where(ctx);
   listening.forEach(([event, listener]) => media.removeEventListener(event, listener));
+  keepSpeedAsDefault(media);
   media.removeAttribute("src");
   media.load();
   link.media = null;
@@ -231,8 +272,11 @@ function stop(ctx: Context, listening: readonly Listening[]): void {
  * check and message. Setting src runs the browser's load algorithm; if it throws, its error goes on
  * as it is, with nothing set up but preload, since the listeners go on only after it (media events
  * are queued, so none is missed). Start mode sets preload "none", so before play only the poster
- * loads (D1), says ready at once, and clears link.carry, as the hls.js controller does. Carry mode
- * loads the metadata, puts back the speed and play state at once, and seeks once the metadata is in.
+ * loads (D1), says ready at once, and clears link.carry, as the hls.js controller does. It leaves
+ * the speed as setting src left it, at the element's default speed, which the old instance's
+ * cleanup made the speed the learner had (stop). So a new version plays on at the speed the learner
+ * had, however it was set. Carry mode loads the metadata, puts back the speed and play state at
+ * once, and seeks once the metadata is in.
  */
 export function startNativeController({ media, playback, link }: NativeControllerInput): () => void {
   const { src } = playback;

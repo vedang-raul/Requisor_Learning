@@ -55,13 +55,82 @@ describe("hls.js's error action", () => {
   });
 });
 
+// The build `import Hls from "hls.js"` loads, for what hls.js does rather than declares.
+const BUILD = readFileSync(resolve(__dirname, "..", "..", "..", "node_modules", "hls.js", "dist", "hls.mjs"), "utf8");
+
 // The player lets hls.js wait for the connection when it marks an error with reason "offline"
 // (playback-errors.ts, readNonFatalRefusal). The value is set in hls.js's code, not declared in
 // hls.d.ts, so this reads the build `import Hls from "hls.js"` loads, dist/hls.mjs. If hls.js
 // renames the reason, the player would stop hls.js's wait, and this fails.
 describe("hls.js's wait for the connection", () => {
   it("hls.js still marks a segment's and a playlist's wait for the connection with reason 'offline'", () => {
-    const build = readFileSync(resolve(__dirname, "..", "..", "..", "node_modules", "hls.js", "dist", "hls.mjs"), "utf8");
-    expect(build.match(/\b(?:data|errorEvent)\.reason = 'offline';/g)).toEqual(["data.reason = 'offline';", "errorEvent.reason = 'offline';"]);
+    expect(BUILD.match(/\b(?:data|errorEvent)\.reason = 'offline';/g)).toEqual(["data.reason = 'offline';", "errorEvent.reason = 'offline';"]);
+  });
+});
+
+/** The members of a class hls.d.ts declares, one per line as written there, trimmed. Its body ends at a brace on a line of its own. */
+function declaredClass(name: string): readonly string[] {
+  const body = new RegExp(`(?:export )?declare class ${name} [^{]*\\{([\\s\\S]*?)\\n\\}`).exec(DECLARATIONS)?.[1];
+  if (body === undefined) throw new Error(`hls.d.ts declares no class ${name}`);
+  return body.split("\n").map((line) => line.trim());
+}
+
+/** How many times a pattern matches the build. */
+const inBuild = (pattern: RegExp): number => (BUILD.match(new RegExp(pattern.source, "g")) ?? []).length;
+
+// The quality core (after the 10 Dec demo): the controller reads hls.js's levels and its bandwidth
+// estimate, sets the estimate and caps Auto (hls-controller.ts). tsc checks the members' types
+// (attach-hls.test.ts); these check under Jest that the names are still there, and that hls.js
+// still does what the controller builds on.
+describe("hls.js's levels, bandwidth estimate and cap on Auto", () => {
+  it("hls.js still declares the members the player reads and sets, and a level's size", () => {
+    expect(declaredClass("Hls")).toEqual(expect.arrayContaining([
+      "get levels(): Level[];",
+      "get bandwidthEstimate(): number;",
+      "set bandwidthEstimate(abrEwmaDefaultEstimate: number);",
+      "get autoLevelCapping(): number;",
+      "set autoLevelCapping(newLevel: number);",
+    ]));
+    expect(declaredClass("Level")).toEqual(expect.arrayContaining(["readonly width: number;", "readonly height: number;"]));
+  });
+
+  // autoCapIndex (playback-choices.ts) counts on index 0 being the lowest rendition, and on each
+  // level above it being taller. No bitrate may be compared before the height (a.bitrate,
+  // a.averageBitrate): the word alone may, as hls.js's comment there says "height before bitrate".
+  it("hls.js still lists its levels lowest first, by height before bitrate", () => {
+    expect(inBuild(/\/\/ sort levels from lowest to highest\s+levels\.sort\(\(a, b\) => \{(?:(?!\.\w*[bB]itrate)[^])*?if \(resolutionFound && a\.height !== b\.height\) \{\s+return a\.height - b\.height;/)).toBe(1);
+  });
+
+  // The cap holds for the first rendition too: hls.js picks it at startLoad through firstAutoLevel,
+  // which looks no higher than hls's maxAutoLevel, the cap's index once one is set (capAtScreen in
+  // hls-controller.ts), whether it finds a rendition for the estimate or falls back to the first.
+  it("hls.js still picks the first rendition no higher than maxAutoLevel", () => {
+    const inGetter = String.raw`(?:(?!\n  \})[^])*?`;
+    const firstAutoLevel = new RegExp([
+      String.raw`get firstAutoLevel\(\) \{`,
+      String.raw`const \{\s+maxAutoLevel,\s+minAutoLevel\s+\} = hls;`,
+      String.raw`this\.findBestLevel\(bwEstimate, minAutoLevel, maxAutoLevel,`,
+      String.raw`Math\.min\(Math\.max\(firstLevel, minAutoLevel\), maxAutoLevel, firstAutoFloor\);`,
+    ].join(inGetter));
+    expect(inBuild(firstAutoLevel)).toBe(1);
+  });
+
+  // A carried estimate starts the next instance through this setter: hls.js's own
+  // abrEwmaDefaultEstimate, with the estimator started again from it.
+  it("setting bandwidthEstimate still makes it hls.js's abrEwmaDefaultEstimate and starts the estimator from it", () => {
+    expect(inBuild(/set bandwidthEstimate\(abrEwmaDefaultEstimate\) \{\s+this\.abrController\.resetEstimator\(abrEwmaDefaultEstimate\);\s+\}/)).toBe(1);
+    expect(inBuild(/resetEstimator\(abrEwmaDefaultEstimate\) \{[^]*?this\.hls\.config\.abrEwmaDefaultEstimate = abrEwmaDefaultEstimate;\s+\}\s+this\.firstSelection = -1;\s+this\.bwEstimator = this\.initEstimator\(\);/)).toBe(1);
+  });
+
+  // While it parses the manifest, hls.js lifts its starting estimate to the first variant's bitrate
+  // (lecture-v1 lists 1080p first) unless abrEwmaDefaultEstimate was a setting, which hlsOptions()
+  // can't make per instance. The controller sets the carried estimate at MANIFEST_PARSED, after the
+  // lift, so the lift has to stay before that event.
+  it("hls.js still lifts its starting estimate to the first variant's bitrate before it sends MANIFEST_PARSED", () => {
+    const lift = BUILD.indexOf("this.hls.bandwidthEstimate = startingBwEstimate;");
+    const parsed = BUILD.indexOf("this.hls.trigger(Events.MANIFEST_PARSED, edata);");
+    expect([inBuild(/this\.hls\.bandwidthEstimate = startingBwEstimate;/), inBuild(/this\.hls\.trigger\(Events\.MANIFEST_PARSED, edata\);/)]).toEqual([1, 1]);
+    expect(lift).toBeGreaterThan(-1);
+    expect(lift).toBeLessThan(parsed);
   });
 });

@@ -20,6 +20,12 @@
 // only: the key's URL is a relative, same-origin path, so the session cookie goes with it, which
 // the key route needs, and the segments' presigned S3 URLs are on another origin, so they go
 // without credentials.
+//
+// No abrEwmaDefaultEstimate either, though a renewal's new instance starts from the estimate the
+// last one carried (the quality core, after the 10 Dec demo). That estimate differs per instance,
+// and hls.js is made from hlsOptions() alone, the same for every instance
+// (player-no-logging.test.ts), so hls-controller.ts sets it through hls.js's bandwidthEstimate,
+// which writes abrEwmaDefaultEstimate, once the manifest is parsed.
 
 /** The hls.js settings the lesson player starts with, both typed false so neither turns back on unseen. */
 export type HlsPlayerOptions = { readonly enableWorker: false; readonly autoStartLoad: false };

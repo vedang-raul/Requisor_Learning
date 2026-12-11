@@ -11,6 +11,13 @@ import { hlsOptions, type HlsPlayerOptions } from "./hls-options";
  */
 export type HlsListener = (event: string, data: unknown) => void;
 
+/**
+ * One rendition as hls.js lists it, with only what the player reads: its size in pixels, from the
+ * master playlist's RESOLUTION, or 0 without one. hls.js's Level also holds the rendition's URLs,
+ * with the playback token's path in them, which the player never reads.
+ */
+export type HlsLevel = { readonly width: number; readonly height: number };
+
 /** The parts of an hls.js player the lesson player uses. */
 export interface HlsPlayback {
   loadSource(url: string): void;
@@ -21,6 +28,17 @@ export interface HlsPlayback {
   startLoad(position: number): void;
   stopLoad(): void;
   recoverMediaError(): void;
+  /** The renditions, lowest first, as hls.js sorts them by height: empty until the manifest is parsed. */
+  readonly levels: readonly HlsLevel[];
+  /**
+   * hls.js's bandwidth estimate in bits per second. hls.js 1.7.4 always answers one: its default
+   * (500 kbps, raised to the first variant's bitrate, up to 5 Mbps, while the manifest is parsed)
+   * until it has measured; the player checks it anyway (hls-controller.ts, estimateOf). Setting it
+   * makes the value hls.js's abrEwmaDefaultEstimate and starts its estimator again from it.
+   */
+  bandwidthEstimate: number;
+  /** The highest level Auto may choose, by its index in levels, or -1 for none. loadSource sets it back to -1. */
+  autoLevelCapping: number;
 }
 
 /** The parts of the hls.js class the lesson player uses. hls.js's default export fits it. */

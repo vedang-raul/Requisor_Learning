@@ -8,7 +8,9 @@
 import type { Carry, Playback, PlayerLink, PlayerReport } from "@/lib/player/hls-controller";
 import { HLS_TYPE, playsHlsNatively, startNativeController } from "@/lib/player/native-controller";
 import { PLAYLIST_SRC } from "./fixtures/fake-hls";
-import { PAUSED_CARRY, PLAYING_CARRY, ofKind, settle, type PlayResult } from "./fixtures/hls-controller-fixtures";
+import {
+  PAUSED_CARRY, PLAYING_CARRY, ofKind, refuseSpeed, settle, speedWrites, windowWith, type PlayResult,
+} from "./fixtures/hls-controller-fixtures";
 import { FakeNativeVideo, NATIVE_EVENTS } from "./fixtures/native-video";
 
 /** A report, with the playback it named. */
@@ -36,6 +38,29 @@ function setup({ resume = "start", carry = null, play = "resolve", report }: Nat
   const cleanup = startNativeController({ media: video.element, playback, link });
   const reports = (): readonly PlayerReport[] => named.map(([sent]) => sent);
   return { video, link, playback, cleanup, named, reports };
+}
+
+/** A link with no container behind it, shared by the instances on one element, as the player's is. */
+const quietLink = (): PlayerLink => ({ carry: null, media: null, report: () => undefined, renewalDue: () => false });
+
+/**
+ * Starts an instance on the element and the link given, as the next one after a renewal or a new
+ * version does.
+ */
+const nativeOn = (video: FakeNativeVideo, link: PlayerLink, resume: "start" | "carry"): (() => void) =>
+  startNativeController({ media: video.element, playback: { src: PLAYLIST_SRC, resume }, link });
+
+/**
+ * A new version after the instance whose cleanup is given: that cleanup, then a start instance on
+ * the same element and link, which the learner plays until the metadata is in. Gives back the
+ * element's speed and default speed then.
+ */
+function newVersionAfter(video: FakeNativeVideo, link: PlayerLink, cleanup: () => void): readonly number[] {
+  cleanup();
+  nativeOn(video, link, "start");
+  video.fire("play");
+  video.fire("loadedmetadata");
+  return [video.playbackRate, video.defaultPlaybackRate];
 }
 
 /** Moves the element to the time given and fires timeupdate there, as playing on does. */
@@ -104,6 +129,16 @@ describe("startNativeController", () => {
     expect(carried.link.carry).toEqual({ time: 50, paused: true, rate: 2 });
   });
 
+  // Safari's own HLS picks its renditions itself and gives the player no levels to cap, so the
+  // screen changes nothing here: hls-controller-quality.test.ts holds the cap on hls.js's path.
+  it("a small screen changes nothing on this path: the element still gets the master playlist", () => {
+    const video = new FakeNativeVideo();
+    video.ownerDocument = { defaultView: windowWith(1366, 768, 1) };
+    const link: PlayerLink = { carry: null, media: null, report: () => undefined, renewalDue: () => false };
+    startNativeController({ media: video.element, playback: { src: PLAYLIST_SRC, resume: "start" }, link });
+    expect(video.written).toEqual([["preload", "none"], ["src", PLAYLIST_SRC]]);
+  });
+
   // Setting src runs the load algorithm, which sets the speed back to 1, and a seek before the
   // metadata has nothing to seek in. The element sets its speed back here before the metadata comes,
   // to show that the first loadedmetadata puts it back again.
@@ -158,6 +193,125 @@ describe("startNativeController", () => {
     const { video, reports } = setup({ resume: "carry", carry: PAUSED_CARRY });
     expect({ plays: video.plays, paused: video.paused, rate: video.playbackRate }).toEqual({ plays: 0, paused: true, rate: 2 });
     expect(reports()).toEqual([{ kind: "ready" }, { kind: "pause" }]);
+  });
+
+  // The quality core (after the 10 Dec demo), as hls-controller-quality.test.ts holds for hls.js:
+  // the load algorithm sets the speed back to the element's default speed on every new source,
+  // so a speed put back as the default too survives the next one. The element sets both back here
+  // before the metadata comes, to show that the first loadedmetadata puts both back again.
+  it("carry mode makes the carried speed the element's default too, at once and with the metadata, so a reload keeps it", () => {
+    const { video, cleanup } = setup({ resume: "carry", carry: PLAYING_CARRY });
+    expect([video.playbackRate, video.defaultPlaybackRate]).toEqual([1.5, 1.5]);
+    Object.assign(video, { playbackRate: 1, defaultPlaybackRate: 1 });
+    video.fire("loadedmetadata");
+    expect([video.playbackRate, video.defaultPlaybackRate]).toEqual([1.5, 1.5]);
+    cleanup();
+    expect(video.loadedWith).toEqual([null]);
+    expect(video.playbackRate).toBe(1.5);
+  });
+
+  // The speed goes first, then the default, at once and again with the metadata, so whatever the
+  // element does with the default, the speed is set, as before the quality core, which set the
+  // speed alone.
+  it("a carry at 1.5x sets the speed first and then the default, at once and with the metadata, and leaves both at 1.5x", () => {
+    const video = new FakeNativeVideo();
+    const writes = speedWrites(video);
+    nativeOn(video, { ...quietLink(), carry: PLAYING_CARRY }, "carry");
+    video.fire("loadedmetadata");
+    expect({ writes, speeds: [video.playbackRate, video.defaultPlaybackRate] }).toEqual({
+      writes: [["playbackRate", 1.5], ["defaultPlaybackRate", 1.5], ["playbackRate", 1.5], ["defaultPlaybackRate", 1.5]],
+      speeds: [1.5, 1.5],
+    });
+  });
+
+  // No browser refuses a default speed the element produced itself, but a page script or an
+  // extension can make its setter throw. The renewed video must still play at the carried speed
+  // from the carried time, and the instance has loaded once the metadata is in, so the next cleanup
+  // writes where the element got to, not the older carry. The stand-in fires no play event for
+  // resume's play(), so here only the metadata marks the instance loaded.
+  it("an element that refuses the default speed still gets a renewal carry's speed, play and seek, and the next cleanup writes a fresh carry", () => {
+    const video = new FakeNativeVideo();
+    refuseSpeed(video, "defaultPlaybackRate");
+    const link: PlayerLink = { ...quietLink(), carry: { time: 30, paused: false, rate: 1.5 } };
+    const cleanup = nativeOn(video, link, "carry");
+    video.fire("loadedmetadata");
+    const withMetadata = { time: video.currentTime, speeds: [video.playbackRate, video.defaultPlaybackRate], plays: video.plays };
+    video.currentTime = 40;
+    cleanup();
+    expect({ ...withMetadata, carry: link.carry })
+      .toEqual({ time: 30, speeds: [1.5, 1], plays: 1, carry: { time: 40, paused: false, rate: 1.5 } });
+  });
+
+  // A speed of 0 holds the video still, and made the default it would hold the next source still
+  // too. Safari accepts a speed below 0. A carry puts either back, as before the quality core, and
+  // leaves the default as it was.
+  it.each([0, -1])("a carry at %p puts that speed back, at once and with the metadata, and leaves the default as it was", (rate) => {
+    const video = new FakeNativeVideo();
+    video.defaultPlaybackRate = 1.25;
+    nativeOn(video, { ...quietLink(), carry: { ...PAUSED_CARRY, rate } }, "carry");
+    const atOnce = [video.playbackRate, video.defaultPlaybackRate];
+    video.fire("loadedmetadata");
+    expect([atOnce, [video.playbackRate, video.defaultPlaybackRate]]).toEqual([[rate, 1.25], [rate, 1.25]]);
+  });
+
+  // Setting src sets the speed to the element's default speed, which the old instance's cleanup has
+  // made the speed the learner had, however it was set (the new version's tests below). Start mode
+  // uses nothing of an old carry (D6) and leaves the speed alone, as hls-controller-quality.test.ts
+  // holds for hls.js, so a new version plays on at that speed.
+  it("start mode leaves the speed alone: with the element's speed and default speed at 1.5x, a new version plays at 1.5x", () => {
+    const video = new FakeNativeVideo();
+    Object.assign(video, { playbackRate: 1.5, defaultPlaybackRate: 1.5 });
+    const link: PlayerLink = { carry: PAUSED_CARRY, media: null, report: () => undefined, renewalDue: () => false };
+    startNativeController({ media: video.element, playback: { src: PLAYLIST_SRC, resume: "start" }, link });
+    video.fire("play");
+    video.fire("loadedmetadata");
+    expect([video.playbackRate, video.defaultPlaybackRate]).toEqual([1.5, 1.5]);
+  });
+
+  // A start instance's whole life: setting src, the learner's play, the metadata, playing on, a seek,
+  // a pause and the end. Only a carry puts a speed back. Its cleanup writes one speed: the
+  // element's own, as its default, before the source goes.
+  it("a start instance writes no speed until its cleanup, which writes one: the element's speed as its default", () => {
+    const video = new FakeNativeVideo();
+    const writes = speedWrites(video);
+    const link: PlayerLink = { carry: PAUSED_CARRY, media: null, report: () => undefined, renewalDue: () => false };
+    const cleanup = startNativeController({ media: video.element, playback: { src: PLAYLIST_SRC, resume: "start" }, link });
+    video.fire("play");
+    video.fire("loadedmetadata");
+    video.fire("playing");
+    playOnTo(video, 40);
+    video.fire("seeking");
+    video.fire("pause");
+    video.fire("ended");
+    expect(writes).toEqual([]);
+    // The learner picks 1.25x with a control that sets playbackRate alone: the one write here that
+    // no controller makes.
+    video.playbackRate = 1.25;
+    cleanup();
+    expect(writes).toEqual([["playbackRate", 1.25], ["defaultPlaybackRate", 1.25]]);
+  });
+
+  // A speed of 0 holds the video still, and made the default it would hold a new version still too.
+  // The others are no speed at all.
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])("a cleanup makes no speed of %p the default", (rate) => {
+    const { video, cleanup } = setup();
+    video.fire("play");
+    video.fire("loadedmetadata");
+    video.playbackRate = rate;
+    const writes = speedWrites(video);
+    cleanup();
+    expect({ writes, defaultSpeed: video.defaultPlaybackRate }).toEqual({ writes: [], defaultSpeed: 1 });
+  });
+
+  // Keeping the speed is a nicety: whatever the element does with it, the cleanup goes on.
+  it("an element that refuses the default speed at the cleanup still loses its source and is let go, and the cleanup throws nothing", () => {
+    const { video, link, cleanup } = setup();
+    video.fire("play");
+    Object.assign(video, { currentTime: 61, paused: false, playbackRate: 1.25 });
+    refuseSpeed(video, "defaultPlaybackRate");
+    expect(() => cleanup()).not.toThrow();
+    expect({ carry: link.carry, src: video.getAttribute("src"), loads: video.loadedWith, media: link.media })
+      .toEqual({ carry: { time: 61, paused: false, rate: 1.25 }, src: null, loads: [null], media: null });
   });
 
   // Task 4.3: on this path progress comes only from timeupdate, 30 s on. A buffered report at
@@ -231,7 +385,8 @@ describe("startNativeController", () => {
   });
 
   // Removing src alone leaves the old source loading in a browser: the load() after it lets it go,
-  // and resets the element, so a carry read after it would say { 0, paused, 1 }.
+  // and resets the element, so a carry read after it would say 0 and paused. The speed stays, since
+  // the cleanup made it the default first.
   it("cleanup runs once. It keeps where the element stood, takes the source away and lets go of the element", () => {
     const { video, link, cleanup } = setup();
     video.fire("play");
@@ -241,7 +396,7 @@ describe("startNativeController", () => {
     expect(carry).toEqual({ time: 61, paused: false, rate: 1.5 });
     expect({ listening: video.listening(), src: video.getAttribute("src"), loads: video.loadedWith, media: link.media })
       .toEqual({ listening: [], src: null, loads: [null], media: null });
-    expect([video.currentTime, video.paused, video.playbackRate]).toEqual([0, true, 1]);
+    expect([video.currentTime, video.paused, video.playbackRate]).toEqual([0, true, 1.5]);
     cleanup();
     expect(link.carry).toBe(carry);
     expect(video.loadedWith).toEqual([null]);
@@ -417,5 +572,53 @@ describe("startNativeController", () => {
     seeking.video.seeking = false;
     playOnTo(seeking.video, 80);
     expect(progressIn(seeking.reports())).toEqual([{ kind: "buffered", start: 80 }]);
+  });
+});
+
+// A new version arrives as the old instance stops, as hls-controller-quality.test.ts holds for
+// hls.js. The old instance's cleanup makes the element's speed its default before load() lets the
+// source go, so that load(), the new src and start mode, which leaves the speed alone, keep the
+// speed the learner had, however it was set. Chrome's and Edge's own menu sets both speeds; a
+// control that sets playbackRate alone, as an extension may, leaves the default behind until then.
+describe("a new version plays on at the speed the learner had", () => {
+  it("1x, where the learner went back to it after a renewal made 2x the default, each speed set on playbackRate alone", () => {
+    const video = new FakeNativeVideo();
+    const link = quietLink();
+    const first = nativeOn(video, link, "start");
+    video.fire("play");
+    video.fire("loadedmetadata");
+    video.playbackRate = 2;
+    first();
+    // The renewal's carry instance puts 2x back, as the default too.
+    const renewed = nativeOn(video, link, "carry");
+    video.fire("loadedmetadata");
+    expect([video.playbackRate, video.defaultPlaybackRate]).toEqual([2, 2]);
+    video.playbackRate = 1;
+    expect(newVersionAfter(video, link, renewed)).toEqual([1, 1]);
+  });
+
+  it.each<[string, (video: FakeNativeVideo) => void]>([
+    ["after the learner's play", (video) => {
+      video.fire("play");
+      video.fire("loadedmetadata");
+    }],
+    ["before any play, with nothing loaded", () => undefined],
+  ])("1.5x, set on playbackRate alone %s, with no renewal since", (_when, before) => {
+    const video = new FakeNativeVideo();
+    const link = quietLink();
+    const first = nativeOn(video, link, "start");
+    before(video);
+    video.playbackRate = 1.5;
+    expect(newVersionAfter(video, link, first)).toEqual([1.5, 1.5]);
+  });
+
+  it("1.5x on both speeds, as Chrome's and Edge's own menu sets them, as before", () => {
+    const video = new FakeNativeVideo();
+    const link = quietLink();
+    const first = nativeOn(video, link, "start");
+    video.fire("play");
+    video.fire("loadedmetadata");
+    Object.assign(video, { playbackRate: 1.5, defaultPlaybackRate: 1.5 });
+    expect(newVersionAfter(video, link, first)).toEqual([1.5, 1.5]);
   });
 });

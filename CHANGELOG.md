@@ -394,6 +394,19 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **Lecture video quality** (learners, only while `MEDIA_PIPELINE` is on, and in no production
+  build for now): Auto quality now stops near what the screen can show. A screen gets 1080p when
+  its long side is at least 80% of 1920 pixels and its short side at least 80% of 1080, however a
+  phone is held, so a 1366x768 laptop stops at 720p while a 1600x900 or larger screen keeps 1080p,
+  and 720p is never held back. In Chrome, Edge and Safari 26.4+, page zoom counts too: a 1080p
+  screen keeps 1080p down to 80% zoom, and a zoomed-in page counts as a bigger screen, so a
+  1366x768 laptop at 125% zoom gets 1080p. When the video's links renew during playback and the
+  same video carries on, the player now starts from the connection speed it had measured instead of
+  guessing again from the top quality. When the video is replaced while someone watches, the new
+  video now keeps the speed they were watching at, however they set it, and once the player has put
+  a speed back after a renewal or an error, the video reloading itself later no longer drops it to
+  normal speed. On iPhones older than iOS 17.1, which play the video in Safari's own player,
+  quality is unchanged, but a replaced video keeps the speed there too. No database change.
 - **Next.js 16.4.6** (everyone): the framework moves from 16.4.2 to 16.4.6, the version main moved
   to on 7 Dec, pinned to that exact version. It includes the security fixes Next.js released in
   16.4.5. No database change.

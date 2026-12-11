@@ -404,7 +404,7 @@ describe("startHlsController", () => {
     expect(destroys(fake.steps)).toBe(1);
   });
 
-  // The fake resets the element in destroy(), so a carry read after it would be { 0, paused, 1 }.
+  // The fake resets the element in destroy(), so a carry read after it would be at 0 and paused.
   // A carry instance that loaded writes its carry too: renewals come about every 9 minutes, and
   // each must carry on from where the last one stood, not from where the first one did (D6).
   it("cleanup writes the carry from the element before it destroys hls.js", () => {
