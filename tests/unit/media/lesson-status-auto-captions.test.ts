@@ -67,6 +67,8 @@ beforeEach(() => {
 });
 
 const READ_ONLY = [SQL.lessonCourse, SQL.limit, "STATE"];
+// MARKS added on purpose (FB-LANGS C2, design 3.2): with captions auto, once the list holds a file, the read asks
+// which files a translation made, one statement, whatever translation's switch says, after the job read.
 // editWaits added on purpose (the TK design's T10): whether Edit video waits for the full-length copy.
 const LIVE_KEYS = [
   "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "editWaits", "captions", "captionLengthMs",
@@ -122,7 +124,7 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
     expect(seen.reconcile).toEqual([[SQL.lessonCourse, SQL.limit, "STATE"]]);
     expect(jest.mocked(latestCaptionJob).mock.calls).toEqual([[LIVE_ASSET]]);
     expect(seen.latest).toEqual([[SQL.lessonCourse, SQL.limit, "STATE", "MANAGE_ASSET", "CAPTIONS"]]);
-    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS", "MARKS"]);
     expect(output.lines()).toEqual([]);
   });
 
@@ -206,7 +208,7 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
     expect([live?.captions?.length, live?.autoCaptions]).toEqual([1, NONE]);
     expect(logged()).toEqual([{ event: "media_caption_job_failed", route: "lesson_status", error: "Error" }]);
     expect(output.lines().join("\n")).not.toContain("arn:");
-    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS", "MARKS"]);
   });
 
   it("answers autoCaptions null beside the list when the job read fails, logged by the error's name", async () => {
@@ -258,10 +260,11 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
   });
 
   // A guard, green from the start, moved from lesson-status-captions.test.ts: auto allows uploads as
-  // upload does, and both auto steps are stand-ins here, so the read's own steps are upload's.
+  // upload does, and both auto steps are stand-ins here, so the read's own steps are upload's, and since
+  // FB-LANGS C2 the translations' marks of the listed files (see READ_ONLY's note).
   it("lists the captions under auto as under upload", async () => {
     const run = withState(settled());
     expect(await liveOf(await get())).toMatchObject({ captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000 });
-    expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+    expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS", "MARKS"]);
   });
 });

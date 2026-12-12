@@ -8,7 +8,9 @@
 // go on one timeline, as fixtures/reconcile.ts builds it, so a test can check that a save puts its
 // object before the transaction and deletes the one it replaced only after the commit. Each test
 // states the S3 requests it expects. The real clients.ts gets made-up credentials and a stand-in
-// HTTP handler, so nothing can reach AWS (rule 14).
+// HTTP handler, so nothing can reach AWS (rule 14). DELETE's own work, and what it settles in the
+// video's caption languages (FB-LANGS B8), is in caption-route-removal.test.ts, so this file stays
+// under 800 lines.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -21,6 +23,8 @@ import { getServerSession } from "next-auth/next";
 import { DELETE, GET, PUT, runtime } from "@/app/api/media/lessons/[lessonId]/captions/[language]/route";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { DRAFT, assetRow, colleague, courseRow, learner, owner, uniAdmin, watchRow } from "./fixtures/authorization";
+import { CAPTION_SETTINGS_SQL } from "./fixtures/caption-settings";
+import { CAPTION_LINEAGE_SQL } from "./fixtures/caption-translation";
 import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, OLD_CAPTION_FILE, captionRow, fileIdOf } from "./fixtures/captions";
 import { ASSET_ID, RENDER_ID } from "./fixtures/hls-playlists";
 import { EDIT_RENDER_ID, LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
@@ -129,6 +133,11 @@ const STATEMENTS = Object.freeze({
   held: CAPTION_SQL.held,
   save: CAPTION_SQL.save,
   remove: CAPTION_SQL.remove,
+  // FB-LANGS B8: the editor save's lineage UPDATE.
+  carry: CAPTION_LINEAGE_SQL.carry,
+  // Review finding RS-2: a Replace in the spoken language locks the caption settings and records spoken_removed.
+  settings: CAPTION_SETTINGS_SQL.lock,
+  removedFirst: CAPTION_SETTINGS_SQL.markRemovedFirst,
 });
 
 type DbSetup = {
@@ -459,10 +468,14 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
     // The new file's revision, as the status read lists it, so an editor's next save names this file (task 5.2s).
     expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 0, leftOutNoLength: 0, revision: revisionOf(fileId) }]);
     // No revision sent, so no read of the language's file: the upload area's Replace overwrites on purpose.
+    // Changed on purpose (review finding RS-2; design 3.6, fromSound): a Replace in the spoken language now also
+    // records, after the upsert in the same transaction, that what its job made is gone, as a Remove does. This video
+    // has no settings row, so the made-before reading goes in, by a statement that tests its job completed itself.
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
-      "BEGIN", "lock", "held", "save", "COMMIT", `s3:DELETE test-delivery ${keyOf(OLD_CAPTION_FILE)}`,
+      "BEGIN", "lock", "held", "save", "settings", "removedFirst", "COMMIT", `s3:DELETE test-delivery ${keyOf(OLD_CAPTION_FILE)}`,
     ]);
+    expect(callWith(world.client, STATEMENTS.removedFirst).params).toEqual([ASSET_ID, "en", '["en"]', "[]", owner.userId]);
     const [put, deleted] = world.requests;
     expect(put.body).toBe(SAVED_VTT);
     expect(put.headers).toMatchObject({ "content-type": "text/vtt; charset=utf-8", "x-amz-expected-bucket-owner": ACCOUNT });
@@ -671,7 +684,9 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
   const editorBody = (revision: unknown): Readonly<Record<string, unknown>> => ({ ...FILE_BODY, revision });
 
   // HELD holds the expected file here, so this run is the same whether or not saveCaption checks it
-  // again under the lock: the race test below pins that check.
+  // again under the lock: the race test below pins that check. Changed on purpose (FB-LANGS B8, design
+  // 3.2): the save's transaction now also carries a machine translation's lineage, after the upsert and
+  // before the commit, from the file the editor read to the new one; the replaced object still goes after.
   it("saves with the current revision: the file read outside the lock before the put, and the new file's revision answered", async () => {
     const world = setUp({ held: [{ language: "en", file_id: CAPTION_FILE }] }, [PUT_DONE, DELETE_DONE]);
     const response = await putCaption(editorBody(revisionOf(CAPTION_FILE)));
@@ -679,11 +694,13 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
     expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 0, leftOutNoLength: 0, revision: revisionOf(fileId) }]);
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "find", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
-      "BEGIN", "lock", "held", "save", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,
+      "BEGIN", "lock", "held", "save", "carry", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,
     ]);
     expect(callWith(world.client, STATEMENTS.find).params).toEqual([ASSET_ID, "en"]);
     // SAVE's $5 is the new file's id: the expected one is compared in code under the lock, never sent.
     expect([fileId === CAPTION_FILE, callWith(world.client, STATEMENTS.save).params[4]]).toEqual([false, fileId]);
+    // The lineage moves from the file the editor read to the new one; both ids are the server's own.
+    expect(callWith(world.client, STATEMENTS.carry).params).toEqual([ASSET_ID, "en", CAPTION_FILE, fileId]);
   });
 
   it.each<readonly [string, DbSetup, string]>([
@@ -730,57 +747,5 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
     const world = setUp();
     expect(await answerOf(await putCaption(body))).toEqual([400, NO_STORE, NOT_A_CAPTION_BODY]);
     expect(steps(world)).toEqual(["manageLesson", "limit"]);
-  });
-});
-
-describe("DELETE /api/media/lessons/<lessonId>/captions/<language>/", () => {
-  beforeEach(() => signIn(owner));
-
-  it("takes the language's file off the list in one transaction, then deletes it once that has committed, reading no body", async () => {
-    const world = setUp({}, [DELETE_DONE]);
-    const headers = { host: "localhost:3000", "content-type": "application/json" };
-    const request = new Request(routeOf({}), { method: "DELETE", headers, body: "{}" });
-    expect(await answerOf(await DELETE(request, contextOf({})))).toEqual([200, NO_STORE, { removed: true }]);
-    expect(steps(world)).toEqual([
-      "manageLesson", "limit", "live", "manageAsset", "BEGIN", "lock", "remove", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,
-    ]);
-    expect(callWith(world.client, STATEMENTS.manageAsset).params).toEqual([ASSET_ID]);
-    expect(callWith(world.client, STATEMENTS.remove).params).toEqual([ASSET_ID, "en"]);
-    expect(world.requests[0].headers["x-amz-expected-bucket-owner"]).toBe(ACCOUNT);
-    expect(request.bodyUsed).toBe(false);
-  });
-
-  it("answers removed false, with no S3 request, when the language has no file, so a repeat does no harm", async () => {
-    const world = setUp({ removed: null });
-    expect(await answerOf(await deleteCaption())).toEqual([200, NO_STORE, { removed: false }]);
-    expect(steps(world).slice(-4)).toEqual(["BEGIN", "lock", "remove", "COMMIT"]);
-    expect(world.requests).toEqual([]);
-  });
-
-  it("answers 409 wrong_state, with no S3 request, when the video is no longer ready under the lock", async () => {
-    const world = setUp({ locked: { status: "deleting", deleted_at: null } });
-    expect(await answerOf(await deleteCaption())).toEqual([409, NO_STORE, NOTHING_TO_REMOVE]);
-    expect(steps(world).slice(-3)).toEqual(["BEGIN", "lock", "ROLLBACK"]);
-    expect(world.requests).toEqual([]);
-  });
-
-  // An edit's render serves its files re-timed; removing one works the same.
-  it("removes an edited video's file too", async () => {
-    const world = setUp({ live: editedLiveRow() }, [DELETE_DONE]);
-    expect(await answerOf(await deleteCaption())).toEqual([200, NO_STORE, { removed: true }]);
-    expect(world.requests.map((request) => request.method)).toEqual(["DELETE"]);
-  });
-
-  it("lets a university admin remove the captions of a video someone else uploaded", async () => {
-    signIn(uniAdmin);
-    setUp({}, [DELETE_DONE]);
-    expect((await deleteCaption()).status).toBe(200);
-  });
-
-  it("still answers removed true when the file's delete fails, and logs one line with no key or file id", async () => {
-    setUp({}, [ACCESS_DENIED]);
-    expect(await answerOf(await deleteCaption())).toEqual([200, NO_STORE, { removed: true }]);
-    expect(logged()).toEqual([{ event: "media_caption_delete_failed", route: "caption_delete", assetId: ASSET_ID, error: "AccessDenied" }]);
-    expect(output.lines().join("\n")).not.toMatch(new RegExp(`${CAPTION_FILE}|captions/|dev-test`));
   });
 });

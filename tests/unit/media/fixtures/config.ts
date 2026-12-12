@@ -40,4 +40,5 @@ export const TEST_MEDIA_CONFIG: MediaConfig = Object.freeze({
   maxUploadBytes: 17179869184,
   maxDurationSeconds: 1800,
   captions: "upload",
+  translateCaptions: false,
 });

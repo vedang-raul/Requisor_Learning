@@ -24,10 +24,12 @@ export const TEST_SETTINGS_ENV: MediaEnv = Object.freeze({
 /**
  * The variables a settings test may set in process.env, apart from AWS_ ones, which
  * isolateAwsEnvironment clears and restores. The two session secrets are here because the
- * playback token secret must differ from them.
+ * playback token secret must differ from them. MEDIA_CAPTION_TRANSLATE is unset in
+ * TEST_SETTINGS_ENV, so it is named here too: a test that sets it leaves it unset after (FB-LANGS).
  */
 export const SETTINGS_VARIABLES: readonly string[] = Object.freeze([
   ...Object.keys(TEST_SETTINGS_ENV).filter((name) => !name.startsWith("AWS_")),
+  "MEDIA_CAPTION_TRANSLATE",
   "NEXTAUTH_SECRET",
   "SESSION_SECRET",
 ]);

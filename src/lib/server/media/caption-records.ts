@@ -9,10 +9,21 @@
 // whose revision the caption editor read (task 5.2s), and is refused as stale under that lock when
 // the language holds another file or none, as a course save checks its revision under its lock
 // (course-catalog.ts). Only file ids come here, never revisions: the routes keep the hash.
+// FB-LANGS (design 3.2 to 3.4): every statement that writes media_captions is here, a machine
+// translation's too, whose insert and Translate again's swap write source 'transcribe' and no
+// uploader in their own SQL. The editor's save carries a translation's lineage onto its new file, a
+// Replace over the spoken language's file records that what its job made is gone, as a removal does, and
+// a removal settles the video's caption languages in its own transaction. caption-settings.ts and
+// caption-lineage.ts hold those statements and load no other caption module, so no import cycle forms.
 import type { PoolClient } from "pg";
+import { isAutoLanguage } from "@/lib/media/auto-languages";
 import { isAssetStatus } from "@/lib/media/state";
 import { db } from "@/lib/server/db";
 import type { QueryClient } from "./authorization";
+import { carryLineage, endRunningTranslation } from "./caption-lineage";
+import {
+  effectiveSettings, lockSettings, MADE_BEFORE_SETTINGS, markSpokenRemoved, untickLanguage, writeFirstSettings, type CaptionSettings,
+} from "./caption-settings";
 import {
   CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, checkClient, checked, cleanCaptionLabel, isCaptionLanguage, isoOf,
   isoOrNull, positiveOf, uuidOf,
@@ -72,6 +83,20 @@ export type TranscribedCaption = {
   readonly cueCount: number;
 };
 
+/**
+ * A caption file to take off its asset's list, by whom, and whether translation is on: once a file is taken,
+ * the removal settles the video's caption languages in the same transaction (FB-LANGS design 3.3).
+ */
+export type CaptionRemovalRequest = {
+  readonly assetId: string;
+  /** A tag isCaptionLanguage accepts. */
+  readonly language: string;
+  /** Who removes it: the settings it changes name them. */
+  readonly userId: number;
+  /** settings.media.translateCaptions: while it is on, a video with no settings row and no caption job reads as the defaults. */
+  readonly translateOn: boolean;
+};
+
 /** What removeCaption did: removed, with the file for the route to delete; none, when the language had no file; or not_ready. */
 export type CaptionRemoval =
   | { readonly kind: "removed"; readonly fileId: string }
@@ -98,6 +123,13 @@ const FIND_SQL = `SELECT ${COLUMNS} FROM media_captions WHERE asset_id = $1 AND 
 const TRANSCRIBED_SQL = `INSERT INTO media_captions (asset_id, language, label, source, file_id, cue_count, uploaded_by)
   VALUES ($1, $2, $3, 'transcribe', $4, $5, NULL)
   ON CONFLICT (asset_id, language) DO NOTHING RETURNING file_id`;
+// Translate again's swap (FB-LANGS design 3.4, Finish): a compare-and-set on the file it replaces. Source and
+// uploader are written in the SQL, as TRANSCRIBED_SQL writes them, so no parameter can make a machine
+// translation look like a tutor's file.
+const REPLACE_TRANSLATED_SQL = `UPDATE media_captions SET label = $4, source = 'transcribe', file_id = $5, cue_count = $6, uploaded_by = NULL,
+    updated_at = NOW()
+  WHERE asset_id = $1 AND language = $2 AND file_id = $3 RETURNING file_id`;
+const ANY_JOB_SQL = "SELECT 1 FROM media_caption_jobs WHERE asset_id = $1 LIMIT 1";
 
 const UPLOAD: CaptionSource = "upload";
 const NOT_READY = Object.freeze({ kind: "not_ready" } as const);
@@ -110,6 +142,7 @@ const NAME_RULE = `must be a caption name as cleanCaptionLabel leaves it: 1 to $
 const CUE_COUNT_RULE = `must be a whole number from 1 to ${CAPTION_CUES_MAX}`;
 
 const isCaptionSource = (value: unknown): value is CaptionSource => value === "upload" || value === "transcribe";
+const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 // A stored or given name must be one cleanCaptionLabel would leave unchanged, so it can't hold
 // what the captions menu would hide.
 const isCleanName = (value: unknown): value is string => typeof value === "string" && cleanCaptionLabel(value) === value;
@@ -161,6 +194,24 @@ export async function lockReadyAsset(client: QueryClient, assetId: string): Prom
   return status === "ready" && deletedAt === null;
 }
 
+/**
+ * The video's caption settings row under its lock, as lockSettings reads it, or undefined when the row is there but
+ * this build can't read it: a later build's language, or a hand edit. Its reader refuses such a row with a TypeError
+ * naming the column once the statement has run, so the transaction goes on, and the save or removal commits as it did
+ * before FB-LANGS, logged by the error's name alone: a damaged row costs only FB-LANGS's own part (design 3.6). That is
+ * the only TypeError lockSettings can throw here, as the asset id and the client were checked before the transaction;
+ * a database error still rolls everything back.
+ */
+async function lockedSettings(client: PoolClient, assetId: string, step: "save" | "remove"): Promise<CaptionSettings | null | undefined> {
+  try {
+    return await lockSettings(client, assetId);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    console.error(JSON.stringify({ event: "media_caption_settings_unreadable", step, error: error.name }));
+    return undefined;
+  }
+}
+
 async function saveInTransaction(client: PoolClient, caption: NewCaption): Promise<Settled<CaptionSave>> {
   const { assetId, language, label, fileId, cueCount, userId, expectedFileId } = caption;
   if (!(await lockReadyAsset(client, assetId))) return rollBack<CaptionSave>(NOT_READY);
@@ -177,7 +228,23 @@ async function saveInTransaction(client: PoolClient, caption: NewCaption): Promi
   // The route deletes the replaced file after the commit. A save under the file id the language
   // already has replaced nothing, and handing that id back would delete the object the row names.
   const replaced = held.find((entry) => entry.language === language && entry.fileId !== fileId);
+  // Only the caption editor's save names the file it expects, so only it keeps a machine translation's
+  // lineage (FB-LANGS design 3.2): the new file stays the tutor's correction of that translation (class 2).
+  // An Add or a Replace names none, so its file is the tutor's own; over a file it takes that file away.
+  if (expectedFileId !== undefined) await carryLineage(client, assetId, language, expectedFileId, fileId);
+  else if (replaced !== undefined) await settleReplaced(client, caption);
   return commit<CaptionSave>({ kind: "saved", replacedFileId: replaced?.fileId ?? null });
+}
+
+// A Replace over the spoken language's file takes away what its automatic job made, as a Remove does, so nothing in
+// that language comes from the video's sound now (fromSound, FB-LANGS design 3.6; L3's note): recorded the same way,
+// by markSpokenRemoved, whose statement tests that the language's newest job completed, whatever translation's switch
+// says. The editor's save keeps the job's captions, corrected, so it never comes here. Only an automatic language can
+// be a video's spoken one, so a Replace in any other reads no settings.
+async function settleReplaced(client: PoolClient, { assetId, language, userId }: NewCaption): Promise<void> {
+  if (!isAutoLanguage(language)) return;
+  const stored = await lockedSettings(client, assetId, "save");
+  if (stored !== undefined && language === (stored ?? MADE_BEFORE_SETTINGS).spokenLanguage) await markSpokenRemoved(client, assetId, stored, userId);
 }
 
 /**
@@ -192,22 +259,77 @@ export async function saveCaption(caption: NewCaption, pool: TransactionPool = d
   return withTransaction((client) => saveInTransaction(client, checkedInput), pool);
 }
 
-async function removeInTransaction(client: PoolClient, assetId: string, language: string): Promise<Settled<CaptionRemoval>> {
+// Every field is checked before a connection is taken, as a save's are: the route builds them all.
+function checkedRemoval(value: unknown): CaptionRemovalRequest {
+  if (typeof value !== "object" || value === null) throw new TypeError("removal must be an object naming the caption to remove");
+  const removal = value as Row;
+  return {
+    assetId: uuidOf("removal.assetId", removal.assetId),
+    language: checked("removal.language", removal.language, isCaptionLanguage, LANGUAGE_RULE),
+    userId: positiveOf("removal.userId", removal.userId),
+    translateOn: checked("removal.translateOn", removal.translateOn, isBoolean, "must be true or false"),
+  };
+}
+
+// A video with no settings row reads as effectiveSettings gives it; when that ticks the language, its first row
+// goes in with the language unticked. While translation is off it reads as English alone whatever its jobs, so
+// they are read only while translation is on.
+async function untickUnstored(client: PoolClient, { assetId, language, userId, translateOn }: CaptionRemovalRequest): Promise<void> {
+  if (!translateOn) return;
+  const effective = effectiveSettings(null, { hasJobs: await hasCaptionJob(client, assetId), translateOn });
+  if (!effective.languages.some((ticked) => ticked === language)) return;
+  const { rows } = await client.query(HELD_SQL, [assetId]);
+  const held = rows.map((row) => readHeld(row).language);
+  await writeFirstSettings(client, assetId, effective, effective.languages.filter((ticked) => ticked !== language), held, userId);
+}
+
+// What a removal changes in the video's caption languages (FB-LANGS design 3.3, decision 16), in its own
+// transaction so no 5-second read translates in the gap. The spoken language's removal is recorded when its
+// newest job completed, as nothing will be made from the sound for it again, and its box stays ticked; any
+// other language comes off the ticks and off due, and its running translation ends, so the run sends nothing
+// more after its next lease refresh. The settings row is locked after the caption row's DELETE: every writer
+// holds the asset's lock first, so the rows under it can't deadlock. A row this build can't read writes no
+// settings, and a translation running into the language still ends, as its file is gone; none ever runs into
+// the spoken language, so that needs no row to tell.
+async function settleLanguages(client: PoolClient, removal: CaptionRemovalRequest): Promise<void> {
+  const { assetId, language, userId } = removal;
+  const stored = await lockedSettings(client, assetId, "remove");
+  if (stored === undefined) {
+    await endRunningTranslation(client, assetId, language);
+    return;
+  }
+  // Without a row a video is spoken in English whichever way it reads (effectiveSettings), so no job is read for it.
+  if (language === (stored ?? MADE_BEFORE_SETTINGS).spokenLanguage) {
+    await markSpokenRemoved(client, assetId, stored, userId);
+    return;
+  }
+  if (stored === null) await untickUnstored(client, removal);
+  else await untickLanguage(client, assetId, language, userId);
+  await endRunningTranslation(client, assetId, language);
+}
+
+async function removeInTransaction(client: PoolClient, removal: CaptionRemovalRequest): Promise<Settled<CaptionRemoval>> {
+  const { assetId, language } = removal;
   if (!(await lockReadyAsset(client, assetId))) return rollBack<CaptionRemoval>(NOT_READY);
   const { rows } = await client.query(REMOVE_SQL, [assetId, language]);
+  // Nothing taken, nothing settled: a repeat, or a stale view's Remove, changes no settings either.
   if (rows.length === 0) return commit<CaptionRemoval>(NONE);
-  return commit<CaptionRemoval>({ kind: "removed", fileId: uuidOf("file_id", rows[0].file_id) });
+  const fileId = uuidOf("file_id", rows[0].file_id);
+  await settleLanguages(client, removal);
+  return commit<CaptionRemoval>({ kind: "removed", fileId });
 }
 
 /**
  * Takes a language's caption file off its asset's list in one transaction, under the asset's lock
- * as saveCaption takes it. removed gives the file for the route to delete once this has committed;
- * none means the language had no file, so a repeated removal does no harm.
+ * as saveCaption takes it, and settles the video's caption languages in the same transaction
+ * (FB-LANGS design 3.3): any language but the spoken one comes off the ticks and off due and its
+ * running translation ends; the spoken language's removal is recorded once its newest job completed.
+ * removed gives the file for the route to delete once this has committed; none means the language
+ * had no file, so a repeated removal does no harm and changes no settings.
  */
-export async function removeCaption(assetId: string, language: string, pool: TransactionPool = db): Promise<CaptionRemoval> {
-  const id = uuidOf("assetId", assetId);
-  const checkedLanguage = checked("language", language, isCaptionLanguage, LANGUAGE_RULE);
-  return withTransaction((client) => removeInTransaction(client, id, checkedLanguage), pool);
+export async function removeCaption(removal: CaptionRemovalRequest, pool: TransactionPool = db): Promise<CaptionRemoval> {
+  const checkedInput = checkedRemoval(removal);
+  return withTransaction((client) => removeInTransaction(client, checkedInput), pool);
 }
 
 /** The asset's caption files, in language order. */
@@ -246,6 +368,32 @@ export async function addTranscribedCaption(client: PoolClient, caption: Transcr
   if (held.length >= CAPTION_LANGUAGES_MAX) return "too_many";
   const { rows } = await client.query(TRANSCRIBED_SQL, [assetId, language, label, fileId, cueCount]);
   return rows.length === 0 ? "held" : "saved";
+}
+
+/**
+ * Swaps a language's file for a machine translation's new one, inside the caller's transaction and under the
+ * asset's lock it already holds, only while the language still holds `replacesFileId`: Translate again's
+ * compare-and-set (FB-LANGS design 3.4, Finish). Written as an automatic caption is, source "transcribe" and
+ * no uploader. True when it swapped; false, with nothing changed, when that file is gone. A first
+ * translation's row goes in through addTranscribedCaption.
+ */
+export async function replaceTranslatedCaption(client: PoolClient, caption: TranscribedCaption, replacesFileId: string): Promise<boolean> {
+  checkClient(client);
+  const { assetId, language, label, fileId, cueCount } = checkedTranscribedCaption(caption);
+  const replaces = uuidOf("replacesFileId", replacesFileId);
+  const { rows } = await client.query(REPLACE_TRANSLATED_SQL, [assetId, language, replaces, label, fileId, cueCount]);
+  return rows.length > 0;
+}
+
+/**
+ * Whether the video has a caption job row of any status. A video with no caption settings row reads as the
+ * defaults while it has none and translation is on (caption-settings.ts's effectiveSettings). For a caller
+ * holding the asset's lock, which a first job's transaction takes too, so none lands before its write.
+ */
+export async function hasCaptionJob(client: QueryClient, assetId: string): Promise<boolean> {
+  checkClient(client);
+  const { rows } = await client.query(ANY_JOB_SQL, [uuidOf("assetId", assetId)]);
+  return rows.length > 0;
 }
 
 /** The asset's caption file in one language, or null when it has none. */

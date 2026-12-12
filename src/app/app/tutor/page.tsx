@@ -52,6 +52,7 @@ import { LessonVideoEditor } from "@/components/tutor/lesson-video-editor";
 import { LessonCaptions } from "@/components/tutor/lesson-captions";
 import { LazyCaptionEditor } from "@/components/tutor/lazy-caption-editor";
 import type { CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
+import { CAPTION_LANGUAGE_REQUESTS } from "@/lib/captions/caption-language-requests";
 import { chooseVideo, replaceOther, retryChosen, type ChooseDeps, type ChooseOutcome, type ChosenVideo } from "@/lib/uploads/choose-video";
 import { recordCardOf, recordTabFrame, type RecordCard } from "@/lib/uploads/record-tab-frame";
 import {
@@ -2227,7 +2228,8 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const busy = saving || uploading || preparing;
   // The Captions area for the ready video's box (plan task 5.1g), one element for both tabs that draw it: U5 on Upload
   // video, and the ready recording on Record (C1 b). Its Remove asks C5's question through the wizard's own confirm box,
-  // as U5's Remove does: the words and the danger style come with the question.
+  // as U5's Remove does: the words and the danger style come with the question. It is handed the caption languages' two
+  // calls (FB-LANGS, task D5), so the area shows their settings, lines and cards while translation is on.
   const captionsArea = (
     <LessonCaptions
       lessonId={wizardLessonId}
@@ -2238,6 +2240,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       confirmRemove={askRemoval}
       onReload={() => void onReloadCourse?.()}
       onEdit={(target) => setCaptionEdit((open) => open ?? target)}
+      languageRequests={CAPTION_LANGUAGE_REQUESTS}
     />
   );
   const checklist: { label: string; ok: boolean; optional?: boolean; waiting?: boolean; step: number }[] = [

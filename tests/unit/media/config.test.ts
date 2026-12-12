@@ -1,6 +1,8 @@
-import { loadMediaConfig, MediaConfigError } from "@/lib/media/config";
+import { loadMediaConfig, MediaConfigError, translateIgnored } from "@/lib/media/config";
+import { MEDIA_REGIONS, TRANSLATE_REGION } from "@/lib/media/rules";
 import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 import { TEST_MEDIA_CONFIG, TEST_MEDIA_ENV } from "./fixtures/config";
+import { thrownBy } from "./fixtures/errors";
 
 const KEY_ID = "1234abcd-12ab-34cd-56ef-1234567890ab";
 const kmsKeyArn = (region: string, id = KEY_ID) => `arn:aws:kms:${region}:111122223333:key/${id}`;
@@ -256,6 +258,88 @@ describe("MEDIA_CAPTIONS", () => {
   });
 });
 
+// Machine-translated captions (FB-LANGS B4, design 3.5): off unless exactly "on", and "on" counts only
+// beside automatic captions in Amazon Translate's one Region. Beside another captions mode or another
+// allowed Region it reads as off with no refusal, since a refusal would answer 503 on every media route
+// and take lecture video away from learners; translateIgnored lets settings.ts say so once. Any other
+// value is a typo, refused by name as an unknown MEDIA_CAPTIONS value is.
+describe("MEDIA_CAPTION_TRANSLATE (FB-LANGS)", () => {
+  const TRANSLATE = "MEDIA_CAPTION_TRANSLATE";
+  const autoWith = (value: string | undefined): MediaEnv => withEnv({ MEDIA_CAPTIONS: "auto", [TRANSLATE]: value });
+
+  it("is off when unset, empty or off, and then is not ignored either", () => {
+    for (const env of [withEnv({ MEDIA_CAPTIONS: "auto" }), autoWith(""), autoWith("off"), autoWith(undefined)]) {
+      expect(loadMediaConfig(env).translateCaptions).toBe(false);
+      expect(translateIgnored(env)).toBe(false);
+    }
+    expect(TEST_MEDIA_CONFIG.translateCaptions).toBe(false);
+  });
+
+  it(`is on for on beside MEDIA_CAPTIONS auto and AWS_REGION ${TRANSLATE_REGION}`, () => {
+    expect(TEST_MEDIA_ENV.AWS_REGION).toBe(TRANSLATE_REGION);
+    expect(loadMediaConfig(autoWith("on"))).toMatchObject({ captions: "auto", region: TRANSLATE_REGION, translateCaptions: true });
+    expect(translateIgnored(autoWith("on"))).toBe(false);
+  });
+
+  // The reason is fixed text, so it can't repeat the value; the sentinel test below checks the message too.
+  it.each(["On", "ON", "true", "1", " on", "on ", "yes", "auto"])("refuses %j, naming MEDIA_CAPTION_TRANSLATE alone", (value) => {
+    expect(refusal(autoWith(value)).problems).toEqual([{ variable: TRANSLATE, reason: "must be off or on" }]);
+  });
+
+  it.each([["upload", "upload"], ["off", "off"], ["unset", undefined]])("reads on as off beside MEDIA_CAPTIONS %s, refusing nothing", (_label, mode) => {
+    const env = withEnv({ MEDIA_CAPTIONS: mode, [TRANSLATE]: "on" });
+    expect(loadMediaConfig(env)).toMatchObject({ captions: mode ?? "off", translateCaptions: false });
+    expect(translateIgnored(env)).toBe(true);
+  });
+
+  it("reads on as off in another allowed Region, which stays valid itself", () => {
+    const env: MediaEnv = { ...inRegion("us-west-2"), MEDIA_CAPTIONS: "auto", [TRANSLATE]: "on" };
+    expect(loadMediaConfig(env)).toMatchObject({ region: "us-west-2", captions: "auto", translateCaptions: false });
+    expect(translateIgnored(env)).toBe(true);
+  });
+
+  it("is on exactly beside auto in Translate's Region, and ignored exactly when on is not, for every Region, mode and value", () => {
+    const disagreeing = MEDIA_REGIONS.flatMap((region) => [undefined, "off", "upload", "auto"].flatMap((mode) =>
+      [undefined, "off", "on"].flatMap((value) => {
+        const env: MediaEnv = { ...inRegion(region), MEDIA_CAPTIONS: mode, [TRANSLATE]: value };
+        const on = value === "on" && mode === "auto" && region === TRANSLATE_REGION;
+        const agrees = loadMediaConfig(env).translateCaptions === on && translateIgnored(env) === (value === "on" && !on);
+        return agrees ? [] : [`${region} ${String(mode)} ${String(value)}`];
+      })));
+    expect(disagreeing).toEqual([]);
+  });
+
+  it("translateIgnored is false for any value but exactly on", () => {
+    expect(["On", "true", " on", "on ", "off", ""].filter((value) => translateIgnored(withEnv({ [TRANSLATE]: value })))).toEqual([]);
+  });
+
+  it("translateIgnored reads only the record's own variables, never process.env", () => {
+    const inherited = Object.create({ [TRANSLATE]: "on" }, Object.getOwnPropertyDescriptors(TEST_MEDIA_ENV)) as MediaEnv;
+    expect(translateIgnored(inherited)).toBe(false);
+    const saved = process.env[TRANSLATE];
+    try {
+      process.env[TRANSLATE] = "on";
+      expect(translateIgnored(TEST_MEDIA_ENV)).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env[TRANSLATE];
+      else process.env[TRANSLATE] = saved;
+    }
+  });
+
+  it("translateIgnored refuses a value that is not text with loadMediaConfig's own MediaConfigError, naming it", () => {
+    const error = thrownBy(() => translateIgnored({ ...TEST_MEDIA_ENV, [TRANSLATE]: 1 as unknown as string }));
+    expect(error).toBeInstanceOf(MediaConfigError);
+    expect((error as MediaConfigError).variables).toEqual([TRANSLATE]);
+  });
+
+  // The message is pinned: calling an export that doesn't exist yet throws a TypeError too.
+  it("translateIgnored refuses an argument that is not an object of variables", () => {
+    const rule = "translateIgnored needs an object of environment variables";
+    expect(() => translateIgnored(null as unknown as MediaEnv)).toThrow(new TypeError(rule));
+    expect(() => translateIgnored("MEDIA_CAPTION_TRANSLATE=on" as unknown as MediaEnv)).toThrow(new TypeError(rule));
+  });
+});
+
 describe("AWS credentials", () => {
   it.each(["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"])("refuses AWS_PROFILE together with %s", (keyName) => {
     expect(refused(withEnv({ AWS_PROFILE: "test-profile", [keyName]: "test-key-value" }))).toEqual(["AWS_PROFILE"]);
@@ -298,13 +382,15 @@ describe("MediaConfigError", () => {
       MEDIA_MAX_UPLOAD_BYTES: `${SENTINEL}0`,
       MEDIA_MAX_DURATION_SECONDS: `1 ${SENTINEL}`,
       MEDIA_CAPTIONS: SENTINEL,
+      // Widened on purpose (FB-LANGS B4): the new setting's refusal must not repeat its value either.
+      MEDIA_CAPTION_TRANSLATE: SENTINEL,
       AWS_PROFILE: SENTINEL,
       AWS_ACCESS_KEY_ID: SENTINEL,
       AWS_SECRET_ACCESS_KEY: SENTINEL,
     });
     expect([...error.variables].sort()).toEqual([
       ...REQUIRED, "MEDIA_PLAYBACK_URL_TTL_SECONDS", "MEDIA_MAX_UPLOAD_BYTES", "MEDIA_MAX_DURATION_SECONDS",
-      "MEDIA_CAPTIONS", "AWS_PROFILE",
+      "MEDIA_CAPTIONS", "MEDIA_CAPTION_TRANSLATE", "AWS_PROFILE",
     ].sort());
     for (const text of [error.message, String(error), error.stack ?? "", JSON.stringify(error), JSON.stringify(error.problems)]) {
       expect(text).not.toContain(SENTINEL);

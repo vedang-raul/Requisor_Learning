@@ -82,7 +82,7 @@ async function tryAgain(request: Request, params: Params): Promise<Response> {
   if (live === null) return refusal(409, NOT_READY, WRONG_STATE);
   // canManageAsset is the caption PUT's check: a course's other managers can see the video, so the 403 tells them nothing new.
   if (!(await canManageAsset(who, live.assetId))) return refusal(403, NOT_THE_UPLOADER, NOT_UPLOADER);
-  return startJob(live.assetId, access.userId);
+  return startJob(live.assetId, access.userId, settings.media.translateCaptions);
 }
 
 // Exactly {}: JSON's {"__proto__":{}} makes an own key, so it is refused like any other key.
@@ -91,12 +91,14 @@ function isEmptyBody(body: unknown): boolean {
 }
 
 // The newest job first, so a running one, or one that ended any way but failed, is refused with no
-// write. createCaptionJob checks again under the asset's lock, and its refusals answer the same.
-async function startJob(assetId: string, userId: number): Promise<Response> {
+// write. createCaptionJob checks again under the asset's lock, and its refusals answer the same. It
+// also tells a video's first job from Try again there, for translation's switch (FB-LANGS C5): a first
+// job comes with the video's caption languages' defaults while translation is on.
+async function startJob(assetId: string, userId: number, translateOn: boolean): Promise<Response> {
   const latest = await latestCaptionJob(assetId);
   if (latest !== null && (latest.status === "starting" || latest.status === "submitted")) return refusal(409, MAKING, ACTIVE);
   if (latest !== null && latest.status !== "failed") return refusal(409, ALREADY, EXISTS);
-  const made = await createCaptionJob({ assetId, startedBy: userId });
+  const made = await createCaptionJob({ assetId, startedBy: userId, writeDefaults: translateOn });
   switch (made.kind) {
     case "created":
       // canManageAsset has just passed, and a made job is starting, so no caption list is needed:

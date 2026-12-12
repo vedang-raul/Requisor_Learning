@@ -20,6 +20,12 @@ const ENTRIES: readonly string[] = [
   "caption-records.ts", "full-length-copy.ts", "caption-jobs.ts",
   // The transaction that queues a trimmed take's full-length copy (the TK design's T10); copy-jobs.ts sends its job.
   "copy-render.ts",
+  // A video's caption languages (FB-LANGS B6): statements other modules' transactions run.
+  "caption-settings.ts",
+  // Machine translations' records, and the statements other caption transactions run on them (FB-LANGS B7).
+  "caption-translations.ts", "caption-lineage.ts",
+  // The settings PUT's one transaction (FB-LANGS C3), in its own module so caption-settings.ts stays a leaf.
+  "caption-settings-change.ts",
 ];
 
 const parse = (file: string): ts.SourceFile => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);

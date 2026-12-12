@@ -18,12 +18,12 @@ import { BUTTON, OPEN } from "./bar-look";
 import { menuAnchor, menuItem, openMenu, type MenuRefs } from "./menu-parts";
 
 /** The quality button and, while it is open, its menu (P4, P5, P7 a, M1); nothing where there is no choice of size. */
-export function qualityMenu({ quality, menu, look, wrap }: BarFacts, { onQualityButton, onQuality, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement | null {
+export function qualityMenu({ quality, menu, look }: BarFacts, { onQualityButton, onQuality, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement | null {
   if (quality === null) return null;
   const open = menu === "quality";
   const choices = quality.items.map(({ key, choice, label, checked }) => menuItem({ key, label, checked, onPick: () => onQuality(choice) }, look));
   return (
-    <div ref={refs.anchor} onKeyDown={onMenuKey} className={menuAnchor(wrap)}>
+    <div ref={refs.anchor} onKeyDown={onMenuKey} className={menuAnchor(look)}>
       <button
         ref={refs.button}
         type="button"
@@ -35,7 +35,7 @@ export function qualityMenu({ quality, menu, look, wrap }: BarFacts, { onQuality
       >
         {quality.text}
       </button>
-      {open ? openMenu(PLAYER_BAR_WORDS.quality, choices, refs.menu, look, wrap) : null}
+      {open ? openMenu(PLAYER_BAR_WORDS.quality, choices, refs.menu, look) : null}
     </div>
   );
 }

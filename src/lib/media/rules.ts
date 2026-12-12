@@ -28,6 +28,12 @@ const QUEUE_ARN = /^arn:aws:mediaconvert:([a-z0-9-]+):\d{12}:queues\/[\w-]{1,128
 /** The US commercial Regions the media settings allow. */
 export const MEDIA_REGIONS: readonly MediaRegion[] = Object.freeze(Object.keys(REGIONS) as MediaRegion[]);
 
+/**
+ * Amazon Translate's one Region: caption text is translated there alone, the video's own US Region.
+ * The settings read translation as off beside any other, and the Translate client refuses any other.
+ */
+export const TRANSLATE_REGION: MediaRegion = "us-east-2";
+
 /** One mebibyte, in bytes. */
 export const MIB = 1024 * 1024;
 
@@ -48,6 +54,7 @@ export const MAX_DURATION_SECONDS = 14_400;
 
 export const SETTINGS_RULE = "must be the media settings";
 export const REGION_RULE = `must be ${MEDIA_REGIONS.slice(0, -1).join(", ")} or ${MEDIA_REGIONS[MEDIA_REGIONS.length - 1]}`;
+export const TRANSLATE_REGION_RULE = `must be ${TRANSLATE_REGION}`;
 export const LABEL_RULE = "must be 2 to 16 lowercase letters, digits or hyphens, starting with a letter";
 export const BUCKET_RULE =
   "must be 3 to 63 lowercase letters, digits or hyphens, with no dots, starting and ending with a letter or digit";

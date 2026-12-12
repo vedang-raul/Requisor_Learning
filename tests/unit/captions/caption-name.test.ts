@@ -115,10 +115,13 @@ describe("the name learners see", () => {
   // Tabs and line feeds aside, a control character written raw changes how a line reads while
   // staying unseen, and so does any character outside ASCII that shows as nothing: the modules
   // write every such character as an escape. Read as bytes, so nothing is decoded first. A named
-  // file that is missing fails the read.
-  it("the six captions modules are plain ASCII, with no raw hidden character", () => {
+  // file that is missing fails the read. Changed on purpose for FB-LANGS (task D1): the caption
+  // languages' words module joins the list, as each new captions module of that board row will; task
+  // D3's rules module joined it next, and task D5's two calls after it.
+  it("the nine captions modules are plain ASCII, with no raw hidden character", () => {
     const modules = [
       "caption-languages.ts", "caption-name.ts", "caption-requests.ts", "caption-words.ts", "captions-area.ts", "captions-area-view.ts",
+      "caption-language-words.ts", "captions-area-languages.ts", "caption-language-requests.ts",
     ];
     const isPlain = (byte: number): boolean => byte === 9 || byte === 10 || (byte >= 32 && byte <= 126);
     const found = modules.flatMap((name) => {

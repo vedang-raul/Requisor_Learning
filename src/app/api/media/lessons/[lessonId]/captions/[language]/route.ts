@@ -315,13 +315,16 @@ async function savedOrDeleted(cfg: MediaConfig, caption: NewCaption): Promise<Ca
 // The shared checks and the live video the caller may manage, then the removal in its transaction
 // and the object's delete once that has committed. There is no edit check: the stored file is in
 // the original's time for every render, so removing it works the same on an edited video, whose
-// GET re-times it.
+// GET re-times it. The removal also settles the video's caption languages (FB-LANGS design 3.3),
+// in the caller's name, only once canManageAsset has passed, and with translation's own switch.
 async function removeCaptionFile(request: Request, params: Params): Promise<Response> {
   const gate = await writeGate(request, params, REMOVE);
   if (gate instanceof Response) return gate;
   const live = await managedLiveOrRefusal(gate.access, gate.lessonId, NOTHING_TO_REMOVE);
   if (live instanceof Response) return live;
-  const removed = await removeCaption(live.assetId, gate.language);
+  const removed = await removeCaption({
+    assetId: live.assetId, language: gate.language, userId: gate.access.userId, translateOn: gate.settings.media.translateCaptions,
+  });
   if (removed.kind === "not_ready") return refusal(409, NOTHING_TO_REMOVE, WRONG_STATE);
   if (removed.kind === "none") return answer({ removed: false });
   await deleteCaptionAfter(gate.settings.media, live.assetId, removed.fileId, REMOVE);

@@ -5,8 +5,8 @@
 // may be signed.
 import type { LiveMedia } from "@/lib/server/media/lesson-media";
 import {
-  MASTER_PLAYLIST, captionPath, captionVersion, isPlaylistName, keyPath, mediaEdit, mediaVersion, playlistPath, posterPath, servedPosterKey,
-  servesGrant,
+  MASTER_PLAYLIST, captionLabel, captionPath, captionVersion, isPlaylistName, keyPath, mediaEdit, mediaVersion, playlistPath, posterPath,
+  servedPosterKey, servesGrant,
 } from "@/lib/server/media/playback-links";
 import type { PlaybackClaims } from "@/lib/server/media/playback-token";
 import { CAPTION_FILE, OLD_CAPTION_FILE } from "./fixtures/captions";
@@ -194,6 +194,46 @@ describe("captionPath", () => {
       expect(isRefusalOf(thrownBy(() => captionPath(LESSON, "en", loose<string>(version))), "version")).toBe(true);
     },
   );
+});
+
+// FB-LANGS C4 (design 3.8, decision 13): the name a session lists for a track. A machine translation's own file
+// (class 1) gains " (translated)" while the whole stays within the 40 characters media_captions.label and the
+// player count, by code point (playback-session.ts's isCaptionLabel), so the player never drops the list.
+describe("captionLabel", () => {
+  // Spanish's own name, its one letter outside ASCII built here, so this file stays plain ASCII.
+  const ESPANOL = `Espa${String.fromCodePoint(0xf1)}ol`;
+  const EMOJI = String.fromCodePoint(0x1f600);
+
+  it("adds ' (translated)' to a machine translation's own file's name: 20 characters for Spanish", () => {
+    expect(captionLabel(ESPANOL, true)).toBe(`${ESPANOL} (translated)`);
+    expect(Array.from(captionLabel(ESPANOL, true))).toHaveLength(20);
+  });
+
+  it("keeps any other file's name as stored", () => {
+    expect([captionLabel(ESPANOL, false), captionLabel("English", false), captionLabel(`a${EMOJI}`, false)]).toEqual([ESPANOL, "English", `a${EMOJI}`]);
+  });
+
+  // 27 + 13 = 40. The emoji is one character and two UTF-16 units: the mark counts characters, as the player does.
+  it("marks a name whose mark ends at exactly 40 characters, counting a character outside the BMP once", () => {
+    expect(captionLabel("a".repeat(27), true)).toBe(`${"a".repeat(27)} (translated)`);
+    const astral = `${"a".repeat(26)}${EMOJI}`;
+    expect(captionLabel(astral, true)).toBe(`${astral} (translated)`);
+    expect([Array.from(captionLabel(astral, true)).length, captionLabel(astral, true).length]).toEqual([40, 41]);
+  });
+
+  it.each([28, 39, 40])("keeps a machine translation's %i-character name as stored, since the mark would take it past 40", (length) => {
+    const name = "a".repeat(length);
+    expect(captionLabel(name, true)).toBe(name);
+    expect(captionLabel(`${"a".repeat(length - 1)}${EMOJI}`, true)).toBe(`${"a".repeat(length - 1)}${EMOJI}`);
+  });
+
+  it.each(["", " English", "English ", "Eng  lish", "a".repeat(41), null, 5])("refuses the name %p, which no listed file holds", (label) => {
+    expect(isRefusalOf(thrownBy(() => captionLabel(loose<string>(label), true)), "label")).toBe(true);
+  });
+
+  it.each(["true", 1, null, undefined])("refuses %p for whether the file is a machine translation's own", (machine) => {
+    expect(isRefusalOf(thrownBy(() => captionLabel(ESPANOL, loose<boolean>(machine))), "machine")).toBe(true);
+  });
 });
 
 describe("servesGrant", () => {

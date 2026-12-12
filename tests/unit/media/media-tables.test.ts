@@ -7,6 +7,7 @@ import {
 } from "@/lib/media/state";
 import { ASSIGNMENT_NDA_TABLES, MEDIA_TABLES } from "@/lib/server/feature-tables";
 import { ACTIVE_CAPTION_JOB_STATUSES, CAPTION_JOB_ERRORS, CAPTION_JOB_STATUSES } from "@/lib/server/media/caption-jobs";
+import { TRANSLATION_ERRORS, TRANSLATION_STATUSES } from "@/lib/server/media/caption-translations";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX } from "@/lib/server/media/fields";
 
 // Every fresh copy of the db module hands out the client the case set up, so a catalog loaded
@@ -79,6 +80,14 @@ const REFUSAL_DETAILS = ["lesson_not_in_course", "university_mismatch", "no_owne
 const AUDIT_DETAIL_CHECK = "CHECK ((action = 'attach_refused') = (detail IS NOT NULL))";
 // A caption job's statuses, in the CHECK's order: skipped (the main session's ruling) comes last.
 const CAPTION_JOB_STATUS_LIST = ["starting", "submitted", "complete", "no_speech", "held", "failed", "skipped"];
+// A machine translation's statuses, in the CHECK's order, and the fixed error codes its module writes
+// (FB-LANGS, design 3.1 and 3.4), taken from caption-translations.ts's frozen lists (B7; B1 had them written
+// out here until that module came), so the CHECK and the module can't drift apart.
+const TRANSLATION_STATUS_LIST = TRANSLATION_STATUSES;
+const TRANSLATION_ERROR_LIST = TRANSLATION_ERRORS;
+// Both sides are booleans that are never NULL (status is NOT NULL), so the CHECK can't pass as unknown.
+const TRANSLATION_ERROR_CHECK = "CHECK ((status = 'failed') = (error_code IS NOT NULL))";
+const SENT_CHARS_CHECK = "CHECK (sent_chars <= char_count)";
 
 // Each table's definitions, folded, in order. Ids with no foreign key are deliberate: an asset of
 // a deleted university must stop matching its courses, and audit rows outlive what they name.
@@ -161,6 +170,38 @@ const EXPECTED: Readonly<Record<string, readonly string[]>> = {
     "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
     "completed_at TIMESTAMPTZ NULL",
   ],
+  // FB-LANGS (design 3.1): one row per video, and one row per translation attempt. Every column the
+  // design needs is here from the start, since no ALTER may come later.
+  media_caption_settings: [
+    "asset_id UUID PRIMARY KEY REFERENCES media_assets(id) ON DELETE CASCADE",
+    "spoken_language VARCHAR(16) NOT NULL",
+    "languages JSONB NOT NULL CHECK (jsonb_typeof(languages) = 'array')",
+    "due JSONB NOT NULL CHECK (jsonb_typeof(due) = 'array')",
+    "spoken_removed BOOLEAN NOT NULL DEFAULT FALSE",
+    "updated_by INT NULL REFERENCES users(id) ON DELETE SET NULL",
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+    "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+  ],
+  media_caption_translations: [
+    "id UUID PRIMARY KEY",
+    "asset_id UUID NOT NULL",
+    "language VARCHAR(16) NOT NULL",
+    "source_language VARCHAR(16) NOT NULL",
+    "source_file_id UUID NOT NULL",
+    "replaces_file_id UUID NULL",
+    `status VARCHAR(16) NOT NULL CHECK (status IN (${quoted(TRANSLATION_STATUS_LIST)}))`,
+    "error_code VARCHAR(40) NULL",
+    "char_count INT NOT NULL CHECK (char_count >= 0)",
+    "sent_chars INT NOT NULL DEFAULT 0 CHECK (sent_chars >= 0)",
+    "file_id UUID NULL UNIQUE",
+    "saved_file_id UUID NULL",
+    "started_by INT NULL REFERENCES users(id) ON DELETE SET NULL",
+    "checked_at TIMESTAMPTZ NULL",
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+    "completed_at TIMESTAMPTZ NULL",
+    TRANSLATION_ERROR_CHECK,
+    SENT_CHARS_CHECK,
+  ],
   lesson_media: [
     "lesson_id VARCHAR(120) PRIMARY KEY",
     "course_slug VARCHAR(80) NOT NULL REFERENCES courses(slug) ON DELETE CASCADE",
@@ -180,6 +221,13 @@ const ACTIVE_RENDER_INDEX =
 const JOB_INDEX = "CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs (asset_id, created_at, id)";
 const ACTIVE_JOB_INDEX =
   "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs (asset_id) WHERE status IN ('starting','submitted')";
+const TRANSLATION_INDEX =
+  "CREATE INDEX IF NOT EXISTS media_caption_translations_asset_idx ON media_caption_translations (asset_id, language, created_at, id)";
+const ACTIVE_TRANSLATION_INDEX =
+  "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_translations_one_active_idx ON media_caption_translations (asset_id, language) WHERE status IN ('starting')";
+const TRANSLATION_DAY_INDEX = "CREATE INDEX IF NOT EXISTS media_caption_translations_day_idx ON media_caption_translations (created_at)";
+// FB-LANGS added two tables and three indexes to the 13 statements before it (design section 8).
+const MEDIA_STATEMENT_COUNT = 18;
 
 /** The SQL scripts/migrate.js runs: its one template literal, read as text and never run. */
 function migrateSql(): string {
@@ -209,6 +257,11 @@ describe("MEDIA_TABLES", () => {
       "CREATE TABLE IF NOT EXISTS media_caption_jobs",
       "CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs",
       "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs",
+      "CREATE TABLE IF NOT EXISTS media_caption_settings",
+      "CREATE TABLE IF NOT EXISTS media_caption_translations",
+      "CREATE INDEX IF NOT EXISTS media_caption_translations_asset_idx ON media_caption_translations",
+      "CREATE UNIQUE INDEX IF NOT EXISTS media_caption_translations_one_active_idx ON media_caption_translations",
+      "CREATE INDEX IF NOT EXISTS media_caption_translations_day_idx ON media_caption_translations",
       "CREATE TABLE IF NOT EXISTS lesson_media",
       "CREATE INDEX IF NOT EXISTS lesson_media_course_idx ON lesson_media",
     ]);
@@ -222,7 +275,7 @@ describe("MEDIA_TABLES", () => {
   });
 
   it("drops, truncates and alters nothing: every statement creates", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(13);
+    expect(MEDIA_STATEMENTS).toHaveLength(MEDIA_STATEMENT_COUNT);
     expect(MEDIA_STATEMENTS.filter((statement) => !statement.startsWith("CREATE "))).toEqual([]);
     expect(MEDIA_TABLES).not.toMatch(/\b(?:DROP|TRUNCATE|ALTER)\b/i);
     expect(MEDIA_TABLES).not.toContain("$$");
@@ -230,12 +283,12 @@ describe("MEDIA_TABLES", () => {
 
   it("creates every table and index only if it does not exist yet", () => {
     const creates = [...MEDIA_TABLES.matchAll(/\bCREATE\s+(?:UNIQUE\s+)?(\w+)\s+(IF\s+NOT\s+EXISTS\s)?/gi)];
-    expect(creates).toHaveLength(13);
+    expect(creates).toHaveLength(MEDIA_STATEMENT_COUNT);
     expect(creates.filter(([, kind, guard]) => !/^(?:TABLE|INDEX)$/i.test(kind) || !guard).map(([text]) => text)).toEqual([]);
   });
 
   it("is in scripts/migrate.js too, statement for statement, once each, in order, after users and courses", () => {
-    expect(MEDIA_STATEMENTS).toHaveLength(13);
+    expect(MEDIA_STATEMENTS).toHaveLength(MEDIA_STATEMENT_COUNT);
     // Both files hold their SQL in template literals, so these would end or interpolate it.
     expect(MEDIA_TABLES).not.toMatch(/`|\$\{/);
     const migrate = migrateSql();
@@ -286,6 +339,61 @@ describe("MEDIA_TABLES", () => {
     expect(longest).toBeLessThanOrEqual(40);
     expect(column("media_caption_jobs", "language")).toBe(column("media_captions", "language"));
     expect(column("media_caption_jobs", "language")).toBe("language VARCHAR(16) NOT NULL");
+  });
+
+  // FB-LANGS (design 3.1): a translation row outlives its asset, as a caption job's does, so a hard
+  // delete never takes paid characters out of the day's sum.
+  it("keeps an asset's translations after the asset, keeps them when the starter goes, and gives asset_id no foreign key", () => {
+    expect(column("media_caption_translations", "asset_id")).toBe("asset_id UUID NOT NULL");
+    expect(column("media_caption_translations", "started_by")).toBe("started_by INT NULL REFERENCES users(id) ON DELETE SET NULL");
+    expect(createTable("media_caption_translations")).not.toContain("REFERENCES media_assets");
+  });
+
+  it("ties error_code to failed with a CHECK, as media_audit ties detail: a failed row always has its code, no other row has one", () => {
+    expect(definitions("media_caption_translations")).toContain(TRANSLATION_ERROR_CHECK);
+    expect(column("media_caption_translations", "status")).toMatch(/^status VARCHAR\(16\) NOT NULL /);
+  });
+
+  it("never lets the characters sent pass the characters reserved, and counts both from 0", () => {
+    expect(definitions("media_caption_translations")).toContain(SENT_CHARS_CHECK);
+    expect(column("media_caption_translations", "char_count")).toBe("char_count INT NOT NULL CHECK (char_count >= 0)");
+    expect(column("media_caption_translations", "sent_chars")).toBe("sent_chars INT NOT NULL DEFAULT 0 CHECK (sent_chars >= 0)");
+  });
+
+  it("checks a translation's status against the design's list, and lets a language have one starting translation at a time", () => {
+    expect(inList(column("media_caption_translations", "status"))).toEqual([...TRANSLATION_STATUS_LIST].sort());
+    expect(MEDIA_STATEMENTS).toContain(ACTIVE_TRANSLATION_INDEX);
+    expect(inList(ACTIVE_TRANSLATION_INDEX)).toEqual(["starting"]);
+  });
+
+  // The newest attempt per language is one backward scan, and the day's characters are summed by age.
+  it("indexes a video's translations by language and age with the id last, and every translation by age", () => {
+    expect(MEDIA_STATEMENTS).toContain(TRANSLATION_INDEX);
+    expect(MEDIA_STATEMENTS).toContain(TRANSLATION_DAY_INDEX);
+  });
+
+  it("deletes a video's caption settings with the video, and keeps them when the tutor who changed them goes", () => {
+    expect(column("media_caption_settings", "asset_id")).toBe("asset_id UUID PRIMARY KEY REFERENCES media_assets(id) ON DELETE CASCADE");
+    expect(column("media_caption_settings", "updated_by")).toBe("updated_by INT NULL REFERENCES users(id) ON DELETE SET NULL");
+  });
+
+  it("holds the ticked languages and those still to start as JSON arrays", () => {
+    expect(column("media_caption_settings", "languages")).toBe("languages JSONB NOT NULL CHECK (jsonb_typeof(languages) = 'array')");
+    expect(column("media_caption_settings", "due")).toBe("due JSONB NOT NULL CHECK (jsonb_typeof(due) = 'array')");
+  });
+
+  it("records whether the spoken language's automatic captions were removed: never NULL, false until they are", () => {
+    expect(column("media_caption_settings", "spoken_removed")).toBe("spoken_removed BOOLEAN NOT NULL DEFAULT FALSE");
+  });
+
+  it("holds every translation error code, and each language in media_captions.language's own definition", () => {
+    const longest = Math.max(...TRANSLATION_ERROR_LIST.map((code) => code.length));
+    expect(column("media_caption_translations", "error_code")).toBe("error_code VARCHAR(40) NULL");
+    expect(longest).toBeLessThanOrEqual(40);
+    const asLanguage = (definition: string): string => definition.replace(/^\w+ /, "language ");
+    expect(column("media_caption_translations", "language")).toBe(column("media_captions", "language"));
+    expect(asLanguage(column("media_caption_translations", "source_language"))).toBe(column("media_captions", "language"));
+    expect(asLanguage(column("media_caption_settings", "spoken_language"))).toBe(column("media_captions", "language"));
   });
 
   it("makes both pointers UNIQUE and writes their CHECK with <>, which lets a row with both empty pass", () => {

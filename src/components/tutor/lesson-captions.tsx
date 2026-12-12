@@ -9,26 +9,57 @@
 // 5.2c adds each row's Edit, which hands the wizard what to open the caption editor on. 5.3d draws the automatic
 // captions' line or card with Try again, an automatic row's chip and nudge, and an edited video's list with Remove only,
 // and the area waits while a new version of the video is being made.
-import { useEffect, useReducer, useRef, type ChangeEvent, type ReactNode, type Ref } from "react";
-import { AlertCircle, Captions, CheckCircle2, FileText, Info, Loader2, Lock, MicOff, Plus, Trash2, Upload } from "lucide-react";
+// Board row FB-LANGS (task D6; the caption-languages mock, frames L1 to L5) draws the caption languages' settings under the
+// title (caption-language-settings.tsx), each translation's line or card after the automatic captions' line or card, and a
+// translated row's stale line with Translate again in the reminder's slot. Their presses go to stepCaptionLanguages, after L3 b's
+// or L4 c's question where the view gives one, and their two calls are the page's to hand in (task D5's).
+import { Fragment, useEffect, useReducer, useRef, type ChangeEvent, type ReactNode, type Ref } from "react";
+import { AlertCircle, Captions, CheckCircle2, Clock, FileText, Info, Loader2, Lock, MicOff, Plus, RotateCw, Trash2, Upload } from "lucide-react";
+import { captionLanguageSettings } from "@/components/tutor/caption-language-settings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  emptyCaptionsArea, readChosenFile, stepCaptionsArea, type AreaEvent, type AreaRead, type AreaState, type CaptionCall, type PickTarget,
+  emptyCaptionsArea, readChosenFile, stepCaptionLanguages, stepCaptionsArea, type AreaEvent, type AreaRead, type AreaState, type CaptionCall,
+  type LanguageCall, type LanguageEvent, type LanguageStep, type PickTarget,
 } from "@/lib/captions/captions-area";
+import type { SettingsOutcome, TranslateOutcome } from "@/lib/captions/captions-area-languages";
 import {
-  captionsAreaView, type AreaView, type AutoView, type CardView, type FormView, type NoticeView, type RowView,
+  captionsAreaView, type AreaView, type AutoView, type CardView, type FormView, type LanguageBox, type LanguagesView, type NoticeView, type RowView,
+  type StaleView, type TranslationView,
 } from "@/lib/captions/captions-area-view";
+import type { TranslateAgainQuestion } from "@/lib/captions/caption-language-words";
 import {
   requestAutoCaptions, requestCaptionRemove, requestCaptionSave, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS,
 } from "@/lib/captions/caption-requests";
 import { CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, type RemoveQuestion } from "@/lib/captions/caption-words";
 import { editTargetOf, type CaptionEditTarget } from "@/lib/captions/caption-editor-effects";
+import type { FetchFn } from "@/lib/media/upload-answers";
 import { versionBeingMade } from "@/lib/uploads/uploads-store";
 import type { LiveVideo } from "@/lib/uploads/types";
 
 /** What the picker offers: .vtt and .srt by extension, and WebVTT by type, as the old editor's picker does. */
 export const CAPTION_ACCEPT = ".vtt,.srt,text/vtt";
+
+/**
+ * A question for the app's confirm box, Cancel first (design 3.7): C5's before Remove and L3 b's before an untick that removes
+ * captions made by machine, both in red, or L4 c's before Translate again replaces what the tutor saved, in the primary style.
+ */
+export type CaptionQuestion = Omit<RemoveQuestion, "danger"> & { readonly danger: boolean };
+
+/** A settings change's body, the PUT's exactly (design 3.6): the call without its id and kind. */
+type SettingsBody = Omit<Extract<LanguageCall, { readonly kind: "settings" }>, "id" | "kind">;
+
+/**
+ * The caption languages' two calls (board row FB-LANGS, task D5): a settings change's PUT, and Try again's or Translate again's
+ * POST of {} or { revision }. Each takes the lesson, a signal of its own, fetch as a plain function and its time limit, never
+ * throws, and answers as captions-area-languages.ts reads it, as caption-requests.ts's calls do for the area's own.
+ */
+export type LanguageRequests = {
+  readonly settings: (lessonId: string, body: SettingsBody, signal: AbortSignal, fetchFn: FetchFn, limitMs: number) => Promise<SettingsOutcome>;
+  readonly translate: (
+    lessonId: string, language: string, revision: string | null, signal: AbortSignal, fetchFn: FetchFn, limitMs: number,
+  ) => Promise<TranslateOutcome>;
+};
 
 export type LessonCaptionsProps = {
   /** The wizard's lesson, which the caption calls name. */
@@ -41,12 +72,17 @@ export type LessonCaptionsProps = {
   readonly now: number;
   /** The page saves, a pick prepares, or Try again's or a Cancel's call is out: the area's buttons wait, as U5's do. */
   readonly waiting: boolean;
-  /** C5's question in the app's confirm box. True for Remove captions. */
-  readonly confirmRemove: (question: RemoveQuestion) => Promise<boolean>;
+  /** The app's confirm box: C5's question on Remove, L3 b's on a box, L4 c's on Translate again or L5 a's Try again. True to go ahead. */
+  readonly confirmRemove: (question: CaptionQuestion) => Promise<boolean>;
   /** C4 o's Reload course. */
   readonly onReload: () => void;
   /** Edit on a language's row: the wizard opens the caption editor on it (plan task 5.2c). */
   readonly onEdit: (target: CaptionEditTarget) => void;
+  /**
+   * The caption languages' calls (FB-LANGS), which the page hands in once task D5 has made them. Without them the area leaves the
+   * caption languages out, as it does while translation is off, since nothing could save a box's change.
+   */
+  readonly languageRequests?: LanguageRequests;
 };
 
 /** What the area's buttons and fields do. LessonCaptions makes them; a test hands stand-ins. */
@@ -61,6 +97,12 @@ export type CaptionsAreaActions = {
   readonly edit: (row: RowView) => void;
   /** The failed automatic captions' Try again (A3). */
   readonly tryAgain: () => void;
+  /** A caption languages' box pressed (L1): a tick, or an untick after L3 b's question where the box has one. */
+  readonly box: (box: LanguageBox) => void;
+  /** L5 a's Try again on a translation's card, for its language, after L4 c's question where the card gives one. */
+  readonly tryTranslation: (language: string, question: TranslateAgainQuestion | null) => void;
+  /** A stale translated row's Translate again (L4 a), for its language, after L4 c's question where the view gives one. */
+  readonly translateAgain: (language: string, question: TranslateAgainQuestion | null) => void;
 };
 
 /** A view the area draws: every one but "none", which draws nothing at all. */
@@ -112,11 +154,14 @@ function addButton(label: string, on: CaptionsAreaActions, off: boolean): ReactN
   );
 }
 
-/** A card's buttons, in the order its view gives them. Choose another file picks for the card's target, so it needs one. */
-function cardButtons({ actions, target }: CardView, on: CaptionsAreaActions, off: boolean): readonly ReactNode[] {
+/**
+ * A card's buttons, in the order its view gives them. Choose another file picks for the card's target, so it needs one. tryAgain
+ * is what a failed card's Try again does: ask for a new automatic job (A3), or translate again (L5 a).
+ */
+function cardButtons({ actions, target }: CardView, on: CaptionsAreaActions, off: boolean, tryAgain: () => void): readonly ReactNode[] {
   return actions.flatMap((action): ReactNode[] => {
-    // The failed automatic captions' Try again asks for a new job; card m's below sends the open form again.
-    if (action === "try_again") return [<Button key={action} type="button" size="sm" disabled={off} onClick={on.tryAgain}>{CARD_BUTTONS.retry}</Button>];
+    // A failed card's Try again asks for its new job or translation; card m's below sends the open form again.
+    if (action === "try_again") return [<Button key={action} type="button" size="sm" disabled={off} onClick={tryAgain}>{CARD_BUTTONS.retry}</Button>];
     if (action === "retry") return [<Button key={action} type="button" size="sm" disabled={off} onClick={on.submit}>{CARD_BUTTONS.retry}</Button>];
     // Reload course starts nothing that a call or the page's save could clash with, so it never waits.
     if (action === "reload") return [<Button key={action} type="button" size="sm" onClick={on.reload}>{CARD_BUTTONS.reload}</Button>];
@@ -125,10 +170,13 @@ function cardButtons({ actions, target }: CardView, on: CaptionsAreaActions, off
   });
 }
 
-/** A card of C4 (mock:870-1044), as the tab draws its cards: the first line in bold, then the others, then the buttons. l draws a lock (mock:997). */
-function cardView(card: CardView, on: CaptionsAreaActions, off: boolean): ReactNode {
+/**
+ * A card of C4 (mock:870-1044), as the tab draws its cards: the first line in bold, then the others, then the buttons. l draws a
+ * lock (mock:997). A failed card's Try again is the automatic captions' unless the card is a translation's (L5).
+ */
+function cardView(card: CardView, on: CaptionsAreaActions, off: boolean, tryAgain: () => void = on.tryAgain): ReactNode {
   const [title, ...rest] = card.lines;
-  const buttons = cardButtons(card, on, off);
+  const buttons = cardButtons(card, on, off, tryAgain);
   const Icon = card.lock ? Lock : AlertCircle;
   return (
     <div className="mt-3">
@@ -167,24 +215,56 @@ function noticeView(notice: NoticeView, on: CaptionsAreaActions, off: boolean): 
 }
 
 /**
- * The automatic captions' line or card (A1, A3, A4): the making line with a spinner in the primary tint, the no-speech
- * line in grey, or the failed card. Both lines are status lines, so a screen reader reads them out as they come.
+ * A news line: while something is being made, A1's spinner in the primary tint; else grey, with its icon (A4's no-speech line,
+ * L1's waiting line). A status line, so a screen reader reads it out as it comes.
  */
-function autoLine(auto: AutoView | null, on: CaptionsAreaActions, off: boolean): ReactNode {
-  if (auto === null) return null;
-  if (auto.kind === "card") return cardView(auto.card, on, off);
-  const making = auto.kind === "making";
-  const look = making ? "border-primary/20 bg-primary/5 text-zinc-800" : "border-zinc-200 bg-zinc-50 text-zinc-700";
+function newsLine(line: string, Icon: typeof MicOff | null): ReactNode {
+  const look = Icon === null ? "border-primary/20 bg-primary/5 text-zinc-800" : "border-zinc-200 bg-zinc-50 text-zinc-700";
   return (
     <div role="status" className={`mt-3 rounded-xl border px-3.5 py-3 text-sm ${look}`}>
       <div className="flex items-start gap-2">
-        {making
+        {Icon === null
           ? <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
-          : <MicOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
-        <p>{auto.line}</p>
+          : <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
+        <p>{line}</p>
       </div>
     </div>
   );
+}
+
+/** The automatic captions' line or card (A1, A3, A4): the making line, the no-speech line, or the failed card. */
+function autoLine(auto: AutoView | null, on: CaptionsAreaActions, off: boolean): ReactNode {
+  if (auto === null) return null;
+  if (auto.kind === "card") return cardView(auto.card, on, off);
+  return newsLine(auto.line, auto.kind === "making" ? null : MicOff);
+}
+
+/**
+ * A translation's line or card (L1, L2, L5): the grey waiting line with the mock's clock, the translating line with A1's spinner,
+ * or L5's red card, whose Try again translates that language again, after the card's question where it has one.
+ */
+function translationLine(line: TranslationView, on: CaptionsAreaActions, off: boolean): ReactNode {
+  if (line.kind === "card") return cardView(line.card, on, off, () => on.tryTranslation(line.language, line.question));
+  return newsLine(line.line, line.kind === "waiting" ? Clock : null);
+}
+
+/** What a view says of the news: the automatic captions, and the translations, which only an area with the caption languages has. */
+type News = { readonly auto: AutoView | null; readonly translations?: readonly TranslationView[] };
+
+/** The news, top to bottom (L2's notes): the automatic captions' line or card, then each translation's line or card in the view's order. */
+function newsLines({ auto, translations = [] }: News, on: CaptionsAreaActions, off: boolean): ReactNode {
+  return (
+    <>
+      {autoLine(auto, on, off)}
+      {translations.map((line) => <Fragment key={line.language}>{translationLine(line, on, off)}</Fragment>)}
+    </>
+  );
+}
+
+/** The caption languages' settings under the title (L1), with the card a change left in their own slot, while the view has them. */
+function settingsBlock(languages: LanguagesView | undefined, on: CaptionsAreaActions, off: boolean): ReactNode {
+  if (languages === undefined) return null;
+  return captionLanguageSettings(languages, on, off, languages.card === null ? null : cardView(languages.card, on, off));
 }
 
 /**
@@ -216,9 +296,42 @@ function rowButtons(row: RowView, on: CaptionsAreaActions, off: boolean, removeO
 }
 
 /**
- * The rows (mock:755-764): the name learners see in bold, with an automatic row's grey chip after it (A2), then the code,
- * the count and the last update. The nudge, where the view gives one, takes its own line under the buttons. A locked
- * list's rows have no buttons (Q7).
+ * L4 a's line in the reminder's slot (caption-languages mock:792), with Translate again where the view offers it, named for its
+ * language; a list with no buttons draws the line alone.
+ */
+function staleLine(language: string, { line, button }: StaleView, on: CaptionsAreaActions | null, off: boolean): ReactNode {
+  return (
+    <p className="flex basis-full flex-wrap items-center gap-1.5 text-xs text-zinc-700">
+      <RotateCw className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>{line}</span>
+      {on !== null && button !== null && (
+        <Button
+          type="button" size="sm" variant="outline" className="ml-1" disabled={off} aria-label={button.name}
+          onClick={() => on.translateAgain(language, button.question)}
+        >
+          {button.label}
+        </Button>
+      )}
+    </p>
+  );
+}
+
+/** The line under a row's buttons: L4 a's stale line where the view gives one, else the nudge or L3's reminder (A2; L3 a). */
+function rowLine(row: RowView, on: CaptionsAreaActions | null, off: boolean): ReactNode {
+  if (row.stale !== undefined) return staleLine(row.language, row.stale, on, off);
+  if (row.nudge === null) return null;
+  return (
+    <p className="flex basis-full items-start gap-1.5 text-xs text-zinc-600">
+      <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>{row.nudge}</span>
+    </p>
+  );
+}
+
+/**
+ * The rows (mock:755-764): the name learners see in bold, with an automatic row's grey chip after it (A2), or a machine
+ * translation's (L3 a), then the code, the count and the last update. The nudge or the reminder, where the view gives one,
+ * takes its own line under the buttons, and L4 a's stale line takes its place. A locked list's rows have no buttons (Q7).
  */
 function rowsView(rows: readonly RowView[], on: CaptionsAreaActions | null, off: boolean, removeOnly = false): ReactNode {
   return (
@@ -240,12 +353,7 @@ function rowsView(rows: readonly RowView[], on: CaptionsAreaActions | null, off:
             </p>
           </div>
           {on !== null && rowButtons(row, on, off, removeOnly)}
-          {row.nudge !== null && (
-            <p className="flex basis-full items-start gap-1.5 text-xs text-zinc-600">
-              <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{row.nudge}</span>
-            </p>
-          )}
+          {rowLine(row, on, off)}
         </li>
       ))}
     </ul>
@@ -350,13 +458,14 @@ function formView(form: FormView, on: CaptionsAreaActions, off: boolean, nameRef
 
 type ViewOf<K extends DrawnView["kind"]> = Extract<DrawnView, { readonly kind: K }>;
 
-/** C1: the title, the automatic captions' line or card, a card, the empty line and Add captions. */
+/** C1: the title, the caption languages' settings (L1), the news lines, a card, the empty line and Add captions. */
 function emptyTree(view: ViewOf<"empty">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
   const off = waiting || view.busy;
   return (
     <>
       {titleLine()}
-      {autoLine(view.auto, on, off)}
+      {settingsBlock(view.languages, on, off)}
+      {newsLines(view, on, off)}
       {view.card !== null && cardView(view.card, on, off)}
       {introLine(CAPTIONS_AREA.empty)}
       <div className="mt-3 flex flex-wrap gap-2">{addButton(CAPTIONS_AREA.add, on, off)}</div>
@@ -364,14 +473,15 @@ function emptyTree(view: ViewOf<"empty">, on: CaptionsAreaActions, waiting: bool
   );
 }
 
-/** C3: the intro, the automatic captions' line or card, the notice, the rows, the foot and the belongs line. */
+/** C3: the settings (L2), the intro, the news lines, the notice, the rows, the foot and the belongs line. */
 function listTree(view: ViewOf<"list">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
   const off = waiting || view.busy;
   return (
     <>
       {titleLine()}
+      {settingsBlock(view.languages, on, off)}
       {introLine(CAPTIONS_AREA.intro)}
-      {autoLine(view.auto, on, off)}
+      {newsLines(view, on, off)}
       {view.notice !== null && noticeView(view.notice, on, off)}
       {rowsView(view.rows, on, off)}
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -383,14 +493,18 @@ function listTree(view: ViewOf<"list">, on: CaptionsAreaActions, waiting: boolea
   );
 }
 
-/** An edited video (A7): E4's line with the edited video's limit over the rows, each with Remove alone; no Add and no count. */
+/**
+ * An edited video (A7): the settings, which still work there (L3's notes), then E4's line with the edited video's limit over the
+ * rows, each with Remove alone; no Add and no count.
+ */
 function editedTree(view: ViewOf<"edited">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
   const off = waiting || view.busy;
   return (
     <>
       {titleLine()}
+      {settingsBlock(view.languages, on, off)}
       {introLine(CAPTIONS_AREA.intro)}
-      {autoLine(view.auto, on, off)}
+      {newsLines(view, on, off)}
       {view.notice !== null && noticeView(view.notice, on, off)}
       {movedLine(view.moved)}
       {rowsView(view.rows, on, off, true)}
@@ -399,26 +513,30 @@ function editedTree(view: ViewOf<"edited">, on: CaptionsAreaActions, waiting: bo
   );
 }
 
-/** An edited video with no rows (A7 c): the making line or the failed card, a card under it, then why nothing can be uploaded. */
+/**
+ * An edited video with no rows (A7 c): the settings (U6 a), the making line or the failed card and the translations' lines, a
+ * card under them, then why nothing can be uploaded.
+ */
 function editedEmptyTree(view: ViewOf<"edited_empty">, on: CaptionsAreaActions, waiting: boolean): ReactNode {
   const off = waiting || view.busy;
   return (
     <>
       {titleLine()}
-      {autoLine(view.auto, on, off)}
+      {settingsBlock(view.languages, on, off)}
+      {newsLines(view, on, off)}
       {view.card !== null && cardView(view.card, on, off)}
       <p className="mt-2 text-sm text-zinc-600">{view.line}</p>
     </>
   );
 }
 
-/** A co-tutor's list (Q7; A9): the news lines and E4's line above the rows, which have no buttons, then the lock line. */
+/** A co-tutor's list (Q7; A9): the news lines, the translations' among them, and E4's line above the rows, which have no buttons, then the lock line. */
 function lockedTree(view: ViewOf<"locked">, on: CaptionsAreaActions): ReactNode {
   return (
     <>
       {titleLine()}
       {introLine(CAPTIONS_AREA.intro)}
-      {autoLine(view.auto, on, true)}
+      {newsLines(view, on, true)}
       {view.moved !== null && movedLine(view.moved)}
       {rowsView(view.rows, null, true)}
       <p className="mt-3 flex items-start gap-2 text-xs text-zinc-600">
@@ -465,19 +583,45 @@ export function captionsAreaTree(view: DrawnView, on: CaptionsAreaActions, waiti
 
 /**
  * The read the rules take from the wizard's props: null before any status read has answered. The one place the lock
- * flag is read, and whether a new version is being made, by the uploads store's own rule.
+ * flag is read, and whether a new version is being made, by the uploads store's own rule. The read's caption languages
+ * (FB-LANGS) go to the rules only where the page hands in their calls; else the key is left out, as while translation is off.
  */
-function readOf({ live, readAt }: LessonCaptionsProps): AreaRead | null {
+function readOf({ live, readAt, languageRequests }: LessonCaptionsProps): AreaRead | null {
   if (readAt === null) return null;
-  return {
+  const read: AreaRead = {
     assetId: live?.assetId ?? null, captions: live?.captions ?? null, canChangeCaptions: live?.canChangeCaptions ?? null,
     autoCaptions: live?.autoCaptions ?? null, captionLengthMs: live?.captionLengthMs ?? null, durationMs: live?.durationMs ?? null,
     versionBeingMade: versionBeingMade(live), sentAt: readAt,
   };
+  const captionLanguages = languageRequests === undefined ? undefined : live?.captionLanguages;
+  return captionLanguages === undefined ? read : { ...read, captionLanguages };
 }
 
+/** An event for the rules: the area's own, or the caption languages' (FB-LANGS); and a call a step hands back, of either. */
+type Event = AreaEvent | LanguageEvent;
+type Call = CaptionCall | LanguageCall;
+
+/** One step of the rules: the caption languages' events go to stepCaptionLanguages, every other to stepCaptionsArea. */
+function stepOf(state: AreaState, event: Event): LanguageStep {
+  switch (event.type) {
+    case "tick":
+    case "untick":
+    case "translate":
+    case "settings_answered":
+    case "translate_answered":
+      return stepCaptionLanguages(state, event);
+    default:
+      return stepCaptionsArea(state, event);
+  }
+}
+
+const ABORTED = Object.freeze({ kind: "aborted" } as const);
+// readOf keeps the caption languages from the rules where the page hands in no calls, so only a tree drawn before the page took
+// them away could still ask for one: it is answered aborted, as if the area had gone, and the area puts back what the press moved.
+const NO_LANGUAGE_REQUESTS: LanguageRequests = Object.freeze({ settings: async () => ABORTED, translate: async () => ABORTED });
+
 /** Makes a step's call, and gives the event that hands its answer to the rules, stamped with the time it came. */
-async function answerOf(call: CaptionCall, lessonId: string, signal: AbortSignal): Promise<AreaEvent> {
+async function answerOf(call: Call, lessonId: string, signal: AbortSignal, requests: LanguageRequests): Promise<Event> {
   switch (call.kind) {
     case "save": {
       const outcome = await requestCaptionSave(lessonId, call.language, call.body, signal, fetch, CAPTION_SAVE_LIMIT_MS);
@@ -490,6 +634,16 @@ async function answerOf(call: CaptionCall, lessonId: string, signal: AbortSignal
     case "auto": {
       const outcome = await requestAutoCaptions(lessonId, signal, fetch, CAPTION_CALL_LIMIT_MS);
       return { type: "try_again_answered", id: call.id, outcome, at: Date.now() };
+    }
+    case "settings": {
+      const body: SettingsBody = { spokenLanguage: call.spokenLanguage, languages: call.languages };
+      const outcome = await requests.settings(lessonId, body, signal, fetch, CAPTION_CALL_LIMIT_MS);
+      return { type: "settings_answered", id: call.id, outcome, at: Date.now() };
+    }
+    case "translate": {
+      // The route reads English's file from storage before it answers, as a save stores its file, so a press has the save's limit.
+      const outcome = await requests.translate(lessonId, call.language, call.revision, signal, fetch, CAPTION_SAVE_LIMIT_MS);
+      return { type: "translate_answered", id: call.id, outcome, at: Date.now() };
     }
   }
 }
@@ -533,8 +687,8 @@ export function LessonCaptions(props: LessonCaptionsProps) {
   if (view.kind === "none") return null;
 
   /** One step of the rules from the newest state: draw again when it changed, and make the call it hands back. */
-  function step(event: AreaEvent): void {
-    const { state, call } = stepCaptionsArea(area.current, event);
+  function step(event: Event): void {
+    const { state, call } = stepOf(area.current, event);
     if (state === area.current) return;
     area.current = state;
     redraw();
@@ -542,11 +696,11 @@ export function LessonCaptions(props: LessonCaptionsProps) {
   }
 
   /** Makes the one call a step handed back, and steps again with its answer, unless the area has gone. */
-  async function make(call: CaptionCall): Promise<void> {
+  async function make(call: Call): Promise<void> {
     const control = new AbortController();
     callRef.current = control;
     try {
-      const answer = await answerOf(call, props.lessonId, control.signal);
+      const answer = await answerOf(call, props.lessonId, control.signal, props.languageRequests ?? NO_LANGUAGE_REQUESTS);
       if (openRef.current) step(answer);
     } finally {
       // Another video starts the rules afresh, and a call made for it since is the one the cleanup must abort.
@@ -573,10 +727,19 @@ export function LessonCaptions(props: LessonCaptionsProps) {
       : { type: "pick_refused", target, reason: chosen.reason });
   }
 
-  /** C5's question first, in the wizard's confirm box; the removal goes only on Remove captions, and only while the area is on the page. */
-  async function remove(row: RowView): Promise<void> {
-    if (!(await props.confirmRemove(row.question)) || !openRef.current) return;
-    step({ type: "remove", language: row.language });
+  /**
+   * The question first, in the wizard's confirm box, where there is one: C5's before a removal, L3 b's before an untick that
+   * removes, L4 c's before Translate again or Try again replaces what the tutor saved in the editor. The press goes only on yes,
+   * and only while the area is on the page.
+   */
+  function afterQuestion(question: CaptionQuestion | null, event: Event): void {
+    if (question === null) step(event);
+    else void asked(question, event);
+  }
+
+  async function asked(question: CaptionQuestion, event: Event): Promise<void> {
+    if (!(await props.confirmRemove(question)) || !openRef.current) return;
+    step(event);
   }
 
   /**
@@ -590,8 +753,13 @@ export function LessonCaptions(props: LessonCaptionsProps) {
 
   const on: CaptionsAreaActions = {
     pick, language: (code) => step({ type: "language", code }), name: (value) => step({ type: "name", value }),
-    submit: () => step({ type: "submit" }), cancel: () => step({ type: "cancel" }), remove: (row) => void remove(row), reload: props.onReload, edit,
+    submit: () => step({ type: "submit" }), cancel: () => step({ type: "cancel" }),
+    remove: (row) => afterQuestion(row.question, { type: "remove", language: row.language }), reload: props.onReload, edit,
     tryAgain: () => step({ type: "try_again" }),
+    // FB-LANGS: a box ticks or unticks its language; L5 a's Try again and a row's Translate again translate it again.
+    box: ({ code, checked, question }) => afterQuestion(question, { type: checked ? "untick" : "tick", language: code }),
+    tryTranslation: (language, question) => afterQuestion(question, { type: "translate", language, button: "try_again" }),
+    translateAgain: (language, question) => afterQuestion(question, { type: "translate", language, button: "translate_again" }),
   };
   // While a new version is being made the rules refuse every press (the 5.R review's ruling), and the buttons say so.
   const waiting = props.waiting || area.current.versionBeingMade;

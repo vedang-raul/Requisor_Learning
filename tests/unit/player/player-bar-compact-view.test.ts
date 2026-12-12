@@ -1,7 +1,7 @@
 // The learner's control bar's compact look (the owner's approved mock of 11 Dec,
 // player-controls.html, option B, P7 a): the seek bar, the times under it, then the buttons, with no
-// volume and no picture in picture, the menus right on their buttons with closer rows, and the
-// quality button reading just "Auto". Since the board's review of step 2 the bar draws it from
+// volume and no picture in picture, the menus with closer rows, right on their buttons as drawn and,
+// since FB-LANGS D7 (U13 (a)), at the row's right end, and the quality button reading just "Auto". Since the board's review of step 2 the bar draws it from
 // facts.compact, which the container reads from the player's own width (bar-width.ts), where the
 // window's sm breakpoint chose it in CSS before: so the look follows the flag whatever the window,
 // and no class of the bar's carries a breakpoint variant. Since board row FBQ-MID's view round the
@@ -64,6 +64,11 @@ const barOf = (html: string): readonly string[] => classesOf(tagsIn(html, "div")
 const menuOf = (html: string): readonly string[] => classesOf(tagsIn(html, "div").find((attrs) => attr(attrs, "role") === "menu") ?? "");
 /** The div holding the times under the seek bar: the one whose class lays two times out at its ends. */
 const phoneTimesIn = (html: string): readonly string[] => tagsIn(html, "div").filter((attrs) => classesOf(attrs).includes("justify-between"));
+/** Each menu's anchor's class, in the row's order: the divs holding a menu's button. */
+const anchorsIn = (html: string): readonly string[] =>
+  tagsIn(html, "div").map((attrs) => attr(attrs, "class") ?? "").filter((cls) => / inline-flex flex-none$/.test(cls));
+/** The row of buttons' class: its one h-10 div. */
+const rowIn = (html: string): string | null => attr(tagsIn(html, "div").find((attrs) => classesOf(attrs).includes("h-10")) ?? "", "class");
 
 // Changed on purpose for FBQ-MID's view round: P7 a's look is the phone look, as facts.look says.
 describe("the compact bar, P7 a's look, while facts.look says the phone bar", () => {
@@ -89,11 +94,19 @@ describe("the compact bar, P7 a's look, while facts.look says the phone bar", ()
     expect(barRoom("phone", false)).toBe("pb-[76px]");
   });
 
-  it("opens each menu right on its button, with closer rows, so all six speeds fit over a 16:9 picture", () => {
+  // Changed on purpose for FB-LANGS D7 (U13 (a), the owner's answer of 12 Dec): each menu opened right
+  // on its own button (bottom-full, from a relative anchor), so the captions menu, ending at its
+  // button, began past the player's left edge with the machine-translated track's name on the
+  // narrowest one-row players (player-bar-wrap-view.test.ts, "on the one-row phone bar"). Now each
+  // opens at the row's right end, as the wrapped bar's do: its anchor static, the row relative, and
+  // the menu bottom-[2.375rem], the buttons' top in the row, so it opens as high as it did.
+  it("opens each menu at the row's right end, right on the row, with closer rows, so all six speeds fit over a 16:9 picture", () => {
     for (const menu of ["speed", "captions", "quality"] as const) {
       const open = markupOf(played(menu), { look: "phone" });
-      expect(menuOf(open)).toEqual(expect.arrayContaining(["absolute", "bottom-full", "right-0"]));
-      expect(menuOf(open).some((cls) => cls.startsWith("bottom-[calc"))).toBe(false);
+      expect(menuOf(open)).toEqual(expect.arrayContaining(["absolute", "bottom-[2.375rem]", "right-0"]));
+      expect(menuOf(open).some((cls) => cls === "bottom-full" || cls.startsWith("bottom-[calc"))).toBe(false);
+      expect(anchorsIn(open)).toEqual(["static inline-flex flex-none", "static inline-flex flex-none", "static inline-flex flex-none"]);
+      expect(rowIn(open)).toBe("relative flex h-10 items-center gap-0.5");
       expect(itemsIn(open).every(({ attrs }) => classesOf(attrs).includes("py-1") && !classesOf(attrs).includes("py-1.5"))).toBe(true);
     }
     // The quality menu still says what Auto plays.

@@ -20,6 +20,7 @@ import {
 } from "@/lib/server/media/caption-jobs";
 import { cleanCaptionLabel, isCaptionLanguage } from "@/lib/server/media/fields";
 import type { TransactionPool } from "@/lib/server/media/transaction";
+import { CAPTION_SETTINGS_SQL as SETTINGS } from "./fixtures/caption-settings";
 import { CAPTION_FILE, CAPTION_SQL, captionRow, fileIdOf, OLD_CAPTION_FILE } from "./fixtures/captions";
 import { isRefusalOf, loose } from "./fixtures/errors";
 import {
@@ -51,6 +52,8 @@ type World = {
   readonly assetCounts?: Answer;
   readonly appCounts?: Answer;
   readonly insert?: Answer;
+  /** The caption languages' defaults insert (FB-LANGS C5): no row when a row was there already. */
+  readonly settings?: Answer;
   readonly lockJob?: readonly Row[];
   readonly held?: readonly Row[];
   readonly transcribed?: Answer;
@@ -59,7 +62,8 @@ type World = {
 /** A connection that answers every statement of a create or a finish as given. */
 function world({
   asset = READY, anyJob = [], copy = [COPY_ROW], caption = [], assetCounts = [OPEN], appCounts = [{ today: "0", retry_ms: 1 }],
-  insert = [{ created_at: CREATED }], lockJob = [{ status: "submitted" }], held = [], transcribed = [{ file_id: CAPTION_FILE }],
+  insert = [{ created_at: CREATED }], settings = [{ asset_id: ASSET }], lockJob = [{ status: "submitted" }], held = [],
+  transcribed = [{ file_id: CAPTION_FILE }],
 }: World = {}): FakeClient {
   return connectTo(fakeClient([
     [LOCK_ASSET, asset === null ? [] : [asset]],
@@ -72,13 +76,17 @@ function world({
     [JOBS_LOCK, [{}]],
     [APP_COUNTS, appCounts],
     [INSERT, insert],
+    [SETTINGS.insert, settings],
     [LOCK_JOB, lockJob],
     [HELD, held],
     [TRANSCRIBED, transcribed],
   ]));
 }
 
-const request = (changes: Readonly<Record<string, unknown>> = {}) => loose<{ assetId: string; startedBy: number | null }>({ assetId: ASSET, startedBy: null, ...changes });
+// writeDefaults joined on purpose (FB-LANGS C5): every caller names translation's switch, and these tests run with it
+// off unless they say, as the app does until it is switched on, so their statements stay today's.
+const request = (changes: Readonly<Record<string, unknown>> = {}) =>
+  loose<Parameters<typeof createCaptionJob>[0]>({ assetId: ASSET, startedBy: null, writeDefaults: false, ...changes });
 const finish = (changes: Readonly<Record<string, unknown>> = {}) => loose<Parameters<typeof finishCaptionJob>[0]>({
   jobId: JOB, assetId: ASSET, caption: { fileId: CAPTION_FILE, cueCount: 2 }, ...changes,
 });
@@ -270,6 +278,84 @@ describe("createCaptionJob", () => {
     const pool = { connect: jest.fn(async () => client) };
     expect((await createCaptionJob(request(), loose<TransactionPool>(pool))).kind).toBe("created");
     expect([pool.connect.mock.calls.length, poolConnect.mock.calls.length]).toEqual([1, 0]);
+  });
+});
+
+// FB-LANGS C5 (design 3.3, decision 11): while translation is on, the transaction that inserts a video's first caption
+// job row that starts a job inserts its caption languages' defaults too (English spoken, English and Spanish ticked,
+// Spanish due), after every check and just before that row, with ON CONFLICT DO NOTHING. Its skipped row inserts none
+// (RS-1, 12 Dec: approved Q3 default). A POST reads the video's job rows under the asset's lock only then, to tell a
+// first job from Try again.
+describe("createCaptionJob: English and Spanish ticked at a video's first job", () => {
+  const DEFAULTS: readonly unknown[] = [ASSET, "en", '["en","es"]', '["es"]', false, null];
+  const CHECKS: readonly string[] = [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS];
+
+  it("the status read's first job writes the defaults in its transaction, after every check and just before its starting row", async () => {
+    const client = world();
+    expect((await createCaptionJob(request({ writeDefaults: true }))).kind).toBe("created");
+    expect(statementsOf(client)).toEqual(["BEGIN", ...CHECKS, SETTINGS.insert, INSERT, "COMMIT"]);
+    expect(callWith(client, SETTINGS.insert).params).toEqual(DEFAULTS);
+  });
+
+  // Changed on purpose (RS-1, 12 Dec, option (a): the approved Q3 default): this skipped row used to come with the
+  // defaults, so a video whose English was there before translation was switched on, and which had no job row yet,
+  // got Spanish translated by itself on its first read. The approved Q3 default and decision 11 start such a video
+  // with only English ticked: the skipped row writes no settings row, the video reads English alone, and a tutor's
+  // tick starts Spanish. The test above still pins the defaults beside a first job that starts.
+  it("the status read's skipped row, left beside the tutor's own English, writes no defaults: its statements are translation off's", async () => {
+    const client = world({ caption: [captionRow()] });
+    expect(await createCaptionJob(request({ writeDefaults: true }))).toStrictEqual({ kind: "has_captions" });
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, ANY_JOB, COPY, FIND, SKIP_LOCK, SKIP, "COMMIT"]);
+  });
+
+  it("a POST that makes a video's first job writes them too, once it has read under the asset's lock that the video has no job row", async () => {
+    const client = world();
+    const result = await createCaptionJob(request({ startedBy: 7, writeDefaults: true }));
+    expect(result.kind === "created" ? result.job.startedBy : result).toBe(7);
+    expect(statementsOf(client)).toEqual(["BEGIN", ...CHECKS, SETTINGS.insert, INSERT, "COMMIT"]);
+    expect(callWith(client, ANY_JOB).params).toEqual([ASSET]);
+  });
+
+  it("a later job never writes them: Try again beside the video's earlier rows", async () => {
+    const client = world({ anyJob: [{ "?column?": 1 }], assetCounts: [{ active: "0", today: "1", retry_ms: 1 }] });
+    expect((await createCaptionJob(request({ startedBy: 7, writeDefaults: true }))).kind).toBe("created");
+    expect(statementsOf(client)).toEqual(["BEGIN", ...CHECKS, INSERT, "COMMIT"]);
+  });
+
+  it.each<readonly [string, World, Readonly<Record<string, unknown>>, readonly string[]]>([
+    ["the status read's first job", {}, {}, ["BEGIN", ...CHECKS, INSERT, "COMMIT"]],
+    ["its skipped row", { caption: [captionRow()] }, {}, ["BEGIN", LOCK_ASSET, ANY_JOB, COPY, FIND, SKIP_LOCK, SKIP, "COMMIT"]],
+    ["a POST's first job, which reads no job row", {}, { startedBy: 7 }, ["BEGIN", LOCK_ASSET, COPY, FIND, ASSET_COUNTS, JOBS_LOCK, APP_COUNTS, INSERT, "COMMIT"]],
+  ])("translation off never writes them: %s", async (_label, found, changes, statements) => {
+    const client = world(found);
+    await createCaptionJob(request(changes));
+    expect(statementsOf(client)).toEqual(statements);
+  });
+
+  it.each<readonly [string, World, Readonly<Record<string, unknown>>, readonly string[]]>([
+    ["not_ready", { asset: { status: "processing", deleted_at: null } }, {}, [LOCK_ASSET]],
+    ["exists", { anyJob: [{ "?column?": 1 }] }, {}, [LOCK_ASSET, ANY_JOB]],
+    ["no_copy", { copy: [] }, {}, [LOCK_ASSET, ANY_JOB, COPY]],
+    ["a POST's has_captions", { caption: [captionRow()] }, { startedBy: 7 }, [LOCK_ASSET, ANY_JOB, COPY, FIND]],
+    ["active", { assetCounts: [{ active: "1", today: "1", retry_ms: 1 }] }, {}, [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS]],
+    ["the video's limit", { assetCounts: [{ active: "0", today: "3", retry_ms: 9 }] }, {}, [LOCK_ASSET, ANY_JOB, COPY, FIND, ASSET_COUNTS]],
+    ["the app's limit", { appCounts: [{ today: "50", retry_ms: 9 }] }, {}, CHECKS],
+  ])("a refusal writes neither the job nor the defaults: %s", async (_label, found, changes, reads) => {
+    const client = world(found);
+    expect((await createCaptionJob(request({ writeDefaults: true, ...changes }))).kind).not.toBe("created");
+    expect(statementsOf(client)).toEqual(["BEGIN", ...reads, "ROLLBACK"]);
+  });
+
+  it("keeps a row a settings change or a translation wrote first: the insert does nothing over it, and the job is still made", async () => {
+    const client = world({ settings: [] });
+    expect((await createCaptionJob(request({ writeDefaults: true }))).kind).toBe("created");
+    expect(statementsOf(client)).toEqual(["BEGIN", ...CHECKS, SETTINGS.insert, INSERT, "COMMIT"]);
+    expect(SETTINGS.insert).toContain("ON CONFLICT (asset_id) DO NOTHING");
+  });
+
+  it.each(["true", 1, null, undefined])("refuses %p for translation's switch before connecting", async (writeDefaults) => {
+    expect(isRefusalOf(await rejectionOf(() => createCaptionJob(request({ writeDefaults }))), "input.writeDefaults")).toBe(true);
+    expect(poolConnect).not.toHaveBeenCalled();
   });
 });
 

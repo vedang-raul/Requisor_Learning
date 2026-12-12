@@ -1,3 +1,4 @@
+import type { AutoLanguage } from "@/lib/media/auto-languages";
 import type { PartRecord } from "@/lib/media/parts";
 import type { EditRequestBody, RenderOutcome } from "@/lib/media/render-request";
 import type { TakeTrim } from "@/lib/media/take-trim";
@@ -16,7 +17,8 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // caption file's source and the automatic captions' part. 3.2e-F1 adds unreported, the parts S3 holds that
 // no call reported, which a stop or an abort keeps so a Retry or a resume reports them rather than sending them again.
 // The TK design's T11 adds a take's trim to the job it starts, which complete carries, and T13 whether Edit video waits
-// for a trimmed take's full-length copy.
+// for a trimmed take's full-length copy. Board row FB-LANGS (task D2) adds a translated file's mark and the caption part's
+// languages, both optional, so an answer without them reads as before.
 
 /** Where a caption file came from: a tutor's upload or save, or Amazon Transcribe (the status route's CaptionEntry.source, 5.3b). */
 export type CaptionSource = "upload" | "transcribe";
@@ -24,6 +26,38 @@ export type CaptionSource = "upload" | "transcribe";
 export type AutoCaptionState = "none" | "making" | "made" | "no_speech" | "held" | "failed";
 /** The status route's autoCaptions (5.3b's AutoCaptionsBody). canTryAgain is the server's rule: shown only, the route decides. */
 export type AutoCaptions = { readonly state: AutoCaptionState; readonly language: string; readonly canTryAgain: boolean };
+
+/**
+ * A translated file's mark (board row FB-LANGS, design 3.2): the language it was translated from, any caption language
+ * tag; whether it is still the machine's own (false once the tutor saved it in the caption editor); and whether that
+ * language's file has changed since. The route marks a translated file only, whatever the translation setting says.
+ */
+export type CaptionTranslation = { readonly from: string; readonly machine: boolean; readonly stale: boolean };
+/** A translation's state as the status route words it (design 3.6's state order). */
+export type CaptionLanguageState = "none" | "waiting" | "translating" | "failed";
+/**
+ * One ticked language but the spoken one, as the route answers it. due: its translation is under way or will start by
+ * itself. canTryAgain and noTries pick L5's card: the server's rule, shown only (the route decides).
+ */
+export type CaptionLanguageTranslation = {
+  readonly language: AutoLanguage;
+  readonly state: CaptionLanguageState;
+  readonly due: boolean;
+  readonly canTryAgain: boolean;
+  readonly noTries: boolean;
+};
+/**
+ * The live video's caption languages, which the route answers only while translation is on (design 3.6): the spoken
+ * language, the ticked ones (the spoken one among them), whether captions in the spoken language come from the video's
+ * sound, whether the tutor may change the spoken language, and one entry for each other ticked language.
+ */
+export type CaptionLanguages = {
+  readonly spoken: AutoLanguage;
+  readonly ticked: readonly AutoLanguage[];
+  readonly fromSound: boolean;
+  readonly canChangeSpoken: boolean;
+  readonly translations: readonly CaptionLanguageTranslation[];
+};
 
 /** One caption file of the lesson's live video, as the lesson status route lists it (its CaptionEntry). */
 export type CaptionFile = {
@@ -33,13 +67,15 @@ export type CaptionFile = {
   readonly cueCount: number;
   readonly updatedAt: string;
   /**
-   * The file's version for the live video's current render. Read and checked only: the captions area never
-   * sends it, and the caption editor takes the revision it saves with from the caption GET's own header, never
-   * from a status read (5.2c).
+   * The file's version for the live video's current render. The caption editor takes the revision it saves with from
+   * the caption GET's own header, never from a status read (5.2c). The captions area sends it only with Translate
+   * again, which the route accepts only while it still names the translated file (FB-LANGS, design 3.6).
    */
   readonly revision: string;
   /** Read and kept: the captions area marks an automatic row and words its Remove question by it (5.3d). */
   readonly source: CaptionSource;
+  /** A translated file's mark (FB-LANGS). Left out, the file is no translation, as before. */
+  readonly translation?: CaptionTranslation;
 };
 
 /**
@@ -56,6 +92,8 @@ export type CaptionPart = {
   readonly canChangeCaptions: boolean | null;
   /** Null unless captions are automatic, and always with the list. A value that doesn't read is null on its own (lesson-status.ts). */
   readonly autoCaptions: AutoCaptions | null;
+  /** Only with the list, while translation is on (FB-LANGS). Left out otherwise, and when it doesn't read: the area then shows today's. */
+  readonly captionLanguages?: CaptionLanguages;
 };
 
 /**

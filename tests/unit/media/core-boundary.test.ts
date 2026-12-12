@@ -247,7 +247,9 @@ describe("the media core in src/lib/media/", () => {
   const CAPTIONS_FLOOR = { branches: 98, functions: 98, lines: 98, statements: 98 };
   const TUTOR_FOLDER = join(ROOT, "src", "components", "tutor");
   const CAPTION_COMPONENTS_PER_FILE_FLOOR = "./src/components/tutor/*caption*.tsx";
-  const CAPTION_COMPONENTS = ["caption-editor-views.tsx", "caption-editor.tsx", "lazy-caption-editor.tsx", "lesson-captions.tsx"];
+  // caption-language-settings.tsx joined on purpose with board row FB-LANGS (task D6): the caption languages' settings, held
+  // to the same floor as the Captions area that draws them.
+  const CAPTION_COMPONENTS = ["caption-editor-views.tsx", "caption-editor.tsx", "caption-language-settings.tsx", "lazy-caption-editor.tsx", "lesson-captions.tsx"];
   const CAPTION_COMPONENTS_FLOOR = { branches: 98, functions: 95, lines: 98, statements: 98 };
 
   it("keeps an 80% coverage floor on each core file, each app-side media file, each player helper and each player component, and a 98% floor (95% for the components' functions) on each captions file and each caption component, in full coverage runs (npm run test:coverage)", () => {
@@ -306,7 +308,7 @@ describe("the media core in src/lib/media/", () => {
     const { coverageThreshold } = require(join(ROOT, "jest.coverage.config.js")) as JestSettings;
     expect(coverageThreshold?.[CAPTION_COMPONENTS_PER_FILE_FLOOR]).toEqual(CAPTION_COMPONENTS_FLOOR);
     // The key's * stops at the folder and it reaches .tsx files only, so the code files under the folder whose
-    // paths hold "caption" must be the four it matches, each in the folder itself: a new one joins on purpose.
+    // paths hold "caption" must be the five it matches, each in the folder itself: a new one joins on purpose.
     const named = listCodeFiles(TUTOR_FOLDER).map((file) => relative(TUTOR_FOLDER, file)).filter((name) => /caption/i.test(name)).sort();
     expect(named).toEqual(CAPTION_COMPONENTS);
   });

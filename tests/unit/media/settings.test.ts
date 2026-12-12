@@ -313,6 +313,77 @@ describe("refusals", () => {
   });
 });
 
+// MEDIA_CAPTION_TRANSLATE=on beside a setting it can't work with reads as off (FB-LANGS B4, design 3.5,
+// R.q[0] (a)): the settings load, so lecture video stays up, and the log says so once, when they are
+// read, which is once per process. The line names the variable and holds no value of any variable.
+describe("MEDIA_CAPTION_TRANSLATE beside a setting it can't work with", () => {
+  const TRANSLATE = "MEDIA_CAPTION_TRANSLATE";
+  const WARNING = JSON.stringify({ event: "media_caption_translate_ignored", variable: TRANSLATE });
+  const LEVELS = ["error", "warn", "info", "log", "debug"] as const;
+  let spies: jest.SpyInstance[] = [];
+
+  beforeEach(() => {
+    spies = LEVELS.map((level) => jest.spyOn(console, level).mockImplementation(() => undefined));
+  });
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+
+  /** Every line logged at any level, as [level, text]. */
+  const logged = (): readonly (readonly [string, string])[] =>
+    spies.flatMap((spy, index) => spy.mock.calls.map((call: unknown[]) => [LEVELS[index], call.map(String).join(" ")] as const));
+  const WEST: MediaEnv = {
+    AWS_REGION: "us-west-2",
+    MEDIA_KMS_KEY_ARN: String(TEST_SETTINGS_ENV.MEDIA_KMS_KEY_ARN).replace(":us-east-2:", ":us-west-2:"),
+    MEDIACONVERT_QUEUE_ARN: String(TEST_SETTINGS_ENV.MEDIACONVERT_QUEUE_ARN).replace(":us-east-2:", ":us-west-2:"),
+  };
+
+  it.each<readonly [string, MediaEnv]>([
+    ["MEDIA_CAPTIONS upload", {}],
+    ["MEDIA_CAPTIONS off", { MEDIA_CAPTIONS: "off" }],
+    ["MEDIA_CAPTIONS unset", { MEDIA_CAPTIONS: undefined }],
+    ["another allowed Region, with captions auto", { ...WEST, MEDIA_CAPTIONS: "auto" }],
+  ])("loads the settings with translation off beside %s, and warns once, naming the variable alone", (_label, changes) => {
+    const settings = accepted(withEnv({ ...changes, [TRANSLATE]: "on" }));
+    expect(settings.media.translateCaptions).toBe(false);
+    expect(logged()).toEqual([["warn", WARNING]]);
+    expect(Object.keys(JSON.parse(WARNING))).toEqual(["event", "variable"]);
+  });
+
+  it("warns on the first read only, as the settings are kept for the process, and again after they are read afresh", () => {
+    const env = withEnv({ [TRANSLATE]: "on" });
+    accepted(env);
+    accepted(env);
+    accepted(withEnv({ [TRANSLATE]: "on", MEDIA_CAPTIONS: "off" }));
+    expect(logged()).toEqual([["warn", WARNING]]);
+    resetMediaSettingsForTests();
+    accepted(env);
+    expect(logged()).toEqual([["warn", WARNING], ["warn", WARNING]]);
+  });
+
+  it("logs nothing for a setting that agrees, for off or for unset", () => {
+    expect(accepted(withEnv({ MEDIA_CAPTIONS: "auto", [TRANSLATE]: "on" })).media.translateCaptions).toBe(true);
+    for (const value of ["off", undefined]) {
+      resetMediaSettingsForTests();
+      expect(accepted(withEnv({ MEDIA_CAPTIONS: "auto", [TRANSLATE]: value })).media.translateCaptions).toBe(false);
+    }
+    expect(logged()).toEqual([]);
+  });
+
+  it("logs nothing while the settings are refused, and warns once they load", () => {
+    expect(refusal(withEnv({ [TRANSLATE]: "on", [TOKEN]: undefined })).variables).toEqual([TOKEN]);
+    expect(thrownBy(() => getMediaSettings(withEnv({ [TRANSLATE]: "on", NODE_ENV: "production" })))).toBeInstanceOf(MediaConfigError);
+    expect(logged()).toEqual([]);
+    accepted(withEnv({ [TRANSLATE]: "on" }));
+    expect(logged()).toEqual([["warn", WARNING]]);
+  });
+
+  it("still refuses any other value by name, as a typo, and warns about nothing", () => {
+    expect(problemsOf(withEnv({ MEDIA_CAPTIONS: "auto", [TRANSLATE]: "true" }))).toEqual([{ variable: TRANSLATE, reason: "must be off or on" }]);
+    expect(logged()).toEqual([]);
+  });
+});
+
 // A failure that is not a refusal of a setting is a fault in the code, and must show as one.
 describe("unexpected failures", () => {
   type SettingsModule = typeof import("@/lib/server/media/settings");

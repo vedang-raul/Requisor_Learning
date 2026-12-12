@@ -29,6 +29,11 @@ export type MediaConfig = {
   readonly maxUploadBytes: number;
   readonly maxDurationSeconds: number;
   readonly captions: CaptionsMode;
+  /**
+   * Captions machine-translated by Amazon Translate (FB-LANGS): true only for MEDIA_CAPTION_TRANSLATE
+   * "on" beside automatic captions in Translate's one Region. Beside anything else "on" reads as false.
+   */
+  readonly translateCaptions: boolean;
 };
 
 /** The file containers an upload may declare (plan task 1.3). */

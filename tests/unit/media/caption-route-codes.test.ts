@@ -1,8 +1,9 @@
 // The caption route's answers that the caption screens act on (task 5.1f): a refused file's code
 // beside its words, the two counts of left-out captions in a saved file's answer, and the revision
-// the GET answers in X-Caption-Revision. caption-routes.test.ts covers the checks, their order and
-// the S3 requests, so this file keeps no timeline. The real clients.ts gets made-up credentials and
-// a stand-in HTTP handler, so nothing can reach AWS (rule 14).
+// the GET answers in X-Caption-Revision, which the caption editor's PUT and, since FB-LANGS C3,
+// Translate again's POST take back. caption-routes.test.ts covers the checks, their order and the S3
+// requests, so this file keeps no timeline. The real clients.ts gets made-up credentials and a
+// stand-in HTTP handler, so nothing can reach AWS (rule 14).
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
@@ -13,9 +14,12 @@ import type { StaticCredentials } from "@/lib/media/client-options";
 import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { GET, PUT } from "@/app/api/media/lessons/[lessonId]/captions/[language]/route";
+import { POST as TRANSLATE } from "@/app/api/media/lessons/[lessonId]/captions/[language]/translate/route";
 import type { Who } from "@/lib/server/media/authorization";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { assetRow, courseRow, learner, owner, watchRow } from "./fixtures/authorization";
+import { CAPTION_SETTINGS_SQL, settingsRow } from "./fixtures/caption-settings";
+import { CAPTION_LINEAGE_SQL, CAPTION_TRANSLATION_SQL, NEWER_SOURCE, SOURCE_FILE, SPANISH_FILE, translationRow } from "./fixtures/caption-translation";
 import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, EDIT_KEPT, captionRow, fileIdOf } from "./fixtures/captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID } from "./fixtures/hls-playlists";
 import { LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "./fixtures/playback";
@@ -25,7 +29,7 @@ import {
 import {
   TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, s3ErrorReply, type CannedResponse, type CapturedRequest, type CapturingHandler,
 } from "./fixtures/s3";
-import { restoreSettingsVariables } from "./fixtures/settings";
+import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
 // Rule 14: the real clients.ts, with both AWS client factories given made-up credentials and a
 // stand-in handler, so nothing can reach AWS and any request that tried would be recorded.
@@ -103,13 +107,15 @@ type DbSetup = {
   readonly caption?: Row | null;
   /** The asset's caption languages and files, as saveCaption reads them under the lock. */
   readonly held?: readonly Row[];
+  /** Answers for statements the caption route doesn't run, such as Translate again's reads (FB-LANGS C3). */
+  readonly more?: Answers;
 };
 
 const rowsOf = (row: Row | null): readonly Row[] => (row === null ? [] : [row]);
 
 /** The route's statements, each by a substring, with the rows it gets: the lesson's course is the owner's, and a save lists its row. */
 function answersFor(db: DbSetup): Answers {
-  const { watch = watchRow(), limited = false, live = liveRow(), owned = assetRow(), asset = storedAsset(), caption = captionRow(), held = [] } = db;
+  const { watch = watchRow(), limited = false, live = liveRow(), owned = assetRow(), asset = storedAsset(), caption = captionRow(), held = [], more = [] } = db;
   return [
     [SQL.watch, rowsOf(watch)],
     ["SELECT c.owner_user_id, c.university_id FROM course_lessons", [courseRow()]],
@@ -122,6 +128,7 @@ function answersFor(db: DbSetup): Answers {
     [CAPTION_SQL.lockAsset, [READY]],
     [CAPTION_SQL.held, held],
     [CAPTION_SQL.save, []],
+    ...more,
   ];
 }
 
@@ -332,5 +339,39 @@ describe("GET on an edited video: the file re-timed to its kept parts (5.3c)", (
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(CAPTION_VTT);
     expect(response.headers.get("X-Caption-Revision")).toBe(revisionOf(fileIdOf(5)));
+  });
+});
+
+describe("Translate again takes the revision the caption GET answers (FB-LANGS C3, design 7.2)", () => {
+  // Spanish a translation made from English's first file, and English saved again since, so the Spanish row is stale; a
+  // Translate again of it is running, so a press whose revision passes is refused only as active, before any S3 read.
+  const SPANISH = captionRow({ language: "es", label: `Espa${String.fromCodePoint(0xf1)}ol`, file_id: SPANISH_FILE, source: "transcribe" });
+  const RUNNING = translationRow({
+    source_file_id: NEWER_SOURCE, replaces_file_id: SPANISH_FILE, status: "starting", file_id: null, sent_chars: 0, started_by: owner.userId,
+  });
+  const MORE: Answers = [
+    [CAPTION_SETTINGS_SQL.find, [settingsRow({ due: [] })]],
+    [CAPTION_SQL.list, [captionRow({ file_id: NEWER_SOURCE }), SPANISH]],
+    [CAPTION_LINEAGE_SQL.marks, [{ language: "es", source_language: "en", source_file_id: SOURCE_FILE, file_id: SPANISH_FILE, saved_file_id: null }]],
+    [CAPTION_TRANSLATION_SQL.latest, [{ ...RUNNING, attempts_today: 1 }]],
+    [CAPTION_TRANSLATION_SQL.fromSource, [RUNNING]],
+  ];
+  const SPANISH_ROUTE = `http://${HOST}/api/media/lessons/${LESSON}/captions/es/`;
+  const spanish = () => ({ params: Promise.resolve({ lessonId: LESSON, language: "es" }) });
+  const translateAgain = (revision: string | null): Promise<Response> => TRANSLATE(new Request(`${SPANISH_ROUTE}translate/`, {
+    method: "POST", headers: { host: HOST, "content-type": "application/json" }, body: JSON.stringify({ revision }),
+  }), spanish());
+
+  it("passes the revision check with the X-Caption-Revision value, and answers stale for another render's", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto", MEDIA_CAPTION_TRANSLATE: "on" });
+    setUp({ caption: SPANISH, more: MORE }, [fileReply(CAPTION_VTT)]);
+    const revision = (await GET(new Request(SPANISH_ROUTE, { headers: { host: HOST } }), spanish())).headers.get("X-Caption-Revision");
+    expect(revision).toBe(revisionOf(SPANISH_FILE));
+    const later = setUp({ caption: SPANISH, more: MORE });
+    expect(await answerOf(await translateAgain(revision))).toEqual([409, NO_STORE, { error: "These captions are being translated.", code: "translation_active" }]);
+    expect(await answerOf(await translateAgain(revisionOf(SPANISH_FILE, OTHER_RENDER_ID)))).toEqual([
+      409, NO_STORE, { error: "These captions were changed somewhere else. Reload them, then try again.", code: "stale" },
+    ]);
+    expect(later.requests).toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 import { createSecretKey, type KeyObject } from "node:crypto";
-import { loadMediaConfig, MediaConfigError, type MediaConfigProblem } from "@/lib/media/config";
+import { loadMediaConfig, MediaConfigError, translateIgnored, type MediaConfigProblem } from "@/lib/media/config";
 import { parseWrapSecrets, type WrapSecrets } from "@/lib/media/content-keys";
 import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 
@@ -85,6 +85,12 @@ function loadSettings(env: MediaEnv): MediaSettings {
   const wrapSecrets = parseWrapSetting(env);
   if (!media.ok || !playbackTokenSecret.ok || !wrapSecrets.ok) {
     throw new MediaConfigError([...problemsOf(media), ...problemsOf(playbackTokenSecret), ...problemsOf(wrapSecrets)]);
+  }
+  // MEDIA_CAPTION_TRANSLATE=on beside a setting it can't work with reads as off (config.ts). Said here,
+  // once the settings load, so once per process, since getMediaSettings keeps them; never while they
+  // are refused, so a refusal's every retry doesn't repeat it. By the variable's name, never a value.
+  if (translateIgnored(env)) {
+    console.warn(JSON.stringify({ event: "media_caption_translate_ignored", variable: "MEDIA_CAPTION_TRANSLATE" }));
   }
   return Object.freeze({ media: media.value, playbackTokenSecret: playbackTokenSecret.value, wrapSecrets: wrapSecrets.value });
 }

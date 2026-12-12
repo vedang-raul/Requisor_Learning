@@ -7,7 +7,10 @@
 // what it was given. 5.3d: the automatic captions' states, Try again, an edited video's list, and
 // waiting while a new version is made (the automatic-captions mock, frames A1 to A9). The view moved
 // to its own file in 5.3d-f, under the 800-line cap: this file exports the reads of its state that
-// the view shares, and never imports the view, so the two make no cycle.
+// the view shares, and never imports the view, so the two make no cycle. Board row FB-LANGS (task D3)
+// adds the caption languages: a tick, an untick, Try again and Translate again, and their answers,
+// stepped by stepCaptionLanguages. Their rules are captions-area-languages.ts's, pure and on plain
+// data; this file keeps the state, and only it imports the other.
 import { CAPTION_LANGUAGES_MAX, languageName, startLanguage } from "@/lib/captions/caption-languages";
 import { captionNameProblem, cleanCaptionName } from "@/lib/captions/caption-name";
 import {
@@ -15,10 +18,22 @@ import {
   type AutoCaptionsOutcome, type AutoCaptionsRefusal, type RemoveOutcome, type RemoveRefusal, type SaveOutcome, type SaveRefusal,
 } from "@/lib/captions/caption-requests";
 import { sentenceName, type CaptionCardKey } from "@/lib/captions/caption-words";
-import type { AutoCaptions, CaptionSource } from "@/lib/uploads/types";
+import {
+  arrivedCueCount, readsTranslating, settingsPlace, shownLanguagesOf, tickedWith, translatePlace, translatePress, untickPress,
+  type LanguageAnswer, type PendingTicks, type SettingsOutcome, type TranslateButton, type TranslateOutcome,
+} from "@/lib/captions/captions-area-languages";
+import type { AutoLanguage } from "@/lib/media/auto-languages";
+import type { AutoCaptions, CaptionLanguages, CaptionSource, CaptionTranslation } from "@/lib/uploads/types";
 
-/** One caption file as the lesson's status lists it. source marks an automatic row and words Remove's question. */
-export type CaptionRow = { readonly language: string; readonly label: string; readonly cueCount: number; readonly updatedAt: string; readonly source: CaptionSource };
+/**
+ * One caption file as the lesson's status lists it. source marks an automatic row and words Remove's question. From FB-LANGS
+ * a translated file has its mark, and a listed row its revision, which Translate again sends; a row a save's answer gives has
+ * neither, being the tutor's own.
+ */
+export type CaptionRow = {
+  readonly language: string; readonly label: string; readonly cueCount: number; readonly updatedAt: string; readonly source: CaptionSource;
+  readonly revision?: string; readonly translation?: CaptionTranslation;
+};
 
 /**
  * What a status read says of the lesson's live video. sentAt is when the read was sent. While a new version is being made
@@ -33,6 +48,8 @@ export type AreaRead = {
   readonly durationMs: number | null;
   readonly versionBeingMade: boolean;
   readonly sentAt: number;
+  /** The caption languages, only while translation is on (FB-LANGS). Left out, the area is today's. */
+  readonly captionLanguages?: CaptionLanguages;
 };
 
 export type ChosenFile = { readonly name: string; readonly sizeBytes: number; readonly text: string };
@@ -60,8 +77,35 @@ export type CaptionCall =
 
 export type AreaStep = { readonly state: AreaState; readonly call: CaptionCall | null };
 
-/** The last list a read gave, with its lock flag, the length captions are cut at (null while an edit is live), and the same read's automatic captions. */
-type Listed = { readonly rows: readonly CaptionRow[]; readonly canChange: boolean; readonly captionLengthMs: number | null; readonly autoCaptions: AutoCaptions | null };
+/**
+ * The caption languages' events (FB-LANGS, task D3): a tick or an untick of a language's box, a press of L5 a's Try again or a
+ * row's Translate again, and the answers to the two calls they make. Their own union, stepped by stepCaptionLanguages, so the
+ * screen that makes the three calls above compiles as it is until it makes these too (task D6). An untick that removes
+ * captions, and a Translate again on a translation the tutor saved, come after their questions (L3 b, L4 c).
+ */
+export type LanguageEvent =
+  | { readonly type: "tick"; readonly language: string }
+  | { readonly type: "untick"; readonly language: string }
+  | { readonly type: "translate"; readonly language: string; readonly button: TranslateButton }
+  | { readonly type: "settings_answered"; readonly id: number; readonly outcome: SettingsOutcome; readonly at: number }
+  | { readonly type: "translate_answered"; readonly id: number; readonly outcome: TranslateOutcome; readonly at: number };
+
+/** The settings change's PUT of exactly { spokenLanguage, languages }, and the translate POST, of {} where revision is null. */
+export type LanguageCall =
+  | { readonly id: number; readonly kind: "settings"; readonly spokenLanguage: AutoLanguage; readonly languages: readonly AutoLanguage[] }
+  | { readonly id: number; readonly kind: "translate"; readonly language: string; readonly revision: string | null };
+
+/** A languages' step: an untick that removes captions hands back the area's own remove call. */
+export type LanguageStep = { readonly state: AreaState; readonly call: CaptionCall | LanguageCall | null };
+
+/**
+ * The last list a read gave, with its lock flag, the length captions are cut at (null while an edit is live), the same read's
+ * automatic captions, and its caption languages when it had them (FB-LANGS).
+ */
+type Listed = {
+  readonly rows: readonly CaptionRow[]; readonly canChange: boolean; readonly captionLengthMs: number | null; readonly autoCaptions: AutoCaptions | null;
+  readonly captionLanguages?: CaptionLanguages;
+};
 /**
  * Try again's answer, shown in place of the list's automatic captions until a read sent after it lists the captions: started is
  * the job being made, a refusal the failed job with no button. noTries: the caps refused it, so the card says no try is left (A3 c).
@@ -87,16 +131,24 @@ export type AddFields = {
 export type ReplaceFields = { readonly mode: "replace"; readonly language: string; readonly rowName: string; readonly cueCount: number; readonly name: string };
 type Fields = AddFields | ReplaceFields;
 export type Form = { readonly fields: Fields; readonly file: ChosenFile; readonly nameAsked: boolean; readonly nameRefused: boolean; readonly focus: number };
-/** instead: the file was saved in the language being made, so it is used in place of the automatic captions (A5 a). made is the result note (A2 a). */
+/**
+ * instead: the file was saved in the language being made, or being translated (FB-LANGS, U11 a), so it is used in place of the
+ * automatic captions (A5 a). made is the result note (A2 a), and translated its caption languages' twin (L3 a). A card a
+ * settings change brings stands under the settings (FB-LANGS, design 3.7): under says so, and the area's other cards have
+ * no such key.
+ */
 export type Notice =
-  | { readonly kind: "card"; readonly card: CaptionCardKey; readonly target: PickTarget | null; readonly again: Fields | null }
+  | { readonly kind: "card"; readonly card: CaptionCardKey; readonly target: PickTarget | null; readonly again: Fields | null; readonly under?: "settings" }
   | { readonly kind: "saved"; readonly name: string; readonly cueCount: number; readonly afterEnd: number; readonly noLength: number; readonly instead: boolean }
   | { readonly kind: "removed"; readonly name: string }
-  | { readonly kind: "made"; readonly cueCount: number };
+  | { readonly kind: "made"; readonly cueCount: number }
+  | { readonly kind: "translated"; readonly cueCount: number };
 type Out =
   | { readonly id: number; readonly kind: "save"; readonly language: string }
   | { readonly id: number; readonly kind: "remove"; readonly language: string; readonly name: string }
-  | { readonly id: number; readonly kind: "auto" };
+  | { readonly id: number; readonly kind: "auto" }
+  | { readonly id: number; readonly kind: "settings"; readonly ticked: readonly AutoLanguage[] }
+  | { readonly id: number; readonly kind: "translate"; readonly language: string; readonly button: TranslateButton };
 
 export type AreaState = {
   readonly assetId: string | null;
@@ -110,6 +162,11 @@ export type AreaState = {
   readonly auto: AutoOverride | null;
   readonly versionBeingMade: boolean;
   readonly nextId: number;
+  /**
+   * The caption languages' answers (FB-LANGS), each shown until a read sent after it lists the captions, in the order they
+   * came. Left out while there are none, so an area that never had one is as it was.
+   */
+  readonly answers?: readonly LanguageAnswer[];
 };
 
 const EMPTY: AreaState = Object.freeze({
@@ -179,6 +236,19 @@ export function shownAuto({ auto, listed }: AreaState): ShownAuto | null {
 
 /** The language being made, when the automatic captions shown are a job making one. */
 export const makingOf = (auto: ShownAuto | null): string | null => (auto !== null && auto.autoCaptions.state === "making" ? auto.autoCaptions.language : null);
+
+/** What the call that is out does to the ticks meanwhile (FB-LANGS): a settings change shows its own, and a Remove unticks its language, as the server does. */
+function pendingTicks(out: Out | null): PendingTicks {
+  if (out === null) return null;
+  if (out.kind === "settings") return { ticked: out.ticked };
+  return out.kind === "remove" ? { unticks: out.language } : null;
+}
+
+/** The caption languages the area shows (FB-LANGS): the list's, with each answer since applied in the order it came, then the ticks of a call that is out. */
+export function shownLanguages({ listed, answers = [], out }: AreaState): CaptionLanguages | null {
+  const read = listed === null || listed.captionLanguages === undefined ? null : listed.captionLanguages;
+  return shownLanguagesOf(read, answers, pendingTicks(out));
+}
 
 export const targetOf = (fields: Fields): PickTarget => (fields.mode === "add" ? ADD : { mode: "replace", language: fields.language });
 const sameTarget = (one: PickTarget, other: PickTarget): boolean =>
@@ -279,9 +349,23 @@ function placed(state: AreaState, form: Form, place: Place): AreaState {
   return { ...state, form: null, notice: cardNotice(place.closes) };
 }
 
-const listedOf = (rows: readonly CaptionRow[], read: AreaRead): Listed =>
+const listedOf = (rows: readonly CaptionRow[], read: AreaRead): Listed => {
   // A list that comes without the flag is locked, and one without autoCaptions takes no job state: the browser fails closed.
-  ({ rows, canChange: read.canChangeCaptions === true, captionLengthMs: read.captionLengthMs, autoCaptions: read.autoCaptions ?? null });
+  const listed: Listed = { rows, canChange: read.canChangeCaptions === true, captionLengthMs: read.captionLengthMs, autoCaptions: read.autoCaptions ?? null };
+  const { captionLanguages } = read;
+  return captionLanguages === undefined ? listed : { ...listed, captionLanguages };
+};
+
+/**
+ * Whether a note is held back. An open form and a card the view draws hold it back (R5). What an edited video never draws doesn't:
+ * a form kept from before the edit went live, its card (it has a target) or C4 n's; editedNotice in captions-area-view.ts hides the
+ * same cards (5.3d-f S1).
+ */
+function noteHeldBack(after: AreaState, listed: Listed): boolean {
+  if (after.form !== null && !isEdited(listed)) return true;
+  const { notice } = after;
+  return notice !== null && notice.kind === "card" && !(isEdited(listed) && (notice.target !== null || notice.card === "signed_out"));
+}
 
 /**
  * The result note (A2 a, the owner's Q3 a): a job was making a language before this read, and this read says it ended made, with an
@@ -292,14 +376,21 @@ const listedOf = (rows: readonly CaptionRow[], read: AreaRead): Listed =>
 function withMadeNote(before: AreaState, after: AreaState, listed: Listed): AreaState {
   const making = makingOf(shownAuto(before));
   const shown = shownAuto(after);
-  if (making === null || (after.form !== null && !isEdited(listed)) || shown === null || shown.autoCaptions.state !== "made") return after;
-  // An open form and a card the view draws hold the note back (R5). What an edited video never draws doesn't: a form kept from
-  // before the edit went live, its card (it has a target) or C4 n's; editedNotice in captions-area-view.ts hides the same
-  // cards (5.3d-f S1).
-  const { notice } = after;
-  if (notice !== null && notice.kind === "card" && !(isEdited(listed) && (notice.target !== null || notice.card === "signed_out"))) return after;
+  if (making === null || shown === null || shown.autoCaptions.state !== "made" || noteHeldBack(after, listed)) return after;
   const made = shownRows(listed, after.changes).find((row) => row.language === making && row.source === "transcribe");
   return made === undefined ? after : { ...after, notice: { kind: "made", cueCount: made.cueCount } };
+}
+
+/**
+ * The caption languages' result note (L3 a, by A2 a's rule; FB-LANGS): a language was being translated before this read, and this
+ * read shows a new file of the machine's own in it (arrivedCueCount says which). Held back as the made note is. It comes after the
+ * made note, so when both come in one read the newer, Spanish's, shows (U10 a).
+ */
+function withTranslatedNote(before: AreaState, after: AreaState, listed: Listed): AreaState {
+  if (noteHeldBack(after, listed)) return after;
+  const rowsBefore = before.listed === null ? [] : shownRows(before.listed, before.changes);
+  const cueCount = arrivedCueCount({ part: shownLanguages(before), rows: rowsBefore }, { part: shownLanguages(after), rows: shownRows(listed, after.changes) });
+  return cueCount === null ? after : { ...after, notice: { kind: "translated", cueCount } };
 }
 
 /**
@@ -308,6 +399,7 @@ function withMadeNote(before: AreaState, after: AreaState, listed: Listed): Area
  * the last list, its automatic captions too. A read that lists them drops each answered change and
  * Try again's answer it was sent after: strictly after, since a read sent in the answer's own
  * millisecond may have left before the server committed. Each newer read says if a version is being made.
+ * The caption languages' answers go the same way (FB-LANGS), and with the last of them the key.
  */
 function afterRead(state: AreaState, read: AreaRead): AreaState {
   const { assetId, captions, durationMs, versionBeingMade, sentAt } = read;
@@ -318,7 +410,12 @@ function afterRead(state: AreaState, read: AreaRead): AreaState {
   if (listed === null) return { ...state, durationMs, versionBeingMade, sentAt };
   const kept = (answer: { readonly at: number }): boolean => answer.at >= sentAt;
   const auto = state.auto !== null && kept(state.auto) ? state.auto : null;
-  return withMadeNote(state, { ...state, durationMs, versionBeingMade, sentAt, listed, changes: state.changes.filter(kept), auto }, listed);
+  const { answers = [], ...rest } = state;
+  const left = answers.filter(kept);
+  const next: AreaState = {
+    ...rest, durationMs, versionBeingMade, sentAt, listed, changes: state.changes.filter(kept), auto, ...(left.length === 0 ? {} : { answers: left }),
+  };
+  return withTranslatedNote(state, withMadeNote(state, next, listed), listed);
 }
 
 /** A chosen file opens the form, or swaps the open form's file. Any notice goes. */
@@ -407,6 +504,10 @@ function tryAgainAsked(state: AreaState): AreaStep {
   return { state: { ...state, notice: null, out: { id, kind: "auto" }, nextId: id + 1 }, call: { id, kind: "auto" } };
 }
 
+/** Whether a file saved in the language is used instead of captions being made for it: English's by Transcribe, or a translation (U11 a). */
+const madeInstead = (state: AreaState, language: string): boolean =>
+  makingOf(shownAuto(state)) === language || readsTranslating(shownLanguages(state), language);
+
 /** A save's answer. One for a call that is no longer out changes nothing. */
 function afterSave(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { readonly type: "save_answered" }>): AreaState {
   const { out, form } = state;
@@ -425,7 +526,7 @@ function afterSave(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { r
       const { leftOutAfterEnd: afterEnd, leftOutNoLength: noLength } = outcome;
       return {
         ...cleared, form: null, changes: [...withoutChange(state.changes, out.language), { kind: "saved", row, at }],
-        notice: { kind: "saved", name, cueCount: outcome.cueCount, afterEnd, noLength, instead: makingOf(shownAuto(state)) === out.language },
+        notice: { kind: "saved", name, cueCount: outcome.cueCount, afterEnd, noLength, instead: madeInstead(state, out.language) },
       };
     }
     case "aborted":
@@ -442,17 +543,25 @@ function afterSave(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { r
   }
 }
 
-/** A removal's answer. The row goes from the answer; a refusal shows its card above the list. */
+/** The state with a caption languages' answer added after the others (FB-LANGS). */
+const withLanguageAnswer = (state: AreaState, answer: LanguageAnswer): AreaState => ({ ...state, answers: [...(state.answers ?? []), answer] });
+
+/**
+ * A removal's answer. The row goes from the answer; a refusal shows its card above the list. While the caption languages show,
+ * the language goes from the ticks too, as the server's Remove unticks it (FB-LANGS, design 3.3), in its place among their answers.
+ */
 function afterRemoval(state: AreaState, { id, outcome, at }: Extract<AreaEvent, { readonly type: "remove_answered" }>): AreaState {
   const { out } = state;
   if (out === null || out.kind !== "remove" || out.id !== id) return state;
   const cleared: AreaState = { ...state, out: null };
   switch (outcome.kind) {
-    case "removed":
-      return {
+    case "removed": {
+      const removed: AreaState = {
         ...cleared, changes: [...withoutChange(state.changes, out.language), { kind: "removed", language: out.language, at }],
         notice: { kind: "removed", name: out.name },
       };
+      return shownLanguages(cleared) === null ? removed : withLanguageAnswer(removed, { kind: "untick", language: out.language, at });
+    }
     case "aborted":
       return cleared;
     case "limited":
@@ -529,6 +638,92 @@ export function stepCaptionsArea(state: AreaState, event: AreaEvent): AreaStep {
   if (event.type === "remove") return removeAsked(state, event.language);
   if (event.type === "try_again") return tryAgainAsked(state);
   return { state: changed(state, event), call: null };
+}
+
+/**
+ * The caption languages and the rows when the settings, L5's card and a row's buttons may be pressed (design 3.7): pressable, as
+ * A3's card is (the uploader's, with no call out, no new version being made and no form over the list), and the read had them.
+ */
+function languagesToPress(state: AreaState): { readonly part: CaptionLanguages; readonly rows: readonly CaptionRow[]; readonly edited: boolean } | null {
+  const rows = pressable(state);
+  const part = shownLanguages(state);
+  return rows === null || part === null || state.listed === null ? null : { part, rows, edited: isEdited(state.listed) };
+}
+
+/** A settings change's PUT: its ticks show while it saves (the boxes wait meanwhile, and a refusal puts them back). */
+function settingsAsked(state: AreaState, spokenLanguage: AutoLanguage, languages: readonly AutoLanguage[]): LanguageStep {
+  const id = state.nextId;
+  const out: Out = { id, kind: "settings", ticked: languages };
+  return { state: { ...state, notice: null, out, nextId: id + 1 }, call: { id, kind: "settings", spokenLanguage, languages } };
+}
+
+/** A tick: the settings change with the language ticked (L1; a tick of a language that holds no file starts it, Q3). */
+function tickAsked(state: AreaState, language: string): LanguageStep {
+  const shown = languagesToPress(state);
+  const languages = shown === null ? null : tickedWith(shown.part, language);
+  return shown === null || languages === null ? { state, call: null } : settingsAsked(state, shown.part.spoken, languages);
+}
+
+/** An untick: the settings change, or, for captions made by machine or saved from them, Remove, which unticks too (L3 b). */
+function untickAsked(state: AreaState, language: string): LanguageStep {
+  const shown = languagesToPress(state);
+  const press = shown === null ? null : untickPress(shown.part, shown.rows, language);
+  if (shown === null || press === null) return { state, call: null };
+  return press.kind === "remove" ? removeAsked(state, language) : settingsAsked(state, shown.part.spoken, press.languages);
+}
+
+/** L5 a's Try again or a row's Translate again: the translate POST, with the row's revision where it replaces one (L4, L5). */
+function translateAsked(state: AreaState, language: string, button: TranslateButton): LanguageStep {
+  const shown = languagesToPress(state);
+  const request = shown === null ? null : translatePress(shown.part, shown.rows, language, button, shown.edited);
+  if (request === null) return { state, call: null };
+  const id = state.nextId;
+  const out: Out = { id, kind: "translate", language, button };
+  return { state: { ...state, notice: null, out, nextId: id + 1 }, call: { id, kind: "translate", language, revision: request.revision } };
+}
+
+/** A settings change's answer: its saved part until a newer read, or its card under the settings, the box back as it was. */
+function afterSettings(state: AreaState, { id, outcome, at }: Extract<LanguageEvent, { readonly type: "settings_answered" }>): AreaState {
+  const { out } = state;
+  if (out === null || out.kind !== "settings" || out.id !== id) return state;
+  const cleared: AreaState = { ...state, out: null };
+  const place = settingsPlace(outcome);
+  if ("part" in place) return withLanguageAnswer(cleared, { kind: "settings", part: place.part, at });
+  return place.card === null ? cleared : { ...cleared, notice: { kind: "card", card: place.card, target: null, again: null, under: "settings" } };
+}
+
+/**
+ * A press's answer: the language's entry it leaves, until a newer read, or its card under L5's card. A read while the press was out
+ * may have taken the language away: then no entry is changed.
+ */
+function afterTranslation(state: AreaState, { id, outcome, at }: Extract<LanguageEvent, { readonly type: "translate_answered" }>): AreaState {
+  const { out } = state;
+  if (out === null || out.kind !== "translate" || out.id !== id) return state;
+  const cleared: AreaState = { ...state, out: null };
+  const part = shownLanguages(cleared);
+  const place = translatePlace(outcome, out.button, part === null ? undefined : part.translations.find((entry) => entry.language === out.language));
+  if (!("entry" in place)) return place.card === null ? cleared : { ...cleared, notice: cardNotice(place.card) };
+  return place.entry === null ? cleared : withLanguageAnswer(cleared, { kind: "translation", entry: place.entry, at });
+}
+
+/**
+ * The next state for a caption languages' event and, when it starts one, the one call to make (FB-LANGS, task D3). Only one call
+ * is out at a time, these and the area's own together: a press while any is out changes nothing, and an answer whose id is not
+ * the one out changes nothing. An event that changes nothing hands back the very state it was given.
+ */
+export function stepCaptionLanguages(state: AreaState, event: LanguageEvent): LanguageStep {
+  switch (event.type) {
+    case "tick":
+      return tickAsked(state, event.language);
+    case "untick":
+      return untickAsked(state, event.language);
+    case "translate":
+      return translateAsked(state, event.language, event.button);
+    case "settings_answered":
+      return { state: afterSettings(state, event), call: null };
+    case "translate_answered":
+      return { state: afterTranslation(state, event), call: null };
+  }
 }
 
 /** The part of a File this reads. */

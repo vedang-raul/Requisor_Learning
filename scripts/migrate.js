@@ -942,6 +942,51 @@ p.query(`
   CREATE INDEX IF NOT EXISTS media_caption_jobs_asset_idx ON media_caption_jobs (asset_id, created_at, id);
   -- One starting or submitted job per asset, so two reads can't start two jobs.
   CREATE UNIQUE INDEX IF NOT EXISTS media_caption_jobs_one_active_idx ON media_caption_jobs (asset_id) WHERE status IN ('starting','submitted');
+  -- A video's caption languages: the spoken one, the ticked ones and those whose
+  -- translation is still to start, as JSON arrays, and whether the spoken
+  -- language's automatic captions were removed. The row goes with its video.
+  CREATE TABLE IF NOT EXISTS media_caption_settings (
+    asset_id UUID PRIMARY KEY REFERENCES media_assets(id) ON DELETE CASCADE,
+    spoken_language VARCHAR(16) NOT NULL,
+    languages JSONB NOT NULL CHECK (jsonb_typeof(languages) = 'array'),
+    due JSONB NOT NULL CHECK (jsonb_typeof(due) = 'array'),
+    spoken_removed BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  -- One row per machine translation of captions (Amazon Translate): the file it
+  -- was made from, the file it made, and the characters it reserved and sent.
+  -- error_code holds only the app's fixed codes, never Translate's own text.
+  -- asset_id has no foreign key, so a hard delete never takes paid characters
+  -- out of the day's sum.
+  CREATE TABLE IF NOT EXISTS media_caption_translations (
+    id UUID PRIMARY KEY,
+    asset_id UUID NOT NULL,
+    language VARCHAR(16) NOT NULL,
+    source_language VARCHAR(16) NOT NULL,
+    source_file_id UUID NOT NULL,
+    replaces_file_id UUID NULL,
+    status VARCHAR(16) NOT NULL CHECK (status IN ('starting','complete','held','failed')),
+    error_code VARCHAR(40) NULL,
+    char_count INT NOT NULL CHECK (char_count >= 0),
+    sent_chars INT NOT NULL DEFAULT 0 CHECK (sent_chars >= 0),
+    file_id UUID NULL UNIQUE,
+    saved_file_id UUID NULL,
+    started_by INT NULL REFERENCES users(id) ON DELETE SET NULL,
+    checked_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ NULL,
+    CHECK ((status = 'failed') = (error_code IS NOT NULL)),
+    CHECK (sent_chars <= char_count)
+  );
+  -- A video's translations by language and age, the id last, so one backward scan
+  -- finds a language's newest.
+  CREATE INDEX IF NOT EXISTS media_caption_translations_asset_idx ON media_caption_translations (asset_id, language, created_at, id);
+  -- One starting translation per language of a video.
+  CREATE UNIQUE INDEX IF NOT EXISTS media_caption_translations_one_active_idx ON media_caption_translations (asset_id, language) WHERE status IN ('starting');
+  -- Every translation by age, for the day's character sum.
+  CREATE INDEX IF NOT EXISTS media_caption_translations_day_idx ON media_caption_translations (created_at);
   -- A lesson's video: the live one learners get, and the upload it waits for.
   CREATE TABLE IF NOT EXISTS lesson_media (
     lesson_id VARCHAR(120) PRIMARY KEY,

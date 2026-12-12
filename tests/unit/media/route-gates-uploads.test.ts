@@ -3,7 +3,9 @@
 // message, the answer to a failed AWS call, and the JSON body check. A log line still holds a fixed
 // event, the route and an error's name, plus S3's HTTP status for an AWS failure: never a message,
 // which for AWS names the account, buckets and ARNs. Task 5.3b adds Try again's route,
-// auto_captions, and its four codes: auto_captions_off, _active, _limit and _exists.
+// auto_captions, and its four codes: auto_captions_off, _active, _limit and _exists. FB-LANGS (task C3,
+// design 3.6) adds the caption languages' two routes, caption_settings and caption_translate, and their
+// five codes: translation_off, _active, _limit, _exists and _refused.
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import { DeliveryTextError } from "@/lib/media/delivery";
@@ -66,6 +68,17 @@ describe("the upload routes' names", () => {
     expect(isMediaRoute("auto_captions")).toBe(true);
     routeFailure("auto_captions", new Error("x"));
     expect(onlyLine()).toEqual({ event: "media_route_failed", route: "auto_captions", error: "Error" });
+  });
+
+  // FB-LANGS C3 (design 3.6): the settings PUT, .../caption-settings/, and Try again's and Translate again's POST,
+  // .../captions/<language>/translate/, each log under a name of their own.
+  it("knows the caption languages' two routes' names", () => {
+    const names = ["caption_settings", "caption_translate"] as const;
+    expect(names.filter((route) => !isMediaRoute(route))).toEqual([]);
+    for (const route of names) routeFailure(route, new Error("x"));
+    expect(consoleLines().map((line) => JSON.parse(line) as unknown)).toEqual(
+      names.map((route) => ({ event: "media_route_failed", route, error: "Error" })),
+    );
   });
 
   it.each([["upload"], ["UPLOAD_CREATE"], [""], ["toString"], ["constructor"], ["__proto__"], [null], [7], [undefined], [{}]])(
@@ -139,13 +152,24 @@ describe("refusal: the fields a refusal may carry", () => {
     },
   );
 
+  // FB-LANGS C3 adds the caption languages' five (design 3.6, 7.1 and 7.2): translation is switched off, a translation
+  // is running, a cap (3 tries or the day's characters) refuses it, the language has captions a press can't replace or no
+  // captions to translate from, or the source is too long for one day's characters. The area picks its words by the code.
+  it.each(["translation_off", "translation_active", "translation_limit", "translation_exists", "translation_refused"] as const)(
+    "carries the caption languages' code %s alone",
+    async (code) => {
+      expect(await bodyOf(refusal(409, "No.", { code }))).toEqual({ error: "No.", code });
+    },
+  );
+
+  // Changed on purpose (FB-LANGS C3): the list now ends with the caption languages' five codes, in route-gates.ts's order.
   it("lists every code it knows when it refuses one", () => {
     expect(() => refusal(409, "No.", loose<RefusalExtra>({ code: "conflict" }))).toThrow(new TypeError(
       "extra.code must be upload_exists, too_many_uploads, replaced, live, expired, wrong_state, rejected, upload_gone, "
         + "edit_not_available, not_pending, not_retryable, render_in_progress, stale, caption_bad_name, caption_not_utf8, caption_no_cues, "
         + "caption_none_inside, caption_too_many_cues, caption_long_text, caption_too_large, caption_too_many_languages, "
-        + "caption_edited_video, caption_not_uploader, captions_off, auto_captions_off, auto_captions_active, auto_captions_limit "
-        + "or auto_captions_exists",
+        + "caption_edited_video, caption_not_uploader, captions_off, auto_captions_off, auto_captions_active, auto_captions_limit, "
+        + "auto_captions_exists, translation_off, translation_active, translation_limit, translation_exists or translation_refused",
     ));
   });
 

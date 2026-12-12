@@ -21,6 +21,8 @@ import {
   S3_CLIENT_RULE,
   S3_MIN_PART_BYTES,
   SETTINGS_RULE,
+  TRANSLATE_REGION,
+  TRANSLATE_REGION_RULE,
   UUID_RULE,
 } from "@/lib/media/rules";
 import {
@@ -67,6 +69,14 @@ describe("the Regions", () => {
 
   it("say which Regions are allowed, in the order of the list", () => {
     expect(REGION_RULE).toBe("must be us-east-1, us-east-2, us-west-1 or us-west-2");
+  });
+
+  // Caption text goes to Amazon Translate in this one Region alone (FB-LANGS, design 3.5): the
+  // settings read translation as off beside any other, and the client refuses any other.
+  it("hold Amazon Translate's one Region, us-east-2, which is one of them", () => {
+    expect(TRANSLATE_REGION).toBe("us-east-2");
+    expect(MEDIA_REGIONS).toContain(TRANSLATE_REGION);
+    expect(isMediaRegion(TRANSLATE_REGION)).toBe(true);
   });
 });
 
@@ -132,6 +142,7 @@ describe("the rule texts", () => {
     [CONTAINER_RULE, "must be webm, mp4, mov or mkv"],
     [S3_CLIENT_RULE, "must be an S3Client from createS3Client"],
     [UUID_RULE, "must be a lowercase UUID"],
+    [TRANSLATE_REGION_RULE, "must be us-east-2"],
   ])("read %j", (text, expected) => {
     expect(text).toBe(expected);
   });

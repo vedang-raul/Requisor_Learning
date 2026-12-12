@@ -20,14 +20,23 @@
 // design's T10): once any reconcile is done, and before the caption step, which hears the copy, a
 // read queues the copy and sends its job (copy-jobs.ts), logged by the error's name when that fails;
 // a later read follows the copy as it follows a new version, and every read says whether Edit video
-// waits for it (editWaits).
+// waits for it (editWaits). Board row FB-LANGS (task C2, design 3.6): with captions auto, each listed file a
+// translation made carries its mark, whatever translation's switch says, and while translation is on the
+// caption part says how the caption languages stand: the translation step decides from the read's own data
+// before the answer and schedules its work with after(), so the answer waits for no S3 read and no locked
+// transaction. A damaged settings or translation row costs only these new keys, never the list.
 import type { RenderStatus } from "@/lib/media/types";
 import { requireAccess } from "@/lib/server/access";
 import { canManageAsset, canManageLessonMedia } from "@/lib/server/media/authorization";
-import { latestCaptionJob } from "@/lib/server/media/caption-jobs";
-import { listCaptions, type CaptionSource } from "@/lib/server/media/caption-records";
+import { latestCaptionJob, type CaptionJobRecord } from "@/lib/server/media/caption-jobs";
+import {
+  captionLanguagesBody, translationMarkBody, type CaptionLanguagesBody, type HeldFile, type TranslationMarkBody,
+} from "@/lib/server/media/caption-language-state";
+import { translationMarks, type TranslationMark } from "@/lib/server/media/caption-lineage";
+import { listCaptions, type CaptionRecord, type CaptionSource } from "@/lib/server/media/caption-records";
 import { autoCaptionsBody, reconcileCaptions, type AutoCaptionsBody } from "@/lib/server/media/caption-reconcile";
 import { captionBoundMs } from "@/lib/server/media/caption-text";
+import { translationStep, type StepVideo } from "@/lib/server/media/caption-translate-step";
 import { startCopy } from "@/lib/server/media/copy-jobs";
 import { isLessonId } from "@/lib/server/media/fields";
 import {
@@ -73,6 +82,12 @@ type CaptionEntry = {
   readonly revision: string;
   /** Where the file came from: a tutor's upload, or automatic captions; an upload or an editor save makes it the tutor's (Q5). */
   readonly source: CaptionSource;
+  /**
+   * A translation's mark (FB-LANGS design 3.2), on a file a translation made (class 1) or the tutor then saved from it
+   * in the editor (class 2), whenever captions are auto, so a translated row never shows the automatic captions'
+   * words. Left out for any other file, and when the marks can't be read.
+   */
+  readonly translation?: TranslationMarkBody;
 };
 
 /**
@@ -101,6 +116,12 @@ type CaptionPart = {
    * not auto, when captions is null, and when the job read fails, which costs only this part.
    */
   readonly autoCaptions: AutoCaptionsBody | null;
+  /**
+   * The caption languages (FB-LANGS design 3.6), only with the list, while translation is on, the job read and the
+   * marks having read: what the translation step does right after this answer. Left out otherwise, and when a
+   * damaged settings or translation row stops the step, so the Captions area shows today's.
+   */
+  readonly captionLanguages?: CaptionLanguagesBody;
 };
 
 /**
@@ -233,48 +254,106 @@ async function autoCaptionStep(settings: MediaSettings, live: LiveVideoState | n
 }
 
 const NO_CAPTION_PART: CaptionPart = Object.freeze({ captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null });
+const NO_MARKS: ReadonlyMap<string, TranslationMark> = new Map();
+
+/** A listed caption file and its revision for the current render. */
+type ListedFile = { readonly record: CaptionRecord; readonly revision: string };
+/** The newest automatic-captions job, read, and the automatic part built from it. */
+type JobRead = { readonly job: CaptionJobRecord | null; readonly autoCaptions: AutoCaptionsBody };
 
 // The live video's caption part (5.2s; 5.1f), once any reconcile is done: only for a ready video
 // with a current render while captions are on, and otherwise no query runs. Each revision is built
 // from the current render, the one the PUT builds it from through getLiveMedia, never the newest
 // render, which is an edit's while one renders. The length comes from the same column and the
 // same function as the PUT's bound. canEdit is the caller's canManageAsset, read once already.
+// With captions auto, the list is followed by the newest job, the files' marks and then, from the
+// same data, the translation step (FB-LANGS C2), each in its own try. The step runs only once the job
+// and the marks have read, since the caption languages are built from both.
 async function captionPart(settings: MediaSettings, live: LiveVideoState | null, canEdit: boolean): Promise<CaptionPart> {
   if (settings.media.captions === "off" || live === null || live.status !== "ready" || live.currentRenderId === null) return NO_CAPTION_PART;
-  const captions = await captionEntries(live.assetId, live.currentRenderId);
-  if (captions === null) return NO_CAPTION_PART;
-  return {
-    captions,
-    captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs),
-    canChangeCaptions: canEdit,
-    autoCaptions: settings.media.captions === "auto" ? await autoCaptionsFor(live.assetId, canEdit, captions) : null,
+  const renderId = live.currentRenderId;
+  const files = await listedFiles(live.assetId, renderId);
+  if (files === null) return NO_CAPTION_PART;
+  const shared = { captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs), canChangeCaptions: canEdit };
+  if (settings.media.captions !== "auto") return { captions: files.map((file) => captionEntry(file, null)), ...shared, autoCaptions: null };
+  const records = files.map((file) => file.record);
+  const job = await newestJob(live.assetId, canEdit, records);
+  const held: readonly HeldFile[] = records.map(({ language, fileId }) => ({ language, fileId }));
+  const marks = await marksOf(live.assetId, records);
+  const captions = files.map((file) => captionEntry(file, markOf(marks, file.record, held)));
+  const part: CaptionPart = { captions, ...shared, autoCaptions: job === null ? null : job.autoCaptions };
+  if (job === null || marks === null) return part;
+  const video: StepVideo = {
+    assetId: live.assetId, status: live.status, currentRenderId: renderId, captions: held, jobStatus: job.job?.status ?? null,
   };
+  const languages = await captionLanguagesFor(video, canEdit);
+  return languages === null ? part : { ...part, captionLanguages: languages };
 }
 
 // The newest automatic-captions job as the Captions area reads it, in its own try: a damaged job row costs
-// the automatic part, never the list, and is logged by the error's name alone. The list's languages tell
-// Try again apart from a video whose English is already there, which the POST would refuse.
-async function autoCaptionsFor(assetId: string, canChangeCaptions: boolean, captions: readonly CaptionEntry[]): Promise<AutoCaptionsBody | null> {
+// the automatic part and the caption languages, never the list, and is logged by the error's name alone.
+// The list's languages tell Try again apart from a video whose English is already there, which the POST
+// would refuse.
+async function newestJob(assetId: string, canChangeCaptions: boolean, records: readonly CaptionRecord[]): Promise<JobRead | null> {
   try {
-    return autoCaptionsBody(await latestCaptionJob(assetId), canChangeCaptions, captions.map((entry) => entry.language));
+    const job = await latestCaptionJob(assetId);
+    return { job, autoCaptions: autoCaptionsBody(job, canChangeCaptions, records.map((record) => record.language)) };
   } catch (error) {
     console.error(JSON.stringify({ event: "media_caption_job_read_failed", route: ROUTE, error: errorNameOf(error) }));
     return null;
   }
 }
 
-// The live video's caption files, or null when the list fails, as a damaged row makes it: logged
-// by the error's name alone, with no id.
-async function captionEntries(assetId: string, renderId: string): Promise<readonly CaptionEntry[] | null> {
+// The marks of the listed files (FB-LANGS design 3.2): one statement per read, none for an empty list,
+// whatever translation's switch says, in its own try. A damaged translation row costs the marks and the
+// caption languages, never the list, and is logged by the error's name alone. Null when the read fails.
+async function marksOf(assetId: string, records: readonly CaptionRecord[]): Promise<ReadonlyMap<string, TranslationMark> | null> {
+  if (records.length === 0) return NO_MARKS;
+  try {
+    return await translationMarks(assetId);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_translation_marks_failed", route: ROUTE, error: errorNameOf(error) }));
+    return null;
+  }
+}
+
+/** A listed file's mark as the browser reads it, or null for a file no translation made (or with no marks read). */
+function markOf(marks: ReadonlyMap<string, TranslationMark> | null, record: CaptionRecord, held: readonly HeldFile[]): TranslationMarkBody | null {
+  const mark = marks?.get(record.fileId);
+  return mark === undefined ? null : translationMarkBody(mark, held);
+}
+
+// The caption languages (FB-LANGS design 3.6): the translation step decides from the read's own data by the
+// precedence, schedules its work with after() and gives each language's state, so the part shows what it does
+// next; null, reading nothing, while translation is off. In its own try: a damaged settings or translation row
+// costs only this part, never the list, and is logged by the error's name alone.
+async function captionLanguagesFor(video: StepVideo, canChangeCaptions: boolean): Promise<CaptionLanguagesBody | null> {
+  try {
+    const view = await translationStep(video);
+    return view === null ? null : captionLanguagesBody(view, canChangeCaptions);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_caption_languages_failed", route: ROUTE, error: errorNameOf(error) }));
+    return null;
+  }
+}
+
+// The live video's caption files with their revisions, or null when the list fails, as a damaged row
+// makes it: logged by the error's name alone, with no id.
+async function listedFiles(assetId: string, renderId: string): Promise<readonly ListedFile[] | null> {
   try {
     const records = await listCaptions(assetId);
-    return records.map(({ language, label, cueCount, updatedAt, fileId, source }) => ({
-      language, label, cueCount, updatedAt, revision: captionVersion(fileId, renderId), source,
-    }));
+    return records.map((record) => ({ record, revision: captionVersion(record.fileId, renderId) }));
   } catch (error) {
     console.error(JSON.stringify({ event: "media_captions_list_failed", route: ROUTE, error: errorNameOf(error) }));
     return null;
   }
+}
+
+// One file as its managers see it: never its file id or uploader; its mark when a translation made it.
+function captionEntry({ record, revision }: ListedFile, mark: TranslationMarkBody | null): CaptionEntry {
+  const { language, label, cueCount, updatedAt, source } = record;
+  const entry = { language, label, cueCount, updatedAt, revision, source };
+  return mark === null ? entry : { ...entry, translation: mark };
 }
 
 // Own keys only, so a stored code such as "constructor" finds no message.
@@ -290,13 +369,16 @@ function statusBody(state: LessonMediaState, userId: number, canEdit: boolean, c
   };
 }
 
-// No error text for an edit: the browser words a failed new version itself.
-function liveBody(live: LiveVideoState, canEdit: boolean, { captions, captionLengthMs, canChangeCaptions, autoCaptions }: CaptionPart): LiveBody {
+// No error text for an edit: the browser words a failed new version itself. The caption languages go last,
+// and only when the part has them, so an answer without them is today's, key for key.
+function liveBody(live: LiveVideoState, canEdit: boolean, part: CaptionPart): LiveBody {
   const { status, source, fileName, durationMs, assetId, newVersion, edited } = live;
+  const { captions, captionLengthMs, canChangeCaptions, autoCaptions, captionLanguages } = part;
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
     edited, canEdit, editWaits: lacksCopy(live), captions, captionLengthMs, canChangeCaptions, autoCaptions,
+    ...(captionLanguages === undefined ? {} : { captionLanguages }),
   };
 }
 

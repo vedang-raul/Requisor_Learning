@@ -8,8 +8,9 @@ import { join } from "node:path";
 import {
   AUTO_CAPTIONS, CAPTIONS_AREA, CAPTION_DOT, CAPTION_FORM, CARD_BUTTONS, captionCard, captionCountText, captionSizeText, languagesText, madeText,
   nameCountText, nameTooLongText, optionLabel, removeQuestion, removedText, replaceHeading, replacesAllText, rowLabels, savedLines, sentenceName,
-  updatedText, type CaptionCardKey, type RemoveTail,
+  updatedText, TRANSLATE_AGAIN, type CaptionCardKey, type RemoveTail,
 } from "@/lib/captions/caption-words";
+import { CAPTION_LANGUAGE_WORDS } from "@/lib/captions/caption-language-words";
 import { MAX_CAPTION_BYTES, MAX_CAPTION_CUES, MAX_CUE_CHARACTERS } from "@/lib/media/caption-cues";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX } from "@/lib/server/media/fields";
 
@@ -253,6 +254,19 @@ describe("the words that are made", () => {
     expect(tails.map(([tail]) => Object.isFrozen(removeQuestion("English", tail)))).toEqual(tails.map(() => true));
   });
 
+  // Board row FB-LANGS (task D4), L3 b: captions made by machine have no file to upload again, so Remove's question ends by
+  // saying how to bring them back. The sentence is caption-language-words.ts's, passed in by the view, since that module
+  // imports this one; the question around it is C5 a's as approved.
+  it("Remove's message ends with L3 b's tick-again sentence when one is passed in, after C5 a's first sentence", () => {
+    const { tickAgain } = CAPTION_LANGUAGE_WORDS;
+    const question = removeQuestion("Spanish", { uploadAgain: false, auto: null, tickAgain });
+    expect(question).toEqual({
+      title: "Remove the Spanish captions?", message: "Learners who open the lesson from now on won't see them. To bring them back, tick Spanish again.",
+      confirm: "Remove captions", cancel: "Keep the captions", danger: true,
+    });
+    expect(Object.isFrozen(question)).toBe(true);
+  });
+
   it("an option reads its name and code, or its name and added", () => {
     expect(optionLabel("Arabic", "ar", false)).toBe(`Arabic ${DOT} ar`);
     expect(optionLabel("English", "en", true)).toBe(`English ${DOT} added`);
@@ -404,5 +418,38 @@ describe("the automatic captions' words (plan task 5.3d)", () => {
     expect([madeText(642), madeText(1), madeText(1204)]).toEqual([
       "English captions made automatically: 642 captions.", "English captions made automatically: 1 caption.", "English captions made automatically: 1,204 captions.",
     ]);
+  });
+});
+
+// Board row FB-LANGS, task D3: the caption languages' two new cards, each the sign-in pattern of C4 n's second line
+// (mock:1060). A settings change signed out gets U9 (a)'s new words, since no button was pressed; a Translate again
+// signed out names its button, as A3 f's rule names Try again's. Translate again is L4's word, written in this module
+// once, since the caption languages' words module imports this one and reads it from here.
+describe("the caption languages' signed-out cards (board row FB-LANGS, task D3)", () => {
+  const LANGUAGE_CARDS: readonly CardRow[] = [
+    ["settings_signed_out", "amber", false, ["Sign in again in a new tab, then come back and change it again."], []],
+    ["translate_signed_out", "amber", false, ["Sign in again in a new tab, then come back and press Translate again."], []],
+  ];
+
+  it.each(LANGUAGE_CARDS)("each card's words, tone, icon and buttons: %s", (key, tone, lock, lines, actions) => {
+    expect(captionCard(key, ADD)).toEqual({ tone, lock, lines, actions });
+    expect(captionCard(key, { durationMs: null, mode: "replace" })).toEqual({ tone, lock, lines, actions });
+    const card = captionCard(key, ADD);
+    expect([Object.isFrozen(card), Object.isFrozen(card.lines), Object.isFrozen(card.actions)]).toEqual([true, true, true]);
+    expect(card.lines.filter((line) => CURLY_QUOTES.some((quote) => line.includes(quote)))).toEqual([]);
+  });
+
+  it("Translate again's card names the very word the row's button reads", () => {
+    expect(TRANSLATE_AGAIN).toBe("Translate again");
+    expect(CAPTION_LANGUAGE_WORDS.translateAgain).toBe(TRANSLATE_AGAIN);
+    expect(captionCard("translate_signed_out", ADD).lines).toEqual([`Sign in again in a new tab, then come back and press ${TRANSLATE_AGAIN}.`]);
+  });
+
+  it("the other signed-out lines keep their words", () => {
+    const keys: readonly CaptionCardKey[] = ["remove_signed_out", "auto_signed_out"];
+    expect(keys.map((key) => captionCard(key, ADD).lines)).toEqual([
+      ["Sign in again in a new tab, then come back and press Remove."], ["Sign in again in a new tab, then come back and press Try again."],
+    ]);
+    expect(captionCard("signed_out", ADD).lines[1]).toBe("Sign in again in a new tab, then come back and press Upload captions.");
   });
 });

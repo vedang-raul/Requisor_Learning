@@ -17,9 +17,10 @@
 // The captions code has floors of its own (plan Q9, decision 32), set a little under today's
 // numbers so it cannot quietly lose its tests: 98% on each captions helper (src/lib/captions) and
 // on each of the tutor's caption components (src/components/tutor/*caption*.tsx: caption-editor,
-// caption-editor-views, lazy-caption-editor and lesson-captions), except 95% on the components'
-// functions, since caption-editor.tsx's stood at 96.42% on 10 Dec 2026. core-boundary.test.ts pins
-// the four components, so a new caption component joins the floor on purpose, not by its name.
+// caption-editor-views, caption-language-settings, lazy-caption-editor and lesson-captions), except
+// 95% on the components' functions, since caption-editor.tsx's stood at 96.42% on 10 Dec 2026.
+// core-boundary.test.ts pins the five components, so a new caption component joins the floor on
+// purpose, not by its name.
 const base = require("./package.json").jest;
 
 const FLOOR = { branches: 80, functions: 80, lines: 80, statements: 80 };

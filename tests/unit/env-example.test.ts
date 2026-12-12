@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import * as ts from "typescript";
 import { loadMediaConfig, MediaConfigError, type MediaConfigProblem } from "@/lib/media/config";
 import { LECTURE_V1_CLIP_MARGIN_SECONDS } from "@/lib/media/profiles/lecture-v1";
-import { LABEL_RULE, REGION_RULE } from "@/lib/media/rules";
+import { LABEL_RULE, REGION_RULE, TRANSLATE_REGION } from "@/lib/media/rules";
 import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 import { expectedBucketOwner } from "@/lib/server/media/clients";
 import { mediaCspHosts } from "@/lib/server/media/csp-hosts";
@@ -474,6 +474,38 @@ describe(".env.example: what the block says, held to the code", () => {
     // Booleans, so a failure never prints what the comment holds.
     expect([comment.includes("auto does the same for now"), comment.includes("come later")]).toEqual([false, false]);
     expect(comment.includes("nothing uses it")).toBe(false);
+  });
+
+  it("says what MEDIA_CAPTION_TRANSLATE does, when on works, what it needs from AWS and that its cap is per database, as the code reads it (FB-LANGS)", () => {
+    const name = "MEDIA_CAPTION_TRANSLATE";
+    const comment = commentFor(name);
+    const phrases = [
+      "off (the default) or on",
+      `works only with MEDIA_CAPTIONS set to auto and AWS_REGION set to ${TRANSLATE_REGION}`,
+      "otherwise it stays off and the server log says so",
+      `translate:TranslateText in ${TRANSLATE_REGION}`,
+      "counted per database",
+      "AI services opt-out",
+      "Restart the server",
+    ];
+    expect(unsaid(comment, phrases)).toEqual([]);
+    // Its prose names the other settings with "set to", never as NAME=value or NAME: value, which
+    // would read as a setting line that isn't the canonical one. A boolean, so a failure shows no text.
+    expect(SETS_A_SETTING.test(comment)).toBe(false);
+    // Held to the code: on beside auto in Translate's Region is on; beside another mode or Region it
+    // reads as off and nothing is refused; any other value is refused by name.
+    const western: MediaEnv = {
+      AWS_REGION: "us-west-2",
+      MEDIA_KMS_KEY_ARN: String(TEST_MEDIA_ENV.MEDIA_KMS_KEY_ARN).replace(`:${TRANSLATE_REGION}:`, ":us-west-2:"),
+      MEDIACONVERT_QUEUE_ARN: String(TEST_MEDIA_ENV.MEDIACONVERT_QUEUE_ARN).replace(`:${TRANSLATE_REGION}:`, ":us-west-2:"),
+    };
+    const translates = (changes: MediaEnv): boolean => loadMediaConfig({ ...TEST_MEDIA_ENV, ...changes, [name]: "on" }).translateCaptions;
+    expect(TEST_MEDIA_ENV.AWS_REGION).toBe(TRANSLATE_REGION);
+    expect([translates({ MEDIA_CAPTIONS: "auto" }), translates({ MEDIA_CAPTIONS: "upload" }), translates({ ...western, MEDIA_CAPTIONS: "auto" })])
+      .toEqual([true, false, false]);
+    expect(variablesFor({ ...TEST_SETTINGS_ENV, [name]: "on" })).toEqual([]);
+    expect(variablesFor({ ...TEST_SETTINGS_ENV, ...western, MEDIA_CAPTIONS: "auto", [name]: "on" })).toEqual([]);
+    expect(variablesFor({ ...TEST_SETTINGS_ENV, [name]: "true" })).toEqual([name]);
   });
 
   it("says the AWS key or profile is checked only for being set together, as the code checks them", () => {

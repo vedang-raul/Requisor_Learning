@@ -13,7 +13,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAPTION_CUES_MAX, CAPTION_LABEL_MAX, CAPTION_LANGUAGES_MAX, isCaptionLanguage } from "@/lib/server/media/fields";
-import { readAutoCaptions, readLessonStatus, rendersPath, requestLessonStatus, statusPath } from "@/lib/uploads/lesson-status";
+import {
+  readAutoCaptions, readCaptionLanguages, readLanguageTranslation, readLessonStatus, rendersPath, requestLessonStatus, statusPath,
+} from "@/lib/uploads/lesson-status";
 import type { CaptionFile, FetchFn, LessonRead, LessonStatus } from "@/lib/uploads/types";
 
 const LESSON = "intro-course-lesson-1";
@@ -420,6 +422,140 @@ describe("reading the live video's id and its caption part (plan task 5.1g)", ()
     const read = readAutoCaptions(AUTO_FAILED);
     expect([read, read === AUTO_FAILED]).toStrictEqual([{ ...AUTO_FAILED }, false]);
     expect([undefined, null, "failed", { ...AUTO_FAILED, canTryAgain: null }].map((value) => readAutoCaptions(value))).toEqual([null, null, null, null]);
+  });
+});
+
+// Board row FB-LANGS, task D2 (design 3.6): a translated file's mark, and the caption part's languages while translation
+// is on. Both are optional keys: an answer without them reads exactly as before. A mark is part of its entry, so one that
+// doesn't read drops the list as any bad entry does; its from is any caption language tag, and keys it doesn't know are
+// left out, so a language added later (FB-LANGS-MORE) never drops an open tab's list. The languages part is read on its
+// own, as autoCaptions is: one that doesn't read is left out and the list stays.
+describe("reading a translated file's mark and the caption languages (board row FB-LANGS, task D2)", () => {
+  // Spanish's own name, its one letter outside ASCII built from its code, so this file stays ASCII.
+  const SPANISH_NAME = `Espa${String.fromCharCode(0xf1)}ol`;
+  /** Spanish translated by machine from the English, as the route lists it with its mark (design 3.2, class 1). */
+  const MARK = deepFreeze({ from: "en", machine: true, stale: false });
+  const TRANSLATED = deepFreeze({
+    language: "es", label: SPANISH_NAME, cueCount: 642, updatedAt: "2026-12-11T09:00:00.000Z", revision: "00aa11bb22cc33dd", source: "transcribe",
+    translation: MARK,
+  });
+  /** The languages part as the route answers it while translation is on: English spoken, both ticked, Spanish being translated (L2 b). */
+  const TRANSLATING = deepFreeze({ language: "es", state: "translating", due: true, canTryAgain: false, noTries: false });
+  const LANGUAGES = deepFreeze({ spoken: "en", ticked: ["en", "es"], fromSound: true, canChangeSpoken: false, translations: [TRANSLATING] });
+  const MARK_FIELDS = ["from", "machine", "stale"];
+  const LANGUAGES_FIELDS = ["spoken", "ticked", "fromSound", "canChangeSpoken", "translations"];
+  const TRANSLATION_FIELDS = ["language", "state", "due", "canTryAgain", "noTries"];
+  const without = (body: Body, name: string): Body => Object.fromEntries(Object.entries(body).filter(([key]) => key !== name));
+  const withLanguages = (captionLanguages: unknown): Body => answerWith("live.captionLanguages", captionLanguages);
+
+  it("absent keys read as today: no mark on any file and no languages part, not even an undefined one", () => {
+    for (const body of [ANSWER, withPart({ captions: [ENGLISH, SPANISH], captionLengthMs: 754_000, canChangeCaptions: true, autoCaptions: AUTO_FAILED })]) {
+      const live = readLessonStatus(body)?.live;
+      expect(live?.captions?.map((entry) => Object.keys(entry))).toEqual([ENTRY_FIELDS, ENTRY_FIELDS]);
+      expect(Object.keys(live ?? {})).toEqual([...FIELDS.live, ...CAPTION_FIELDS]);
+    }
+    // A mark the body holds as undefined, which JSON can't carry, is no mark either.
+    const unmarked = readLessonStatus(answerWith("live.captions", [ENGLISH, { ...TRANSLATED, translation: undefined }]))?.live?.captions;
+    expect(unmarked).toStrictEqual([{ ...ENGLISH }, without(TRANSLATED, "translation")]);
+  });
+
+  it("keeps a mark whose from is any caption language tag, as a new object with its three keys after the file's own", () => {
+    const tags = ["en", "es", "fr", "es-419", "zh-Hant-TW"];
+    const flags = [[true, false], [false, false], [true, true], [false, true]] as const;
+    for (const from of tags) {
+      for (const [machine, stale] of flags) {
+        const sent = { ...TRANSLATED, translation: { from, machine, stale } };
+        const read = readLessonStatus(answerWith("live.captions", [ENGLISH, sent]))?.live?.captions;
+        expect(read).toStrictEqual([{ ...ENGLISH }, { ...TRANSLATED, translation: { from, machine, stale } }]);
+        expect([Object.keys(read?.[1] ?? {}), read?.[1] === sent, read?.[1]?.translation === sent.translation]).toEqual([[...ENTRY_FIELDS, "translation"], false, false]);
+      }
+    }
+    // Keys the mark doesn't know, such as the server's own ids or a field a later round adds, are left out, never refused.
+    const extra = { ...MARK, fileId: "5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f", savedFileId: null, attempt: 3, to: "es" };
+    const read = readLessonStatus(answerWith("live.captions", [ENGLISH, { ...TRANSLATED, translation: extra }]))?.live?.captions;
+    expect(read).toStrictEqual([{ ...ENGLISH }, { ...TRANSLATED }]);
+    expect(Object.keys(read?.[1]?.translation ?? {})).toEqual(MARK_FIELDS);
+  });
+
+  it("drops the list, as any entry that doesn't read does, when a mark doesn't read", () => {
+    const marks: readonly unknown[] = [
+      null, "en", 7, true, [], [MARK], {}, ...MARK_FIELDS.map((name) => without(MARK, name)),
+      ...["EN", "english", "", "en_US", " en", 7, null].map((from) => ({ ...MARK, from })),
+      ...["true", 1, 0, null].map((machine) => ({ ...MARK, machine })),
+      ...["false", 0, 1, null, undefined].map((stale) => ({ ...MARK, stale })),
+    ];
+    const bodies = marks.map((translation) => answerWith("live.captions", [ENGLISH, { ...TRANSLATED, translation }]));
+    expect(bodies.map((body) => readLessonStatus(body))).toStrictEqual(bodies.map(() => DROPPED));
+  });
+
+  it("keeps the caption languages, as new objects with only their keys, after autoCaptions", () => {
+    const part = { captions: [ENGLISH, TRANSLATED], captionLengthMs: 754_000, canChangeCaptions: true, autoCaptions: null };
+    const live = readLessonStatus(withPart({ ...part, captionLanguages: LANGUAGES }))?.live;
+    expect(live).toStrictEqual({
+      ...VIDEO, ...part, captions: [{ ...ENGLISH }, { ...TRANSLATED }], captionLanguages: { ...LANGUAGES, ticked: ["en", "es"], translations: [{ ...TRANSLATING }] },
+    });
+    expect(Object.keys(live ?? {}).slice(-2)).toEqual(["autoCaptions", "captionLanguages"]);
+    const read = live?.captionLanguages;
+    expect([read === LANGUAGES, read?.ticked === LANGUAGES.ticked, read?.translations === LANGUAGES.translations, read?.translations[0] === TRANSLATING])
+      .toEqual([false, false, false, false]);
+    // Keys the part or a language doesn't know are left out.
+    const extra = { ...LANGUAGES, due: ["es"], spokenRemoved: false, translations: [{ ...TRANSLATING, attemptId: "c8679fca", charCount: 9000 }] };
+    const kept = readLessonStatus(withLanguages(extra))?.live?.captionLanguages;
+    expect([Object.keys(kept ?? {}), Object.keys(kept?.translations[0] ?? {})]).toEqual([LANGUAGES_FIELDS, TRANSLATION_FIELDS]);
+    // Each state the route words a language in, each flag either way, only the spoken language ticked, and Spanish spoken.
+    const parts: readonly Body[] = [
+      ...["none", "waiting", "translating", "failed"].map((state) => ({ ...LANGUAGES, translations: [{ ...TRANSLATING, state }] })),
+      { ...LANGUAGES, translations: [{ ...TRANSLATING, state: "failed", due: false, canTryAgain: true }] },
+      { ...LANGUAGES, translations: [{ ...TRANSLATING, state: "failed", due: true, noTries: true }] },
+      { ...LANGUAGES, fromSound: false, canChangeSpoken: true },
+      { ...LANGUAGES, ticked: ["en"], translations: [] },
+      { ...LANGUAGES, spoken: "es", ticked: ["es", "en"], translations: [{ ...TRANSLATING, language: "en" }] },
+    ];
+    expect(parts.map((sent) => readLessonStatus(withLanguages(sent))?.live?.captionLanguages)).toStrictEqual(parts);
+  });
+
+  it("leaves out a languages part that doesn't read, and keeps the list", () => {
+    const eleven = Array.from({ length: CAPTION_LANGUAGES_MAX + 1 }, (_, index) => (index % 2 === 0 ? "en" : "es"));
+    const entry = (over: Body): Body => ({ ...LANGUAGES, translations: [{ ...TRANSLATING, ...over }] });
+    const values: readonly unknown[] = [
+      "en", 7, true, [], [LANGUAGES], {}, ...LANGUAGES_FIELDS.map((name) => without(LANGUAGES, name)),
+      // An unknown state, or a due, canTryAgain or noTries that isn't true or false.
+      ...["made", "TRANSLATING", "", "held", null].map((state) => entry({ state })),
+      ...["due", "canTryAgain", "noTries"].flatMap((name) => ["true", 1, null].map((value) => entry({ [name]: value }))),
+      ...TRANSLATION_FIELDS.map((name) => ({ ...LANGUAGES, translations: [without(TRANSLATING, name)] })),
+      // A ticked list without the spoken language, or over 10 entries.
+      { ...LANGUAGES, ticked: ["es"] }, { ...LANGUAGES, ticked: [] }, { ...LANGUAGES, ticked: eleven },
+      // A language outside en and es, wherever it is.
+      { ...LANGUAGES, spoken: "fr", ticked: ["fr", "es"] }, { ...LANGUAGES, ticked: ["en", "fr"], translations: [{ ...TRANSLATING, language: "fr" }] },
+      ...["fr", "es-419", "EN", "auto", "constructor", "__proto__", 7].map((language) => entry({ language })),
+      ...["EN", "es-419", "auto", "constructor", null].map((spoken) => ({ ...LANGUAGES, spoken })),
+      // Whatever else the route never sends: flags that aren't true or false, a list that isn't one, a language twice,
+      // and translations that aren't exactly the ticked languages but the spoken one.
+      ...["true", 1, null].flatMap((value) => [{ ...LANGUAGES, fromSound: value }, { ...LANGUAGES, canChangeSpoken: value }]),
+      { ...LANGUAGES, ticked: "en,es" }, { ...LANGUAGES, translations: TRANSLATING }, { ...LANGUAGES, ticked: ["en", "es", "es"] },
+      { ...LANGUAGES, translations: [] }, { ...LANGUAGES, translations: [TRANSLATING, TRANSLATING] }, { ...LANGUAGES, translations: [null] },
+      { ...LANGUAGES, ticked: ["en"] }, { ...LANGUAGES, translations: [TRANSLATING, { ...TRANSLATING, language: "en" }] },
+      { ...LANGUAGES, translations: [{ ...TRANSLATING, language: "en" }] },
+    ];
+    const bodies = [...values.map(withLanguages), withLanguages(null)];
+    expect(bodies.map((body) => readLessonStatus(body)?.live)).toStrictEqual(bodies.map(() => ({ ...ANSWER.live })));
+  });
+
+  it("a list that doesn't read drops the languages part with it", () => {
+    const bodies = [
+      { ...ANSWER, live: { ...ANSWER.live, captions: [null], captionLanguages: LANGUAGES } },
+      { ...ANSWER, live: { ...ANSWER.live, captions: null, captionLanguages: LANGUAGES } },
+      { ...ANSWER, live: { ...ANSWER.live, captions: [ENGLISH, { ...TRANSLATED, translation: { ...MARK, stale: "no" } }], captionLanguages: LANGUAGES } },
+    ];
+    expect(bodies.map((body) => readLessonStatus(body))).toStrictEqual([DROPPED, DROPPED, DROPPED]);
+  });
+
+  it("readCaptionLanguages and readLanguageTranslation read their shapes alone, as the settings and translate answers will be read", () => {
+    const part = readCaptionLanguages(LANGUAGES);
+    const entry = readLanguageTranslation(TRANSLATING);
+    expect([part, part === LANGUAGES, entry, entry === TRANSLATING]).toStrictEqual([{ ...LANGUAGES, translations: [{ ...TRANSLATING }] }, false, { ...TRANSLATING }, false]);
+    expect([undefined, null, "en", { ...LANGUAGES, ticked: ["es"] }].map((value) => readCaptionLanguages(value))).toEqual([null, null, null, null]);
+    expect([undefined, null, "es", { ...TRANSLATING, state: "made" }].map((value) => readLanguageTranslation(value))).toEqual([null, null, null, null]);
   });
 });
 

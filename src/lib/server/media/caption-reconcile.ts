@@ -121,9 +121,11 @@ export async function reconcileCaptions(target: CaptionTarget): Promise<Reconcil
 
 // The row first, so a crash after the Start leaves a row that the next read starts again: its unique
 // name makes that Start a ConflictException, which reads as started. createCaptionJob checks English
-// itself, in its locked transaction, and leaves the skipped row there (the owner's rule).
+// itself, in its locked transaction, and leaves the skipped row there (the owner's rule). With
+// translation on, a starting row comes with the video's caption languages' defaults (FB-LANGS C5), and
+// the skipped row with none (RS-1).
 async function firstJob(cfg: MediaConfig, assetId: string): Promise<ReconcileResult> {
-  const made = await createCaptionJob({ assetId, startedBy: null });
+  const made = await createCaptionJob({ assetId, startedBy: null, writeDefaults: cfg.translateCaptions });
   return made.kind === "created" ? started(cfg, made.job) : UNCHANGED;
 }
 

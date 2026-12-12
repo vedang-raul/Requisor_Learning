@@ -1,9 +1,11 @@
+import { isAutoLanguage } from "@/lib/media/auto-languages";
 import { isUuid } from "@/lib/media/keys";
 import { isAssetStatus, isRenderStatus } from "@/lib/media/state";
 import type { UploadSource } from "@/lib/media/types";
 import { retryAfterMsOf } from "@/lib/media/upload-answers";
 import type {
-  AutoCaptions, AutoCaptionState, CaptionFile, CaptionPart, CaptionSource, FetchFn, LessonRead, LessonStatus, LiveVideo, NewVersion, PendingUpload,
+  AutoCaptions, AutoCaptionState, CaptionFile, CaptionLanguages, CaptionLanguageState, CaptionLanguageTranslation, CaptionPart, CaptionSource,
+  CaptionTranslation, FetchFn, LessonRead, LessonStatus, LiveVideo, NewVersion, PendingUpload,
 } from "@/lib/uploads/types";
 
 // Reads a lesson's status for the uploads provider (plan task 3.2a, decision 7): the route
@@ -13,7 +15,8 @@ import type {
 // live part keeps the video's id and its caption part (plan task 5.1g), and its new version, edited
 // and canEdit (plan task E2d). A caption part that doesn't read is dropped alone, never the status.
 // 5.3d adds each caption file's source and the automatic captions' part. The TK design's T13 adds editWaits, kept only
-// when the route says true (D14): anything else reads as today, never as a refused status.
+// when the route says true (D14): anything else reads as today, never as a refused status. Board row FB-LANGS (task
+// D2) adds a translated file's mark, part of its entry, and the caption languages, read on their own: both optional.
 // Beside the status path, the renders route's, for Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
@@ -79,12 +82,62 @@ export function readAutoCaptions(value: unknown): AutoCaptions | null {
   return { state, language, canTryAgain };
 }
 
-/** One entry of the route's list as a new object with only its six keys, or null when the route wouldn't write it. */
+const CAPTION_LANGUAGE_STATES: ReadonlySet<string> = new Set(["none", "waiting", "translating", "failed"]);
+const isCaptionLanguageState = (value: unknown): value is CaptionLanguageState => typeof value === "string" && CAPTION_LANGUAGE_STATES.has(value);
+
+/**
+ * A translated file's mark (FB-LANGS): a new object with its three keys, or null. from is any caption language tag, and
+ * any other key is left out, so a language a later round adds never drops an open tab's list.
+ */
+function translationOf(value: unknown): CaptionTranslation | null {
+  if (!isFields(value)) return null;
+  const { from, machine, stale } = value;
+  return isCaptionLanguage(from) && isFlag(machine) && isFlag(stale) ? { from, machine, stale } : null;
+}
+
+/**
+ * One translation of the route's caption languages, or the translate route's answer's (FB-LANGS, task D5): a new object
+ * with its five keys, or null.
+ */
+export function readLanguageTranslation(value: unknown): CaptionLanguageTranslation | null {
+  if (!isFields(value)) return null;
+  const { language, state, due, canTryAgain, noTries } = value;
+  if (!isAutoLanguage(language) || !isCaptionLanguageState(state)) return null;
+  return isFlag(due) && isFlag(canTryAgain) && isFlag(noTries) ? { language, state, due, canTryAgain, noTries } : null;
+}
+
+/**
+ * The route's caption languages, or the settings route's answer's (FB-LANGS, task D5): a new object, or null when the
+ * route wouldn't write it. The spoken language and each ticked one are automatic languages (en, es), the ticked ones at
+ * most 10, none twice, the spoken one among them; translations are one each for the other ticked languages.
+ */
+export function readCaptionLanguages(value: unknown): CaptionLanguages | null {
+  if (!isFields(value)) return null;
+  const { spoken, ticked, fromSound, canChangeSpoken, translations } = value;
+  if (!isAutoLanguage(spoken) || !isFlag(fromSound) || !isFlag(canChangeSpoken) || !Array.isArray(translations)) return null;
+  if (!Array.isArray(ticked) || ticked.length > CAPTION_LANGUAGES_MAX || !ticked.every(isAutoLanguage)) return null;
+  const targets = ticked.filter((language) => language !== spoken);
+  if (new Set(ticked).size !== ticked.length || targets.length !== ticked.length - 1) return null;
+  const read = translations.map(readLanguageTranslation).filter((entry): entry is CaptionLanguageTranslation => entry !== null);
+  const languages = new Set(read.map((entry) => entry.language));
+  // Each entry reads, and there are as many as targets, each target among them: so exactly the targets, none twice.
+  if (read.length !== translations.length || read.length !== targets.length) return null;
+  return targets.every((language) => languages.has(language)) ? { spoken, ticked: [...ticked], fromSound, canChangeSpoken, translations: read } : null;
+}
+
+/**
+ * One entry of the route's list as a new object with only its six keys, and its mark when it has one (FB-LANGS), or null
+ * when the route wouldn't write it. A mark that doesn't read is an entry that doesn't read.
+ */
 function captionFileOf(entry: unknown): CaptionFile | null {
   if (!isFields(entry)) return null;
-  const { language, label, cueCount, updatedAt, revision, source } = entry;
+  const { language, label, cueCount, updatedAt, revision, source, translation } = entry;
   if (!isCaptionLanguage(language) || !isCaptionLabel(label) || !isCueCount(cueCount) || !isIsoTime(updatedAt) || !isRevision(revision)) return null;
-  return isCaptionSource(source) ? { language, label, cueCount, updatedAt, revision, source } : null;
+  if (!isCaptionSource(source)) return null;
+  const file = { language, label, cueCount, updatedAt, revision, source };
+  if (translation === undefined) return file;
+  const mark = translationOf(translation);
+  return mark === null ? null : { ...file, translation: mark };
 }
 
 /**
@@ -95,20 +148,23 @@ function captionFileOf(entry: unknown): CaptionFile | null {
  * captions area takes as the safe side: nothing shown without a length, no buttons without the flag. A
  * drift between the route and this reader then costs the captions area, never the Upload video tab.
  * autoCaptions is read on its own: one that doesn't read is null and never drops the list; a list that doesn't
- * read drops it with the rest.
+ * read drops it with the rest. The caption languages (FB-LANGS) are read on their own too, and kept only when they
+ * read: otherwise, and with no list, the part has no such key, so the area shows today's.
  */
 function captionPartOf(live: Fields): CaptionPart {
-  const { captions, captionLengthMs, canChangeCaptions, autoCaptions } = live;
+  const { captions, captionLengthMs, canChangeCaptions, autoCaptions, captionLanguages } = live;
   if (!Array.isArray(captions) || captions.length > CAPTION_LANGUAGES_MAX) return NO_CAPTION_PART;
   const read = captions.map(captionFileOf).filter((file): file is CaptionFile => file !== null);
   const languages = new Set(read.map((file) => file.language));
   if (read.length !== captions.length || languages.size !== read.length) return NO_CAPTION_PART;
-  return {
+  const part: CaptionPart = {
     captions: read,
     captionLengthMs: isCaptionLength(captionLengthMs) ? captionLengthMs : null,
     canChangeCaptions: isFlag(canChangeCaptions) ? canChangeCaptions : null,
     autoCaptions: readAutoCaptions(autoCaptions),
   };
+  const ticks = readCaptionLanguages(captionLanguages);
+  return ticks === null ? part : { ...part, captionLanguages: ticks };
 }
 
 function lessonOf(value: unknown): LessonStatus["lesson"] | null {

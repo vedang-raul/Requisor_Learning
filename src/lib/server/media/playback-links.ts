@@ -1,11 +1,12 @@
 // What the playback routes hand out and check (plan task 2.9; ARCHITECTURE.md 8.4): the URLs of
 // a token's playlists and key, of a lesson's poster and of its caption tracks (task 5.1c), the
-// version, edit and caption version values a session carries, whether the live video is still the
-// one a token was issued for, and which poster key may be signed.
+// version, edit and caption version values a session carries, the name it lists for a caption
+// track (FB-LANGS C4), whether the live video is still the one a token was issued for, and which
+// poster key may be signed.
 import { createHash } from "node:crypto";
 import { postersPrefix } from "@/lib/media/keys";
 import type { MediaConfig } from "@/lib/media/types";
-import { isCaptionLanguage, lessonIdOf, uuidOf } from "./fields";
+import { CAPTION_LABEL_MAX, cleanCaptionLabel, isCaptionLanguage, lessonIdOf, uuidOf } from "./fields";
 import type { LiveMedia } from "./lesson-media";
 import type { PlaybackClaims } from "./playback-token";
 
@@ -21,6 +22,8 @@ const MAX_TOKEN_LENGTH = 1024;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 // A caption version as captionVersion writes it: the start of a SHA-256 hex digest, in lowercase.
 const CAPTION_VERSION = /^[0-9a-f]{16}$/;
+// What a session adds to the name of a machine translation's own caption file (FB-LANGS design 3.8).
+const TRANSLATED_MARK = " (translated)";
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === "object" && value !== null;
 
@@ -96,6 +99,22 @@ export function captionPath(lessonId: string, language: string, version: string)
     throw new TypeError("version must be 16 lowercase hex characters, as captionVersion writes it");
   }
   return `/api/media/lessons/${id}/captions/${language}/?v=${version}`;
+}
+
+/**
+ * The name a session lists for a caption track (FB-LANGS design 3.8, decision 13): a machine translation's own
+ * file (class 1, design 3.2) gains " (translated)" while the whole stays within the 40 characters that
+ * media_captions.label and the player count, by code point; any other file, and a name the mark would take
+ * past 40, keeps its stored name, so the player never drops the list (playback-session.ts). Built for each
+ * session and never stored: the caption editor's save sends the stored name back.
+ */
+export function captionLabel(label: string, machine: boolean): string {
+  if (typeof label !== "string" || cleanCaptionLabel(label) !== label) {
+    throw new TypeError(`label must be a caption name as cleanCaptionLabel leaves it: 1 to ${CAPTION_LABEL_MAX} characters`);
+  }
+  if (typeof machine !== "boolean") throw new TypeError("machine must be true or false");
+  const marked = `${label}${TRANSLATED_MARK}`;
+  return machine && Array.from(marked).length <= CAPTION_LABEL_MAX ? marked : label;
 }
 
 /**

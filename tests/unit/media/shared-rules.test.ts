@@ -24,10 +24,12 @@ import {
   S3_CLIENT_RULE,
   S3_MIN_PART_BYTES,
   SETTINGS_RULE,
+  TRANSLATE_REGION_RULE,
   UUID_RULE,
 } from "@/lib/media/rules";
 import { bucketOrigin, createS3Client } from "@/lib/media/s3-client";
 import { matchesDeclared } from "@/lib/media/sniff";
+import { createTranslateClient } from "@/lib/media/translate";
 import type { Container, MediaConfig, MediaEnv } from "@/lib/media/types";
 import { createUpload, signPartUrls } from "@/lib/media/uploads";
 import { TEST_MEDIA_CONFIG, TEST_MEDIA_ENV } from "./fixtures/config";
@@ -48,7 +50,12 @@ const ROOT = resolve(__dirname, "..", "..", "..");
 const CORE = join(ROOT, "src", "lib", "media");
 const RULES_FILE = join(CORE, "rules.ts");
 const REGION_NAMES: readonly string[] = MEDIA_REGIONS;
-const RULE_TEXTS = Object.values(rules).filter((value): value is string => typeof value === "string");
+// Changed on purpose (FB-LANGS B2): TRANSLATE_REGION is the first string export of rules.ts that is a
+// Region name. A Region name is checked as one below, where a type such as the MediaRegion union may
+// name it; read as a rule text too, it would refuse types.ts's union and report a restated Region
+// twice. No Region name was a rule text before it, so the scan stays exactly as strict as it was.
+const RULE_TEXTS = Object.values(rules)
+  .filter((value): value is string => typeof value === "string" && !REGION_NAMES.includes(value));
 
 const parse = (fileName: string, text: string): ts.SourceFile =>
   ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
@@ -150,6 +157,9 @@ describe("every module says a shared rule in the shared words", () => {
     ["createS3Client", () => createS3Client(withSettings({ region: "eu-west-1" })), `region ${REGION_RULE}`],
     ["createMediaConvertClient", () => createMediaConvertClient(loose<MediaConfig>(null)), `cfg ${SETTINGS_RULE}`],
     ["createMediaConvertClient", () => createMediaConvertClient(withSettings({ region: "eu-west-1" })), `region ${REGION_RULE}`],
+    // FB-LANGS B5: the Translate client takes one Region alone, and says so in rules.ts's words.
+    ["createTranslateClient", () => createTranslateClient(loose<MediaConfig>(null)), `cfg ${SETTINGS_RULE}`],
+    ["createTranslateClient", () => createTranslateClient(withSettings({ region: "us-west-2" })), `region ${TRANSLATE_REGION_RULE}`],
     ["assetPrefix", () => assetPrefix({ keyPrefix: "Dev/" }, ASSET), `keyPrefix must be empty, or ${KEY_PREFIX_FORM}`],
     ["assetPrefix", () => assetPrefix(TEST_MEDIA_CONFIG, "x"), `assetId ${UUID_RULE}`],
     ["keyPlaceholderUrl", () => keyPlaceholderUrl("x"), `renderId ${UUID_RULE}`],

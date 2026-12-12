@@ -135,6 +135,15 @@ describe("settingsOrRefusal", () => {
     expect(onlyLine()).toEqual({ event: "media_settings_invalid", route: "upload_complete", variables: ["MEDIA_PIPELINE"] });
   });
 
+  // FB-LANGS B4 (design 3.5): a conflicting MEDIA_CAPTION_TRANSLATE reads as off, so the route works on.
+  it("gives the settings, not a 503, for MEDIA_CAPTION_TRANSLATE on beside captions that aren't auto, and logs only its one warning", () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTION_TRANSLATE: "on" });
+    const settings = settingsOrRefusal("lesson_status");
+    expect(settings).toBe(getMediaSettings());
+    expect(settings instanceof Response ? "a refusal" : settings.media.translateCaptions).toBe(false);
+    expect(onlyLine()).toEqual({ event: "media_caption_translate_ignored", variable: "MEDIA_CAPTION_TRANSLATE" });
+  });
+
   it("lets any other error through, since it is a fault rather than a setting", () => {
     const fault = new Error("not a settings problem");
     jest.spyOn(settingsModule, "getMediaSettings").mockImplementation(() => {

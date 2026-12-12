@@ -23,7 +23,9 @@ export const NO_STORE = "private, no-store";
 export type MediaRoute =
   | "playback_session" | "editor_session" | "editor_audio" | "poster" | "playlist" | "key"
   | "upload_create" | "upload_read" | "upload_delete" | "upload_parts" | "upload_complete" | "lesson_status" | "renders"
-  | "caption_read" | "caption_save" | "caption_delete" | "auto_captions";
+  | "caption_read" | "caption_save" | "caption_delete" | "auto_captions"
+  // The caption languages' settings PUT, and Try again's and Translate again's POST (FB-LANGS design 3.6).
+  | "caption_settings" | "caption_translate";
 
 /** The statuses a route answers through refusal(); 401 and 429 come from the app's own helpers. */
 export type RefusalStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 503;
@@ -34,7 +36,10 @@ export type RefusalCode =
   | "edit_not_available" | "not_pending" | "not_retryable" | "render_in_progress" | "stale"
   // The caption screens' codes (tasks 5.1f, 5.3b): each names one refusal of the caption route, or of Try again's route, that a screen has a card for.
   | "caption_bad_name" | "caption_not_utf8" | "caption_no_cues" | "caption_none_inside" | "caption_too_many_cues" | "caption_long_text"
-  | "caption_too_large" | "caption_too_many_languages" | "caption_edited_video" | "caption_not_uploader" | "captions_off" | "auto_captions_off" | "auto_captions_active" | "auto_captions_limit" | "auto_captions_exists";
+  | "caption_too_large" | "caption_too_many_languages" | "caption_edited_video" | "caption_not_uploader" | "captions_off" | "auto_captions_off" | "auto_captions_active" | "auto_captions_limit" | "auto_captions_exists"
+  // The caption languages' codes (FB-LANGS design 3.6, 7.1 and 7.2): translation is off; a translation is running; a cap
+  // refuses one; the language has captions a press can't replace, or none to translate from; the source is too long for a day.
+  | "translation_off" | "translation_active" | "translation_limit" | "translation_exists" | "translation_refused";
 
 /**
  * The fields a refusal may carry beside its message. The browser sees every one, so none names
@@ -58,6 +63,7 @@ export type ScopedLimiter = { readonly check: (key: string) => Promise<{ limited
 const ROUTES: Readonly<Record<MediaRoute, true>> = {
   playback_session: true, editor_session: true, editor_audio: true, poster: true, playlist: true, key: true, upload_create: true, upload_read: true, upload_delete: true,
   upload_parts: true, upload_complete: true, lesson_status: true, renders: true, caption_read: true, caption_save: true, caption_delete: true, auto_captions: true,
+  caption_settings: true, caption_translate: true,
 };
 const STATUSES: Readonly<Record<RefusalStatus, true>> = {
   400: true, 403: true, 404: true, 409: true, 413: true, 500: true, 502: true, 503: true,
@@ -68,6 +74,7 @@ const CODES: Readonly<Record<RefusalCode, true>> = {
   caption_bad_name: true, caption_not_utf8: true, caption_no_cues: true, caption_none_inside: true, caption_too_many_cues: true,
   caption_long_text: true, caption_too_large: true, caption_too_many_languages: true, caption_edited_video: true, caption_not_uploader: true,
   captions_off: true, auto_captions_off: true, auto_captions_active: true, auto_captions_limit: true, auto_captions_exists: true,
+  translation_off: true, translation_active: true, translation_limit: true, translation_exists: true, translation_refused: true,
 };
 // Every code, in the record's order, for checkExtra's message: built from the record, so the message can't fall behind the list.
 const CODE_NAMES: readonly string[] = Object.keys(CODES);

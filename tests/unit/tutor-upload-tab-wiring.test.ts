@@ -264,10 +264,14 @@ const CALLERS = [
 /**
  * The Captions area U5 is handed (plan task 5.1g), as the page writes it, on one line. Changed on purpose for the owner's ask
  * of 10 Dec (a trim for recorded video): the element was written inside this prop; it is now one const of the wizard's,
- * which the Record tab's ready recording is handed too (tutor-record-tab-wiring.test.ts), so the two can't differ.
+ * which the Record tab's ready recording is handed too (tutor-record-tab-wiring.test.ts), so the two can't differ. Changed on
+ * purpose again for board row FB-LANGS (task D5, the main session's option (a) of task D6's note): the area is handed the
+ * caption languages' two calls, without which it leaves the caption languages out, as while translation is off, so their
+ * settings, lines and cards would never show.
  */
 const CAPTIONS_AREA = "const captionsArea = ( <LessonCaptions lessonId={wizardLessonId} live={lessonEntry?.status?.live ?? null} readAt={lessonEntry?.sentAt ?? null} "
-  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} onEdit={(target) => setCaptionEdit((open) => open ?? target)} /> );";
+  + "now={Date.now()} waiting={busy || tryingAgain || discarding} confirmRemove={askRemoval} onReload={() => void onReloadCourse?.()} onEdit={(target) => setCaptionEdit((open) => open ?? target)} "
+  + "languageRequests={CAPTION_LANGUAGE_REQUESTS} /> );";
 const CAPTIONS_PROP = "captions=captionsArea";
 const PANEL_PROPS = [
   "frame=uploadTabFrame({ allowUploads, card: uploadCard, preparing, saving, savedLesson: savedLesson !== null, entries, lesson: lessonEntry, renderSince })",
@@ -582,6 +586,8 @@ describe("the Upload video tab in the lesson wizard", () => {
     expect(captionsOf(page)).toEqual([CAPTIONS_AREA, CAPTIONS_PROP]);
     expect(tagged(wizardOf(page), page, "LessonCaptions").length).toBe(1);
     expect(importedNames(page, "@/components/tutor/lesson-captions")).toEqual(["LessonCaptions"]);
+    // The caption languages' two calls, from their own module (FB-LANGS, task D5).
+    expect(importedNames(page, "@/lib/captions/caption-language-requests")).toEqual(["CAPTION_LANGUAGE_REQUESTS"]);
     // An area of its own, or none, and U5 would no longer show the one the Record tab shows.
     expect(captionsOf(mutated(PAGE, [["captions={captionsArea}", "captions={null}"]]))).toEqual([CAPTIONS_AREA, "captions=null"]);
     const changed = (from: string, to: string): readonly string[] => captionsOf(mutated(PAGE, [[from, to]]));
@@ -594,6 +600,8 @@ describe("the Upload video tab in the lesson wizard", () => {
       ["waiting={busy || tryingAgain || discarding}", "waiting={busy}"],
       // Remove would not ask C5's question.
       ["confirmRemove={askRemoval}", "confirmRemove={async () => true}"],
+      // With no calls the area leaves the caption languages out, even with translation on (FB-LANGS, task D5).
+      ["languageRequests={CAPTION_LANGUAGE_REQUESTS}", "languageRequests={undefined}"],
     ];
     expect(changes.map(([from, to]) => changed(from, to))).toEqual(changes.map(([from, to]) => [CAPTIONS_AREA.replace(from, to), CAPTIONS_PROP]));
     // A lesson the automatic save made has no lesson prop, so its captions would go under no id. The piece holds the

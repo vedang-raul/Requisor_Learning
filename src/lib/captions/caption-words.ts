@@ -5,7 +5,9 @@
 // writes 20,000), the two middle forms of "Updated", sizes in KB and MB, and the line for a Replace
 // in card n. A refused Remove has no approved frame yet: its cards are stopgaps that hold approved
 // sentences and nothing else, until that frame is drawn. 5.3d adds the automatic captions' words, from
-// the automatic-captions mock (frames A1 to A9), approved by the product owner on 9 Dec.
+// the automatic-captions mock (frames A1 to A9), approved by the product owner on 9 Dec. Board row FB-LANGS
+// (task D3) adds two signed-out cards for the caption languages and L4's Translate again, which one of them
+// names; the caption languages' other words are caption-language-words.ts's.
 import { CAPTION_LANGUAGES_MAX, languageName } from "@/lib/captions/caption-languages";
 import { CAPTION_NAME_MAX } from "@/lib/captions/caption-name";
 import { formatClock } from "@/lib/courses/transcript";
@@ -145,9 +147,13 @@ export type RemoveQuestion = { readonly title: string; readonly message: string;
  * What Remove's message says after its first sentence. uploadAgain is C5 a's second sentence, untrue on an edited
  * video, which takes no upload (A7 b), and for an automatic file, which has none (A8 c). auto is the automatic
  * captions' sentence: A8 c's for an automatic file, and A8 d's or, while English is being made, A8 e's for the
- * tutor's own English in auto mode.
+ * tutor's own English in auto mode. tickAgain is L3 b's last sentence for captions made by machine, which have no
+ * file to upload again (board row FB-LANGS, task D4): caption-language-words.ts writes it, and the view passes it
+ * in, since that module imports this one and this one must never import it.
  */
-export type RemoveTail = { readonly uploadAgain: boolean; readonly auto: "not_again" | "not_replaced" | "used_instead" | null };
+export type RemoveTail = {
+  readonly uploadAgain: boolean; readonly auto: "not_again" | "not_replaced" | "used_instead" | null; readonly tickAgain?: string;
+};
 
 const UPLOAD_TAIL: RemoveTail = Object.freeze({ uploadAgain: true, auto: null });
 const AUTO_REMOVE_LINES: Readonly<Record<"not_again" | "not_replaced" | "used_instead", string>> = Object.freeze({
@@ -160,6 +166,7 @@ export function removeQuestion(name: string, tail: RemoveTail = UPLOAD_TAIL): Re
   const sentences = [
     "Learners who open the lesson from now on won't see them.",
     ...(tail.uploadAgain ? ["To bring them back, upload the file again."] : []),
+    ...(tail.tickAgain === undefined ? [] : [tail.tickAgain]),
     ...(tail.auto === null ? [] : [AUTO_REMOVE_LINES[tail.auto]]),
   ];
   return Object.freeze({
@@ -185,7 +192,7 @@ export type CaptionCardKey =
   | "caption_none_inside" | "caption_too_many_languages" | "limited" | "captions_off" | "wrong_state" | "caption_not_uploader" | "failed"
   | "signed_out" | "lesson_gone"
   | "remove_not_uploader" | "remove_off" | "remove_lesson_gone" | "remove_failed" | "remove_signed_out"
-  | "auto_signed_out" | "caption_edited_video";
+  | "auto_signed_out" | "caption_edited_video" | "settings_signed_out" | "translate_signed_out";
 
 const NO_ACTIONS: readonly CardAction[] = [];
 const CHOOSE: readonly CardAction[] = ["choose"];
@@ -200,7 +207,16 @@ const LESSON_GONE = "This lesson is gone, or you can no longer change it.";
 const UPLOADER_ONLY = "Only the video's uploader or a university admin can change its captions.";
 const CHECK_CONNECTION = "Check your connection and try again.";
 const VIDEO_CHANGED = "The lesson's video changed, so this file wasn't saved.";
-const signInAndPress = (button: string): string => `Sign in again in a new tab, then come back and press ${button}.`;
+// C4 n's second line (mock:1060), up to what the tutor does once back: press the button again, or, for a setting
+// that wasn't saved, change it again (U9 a, board row FB-LANGS).
+const signInAndThen = (then: string): string => `Sign in again in a new tab, then come back and ${then}.`;
+const signInAndPress = (button: string): string => signInAndThen(`press ${button}`);
+
+/**
+ * L4's button on a translated row whose English changed (board row FB-LANGS). Written here, since a card below names
+ * it, and caption-language-words.ts, which imports this module, reads it from here.
+ */
+export const TRANSLATE_AGAIN = "Translate again";
 
 // The cards whose words never change. A record over every key but f's and n's, so the compiler
 // insists that each has its words.
@@ -250,6 +266,10 @@ const FIXED_CARDS: Readonly<Record<Exclude<CaptionCardKey, "caption_none_inside"
   remove_signed_out: card("amber", [signInAndPress(CAPTIONS_AREA.remove)]),
   // Try again's: n's second line with the button it names (mock:1060's rule), as Remove's above (A3 f).
   auto_signed_out: card("amber", [signInAndPress(CARD_BUTTONS.retry)]),
+  // FB-LANGS: a caption languages' setting that wasn't saved for a signed-out tutor, in new words, since no button was
+  // pressed (U9 a); and Translate again's, which names its button by A3 f's rule.
+  settings_signed_out: card("amber", [signInAndThen("change it again")]),
+  translate_signed_out: card("amber", [signInAndPress(TRANSLATE_AGAIN)]),
   // A save refused because an edit went live in between: k's title, then why (the 5.R review's ruling, A7's limit).
   caption_edited_video: card("amber", [VIDEO_CHANGED, EDITED_LIMIT]),
 });

@@ -6,9 +6,11 @@
 // reconcile fixtures' asset live with a new version. Task 5.1f and E2a add the permission read that
 // every read with a live video makes, once: canManageAsset's statement, and the live asset's row for it.
 // The TK design's T10 adds a take the recorder trimmed: live on an edit with no full-length copy, which
-// the read queues (copy-render.ts) and follows; every other live video here has its copy.
+// the read queues (copy-render.ts) and follows; every other live video here has its copy. FB-LANGS (task
+// C2) adds the translations' marks of a listed video's files, read with captions auto.
 import { createHash } from "node:crypto";
 import type { KeptSpan } from "@/lib/media/clips";
+import { CAPTION_LINEAGE_SQL } from "./caption-translation";
 import { CAPTION_SQL } from "./captions";
 import { OTHER_RENDER_ID } from "./hls-playlists";
 import { getRequest } from "./playback";
@@ -24,6 +26,11 @@ export const STATE = "SELECT l.title, c.title AS course_title";
 export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
 /** listCaptions' statement, which the status read runs for a ready live video's captions (task 5.2s). */
 export const CAPTIONS = CAPTION_SQL.list;
+/**
+ * translationMarks' statement (caption-lineage.ts), which the status read runs once the list holds a file, with
+ * captions auto, whatever translation's switch says (FB-LANGS design 3.2: one query per status read).
+ */
+export const MARKS = CAPTION_LINEAGE_SQL.marks;
 /**
  * canManageAsset's read of an asset's owner (authorization.ts's ASSET_SQL), as the fake folds it.
  * The status read asks it about the live video it answers, once any reconcile is done and before
@@ -199,6 +206,7 @@ export const allSteps = (run: Run): readonly string[] => steps(run).map((step) =
   if (step.startsWith(STATE)) return "STATE";
   if (step.startsWith(CAPTIONS)) return "CAPTIONS";
   if (step === MANAGE_ASSET) return "MANAGE_ASSET";
+  if (step === MARKS) return "MARKS";
   const copy = COPY_STEPS.find(([key]) => step.includes(key));
   if (copy !== undefined) return copy[1];
   return step.startsWith(REFUSE) ? "REFUSE" : step;

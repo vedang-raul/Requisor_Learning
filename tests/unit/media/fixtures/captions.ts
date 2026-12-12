@@ -36,6 +36,13 @@ export const CAPTION_SQL = Object.freeze({
   remove: "DELETE FROM media_captions WHERE asset_id = $1 AND language = $2 RETURNING file_id",
   list: "SELECT language, label, file_id, cue_count, source, updated_at FROM media_captions WHERE asset_id = $1 ORDER BY language",
   find: "SELECT language, label, file_id, cue_count, source, updated_at FROM media_captions WHERE asset_id = $1 AND language = $2",
+  // FB-LANGS B8: Translate again's swap, a compare-and-set on the file it replaces with its source and uploader
+  // written in the SQL; and whether a video has a caption job row, which decides how a video with no caption
+  // settings row reads. caption-translations.ts's transactions run both, so CAPTION_TRANSLATION_SQL names them
+  // too (replace, anyJob), and caption-records.test.ts holds the two texts equal.
+  replaceTranslated: "UPDATE media_captions SET label = $4, source = 'transcribe', file_id = $5, cue_count = $6, uploaded_by = NULL, "
+    + "updated_at = NOW() WHERE asset_id = $1 AND language = $2 AND file_id = $3 RETURNING file_id",
+  anyJob: "SELECT 1 FROM media_caption_jobs WHERE asset_id = $1 LIMIT 1",
 });
 
 /** When the fixture's caption was last saved. */

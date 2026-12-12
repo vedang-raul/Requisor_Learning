@@ -11,6 +11,7 @@ import type { PoolClient } from "pg";
 import { db } from "@/lib/server/db";
 import type { QueryClient } from "./authorization";
 import { addTranscribedCaption, captionFor, checkedTranscribedCaption, lockReadyAsset, type TranscribedCaption } from "./caption-records";
+import { writeDefaultSettings } from "./caption-settings";
 import { checkClient, checked, countOf, countOrNull, idOrNull, isCaptionLanguage, isoOf, positiveOf, uuidOf } from "./fields";
 import { fullLengthCopy } from "./full-length-copy";
 import { commit, rollBack, withTransaction, type Settled, type TransactionPool } from "./transaction";
@@ -89,7 +90,11 @@ export type CaptionJobStart =
 export type CaptionJobFinish = { readonly kind: "saved" | "held" | "too_many" | "no_speech" | "not_ready" | "moved" };
 
 type Row = Readonly<Record<string, unknown>>;
-type JobRequest = { readonly assetId: string; readonly startedBy: number | null };
+/**
+ * A job to make: writeDefaults is translation's switch (FB-LANGS C5), on which a video's first job row that starts
+ * a job comes with its caption languages' defaults (a skipped row comes with none: RS-1).
+ */
+type JobRequest = { readonly assetId: string; readonly startedBy: number | null; readonly writeDefaults: boolean };
 type FinishRequest = { readonly jobId: string; readonly assetId: string; readonly caption: TranscribedCaption | null };
 
 // Jobs that started one: a skipped row ran no job, so neither cap counts it.
@@ -198,12 +203,13 @@ function readJob(row: Row): CaptionJobRecord {
 
 // The input is checked before a connection is taken: 5.3b builds it, so a bad one is a bug.
 function checkedRequest(value: unknown): JobRequest {
-  if (typeof value !== "object" || value === null) throw new TypeError("input must be an object with an assetId and a startedBy");
+  if (typeof value !== "object" || value === null) throw new TypeError("input must be an object with an assetId, a startedBy and writeDefaults");
   const input = value as Row;
   const assetId = uuidOf("input.assetId", input.assetId);
   // null for a job the status read starts by itself.
   const startedBy = input.startedBy === null ? null : positiveOf("input.startedBy", input.startedBy);
-  return { assetId, startedBy };
+  const writeDefaults = checked("input.writeDefaults", input.writeDefaults, isBoolean, BOOLEAN_RULE);
+  return { assetId, startedBy, writeDefaults };
 }
 
 // An aggregate without GROUP BY always answers one row; a missing one reads as a damaged one.
@@ -224,23 +230,31 @@ async function capRefusal(client: PoolClient, assetId: string): Promise<{ readon
   return { refusal: null, today };
 }
 
-async function createInTransaction(client: PoolClient, { assetId, startedBy }: JobRequest): Promise<Settled<CaptionJobStart>> {
+async function createInTransaction(client: PoolClient, { assetId, startedBy, writeDefaults }: JobRequest): Promise<Settled<CaptionJobStart>> {
   if (!(await lockReadyAsset(client, assetId))) return rollBack<CaptionJobStart>(NOT_READY);
   // The status read saw no job row before this lock, but another read's job may have started and
-  // ended since: its one job per asset, ever, is held here. A POST's Try again follows a failed job.
-  if (startedBy === null && (await client.query(ANY_JOB_SQL, [assetId])).rows.length > 0) return rollBack<CaptionJobStart>(EXISTS);
+  // ended since: its one job per asset, ever, is held here. A POST's Try again follows a failed job;
+  // a POST reads the job rows only while translation is on, to tell its video's first job.
+  const firstJob = startedBy === null || writeDefaults ? (await client.query(ANY_JOB_SQL, [assetId])).rows.length === 0 : false;
+  if (startedBy === null && !firstJob) return rollBack<CaptionJobStart>(EXISTS);
   const copy = await fullLengthCopy(assetId, client);
   if (copy === null) return rollBack<CaptionJobStart>(NO_COPY);
   // A file of either source: a tutor's English always wins, and an automatic one is already done.
   if ((await captionFor(assetId, AUTO_CAPTION_LANGUAGE, client)) !== null) {
     if (startedBy !== null) return rollBack<CaptionJobStart>(HAS_CAPTIONS);
     // The status read's own first job leaves a skipped row, so no later read starts a job after the
-    // tutor removes that file (the owner's rule, task 5.3b). A POST writes nothing.
+    // tutor removes that file (the owner's rule, task 5.3b). A POST writes nothing. The skipped row writes
+    // no caption languages' defaults (RS-1, 12 Dec: the approved Q3 default): this English was there before
+    // the video's first job, so the video reads English alone (Q3, decision 11) and a tutor's tick starts Spanish.
     await markCaptionsSkipped(client, assetId, copy.renderId);
     return commit<CaptionJobStart>(HAS_CAPTIONS);
   }
   const { refusal, today } = await capRefusal(client, assetId);
   if (refusal !== null) return rollBack(refusal);
+  // FB-LANGS C5 (design 3.3): while translation is on, a video's first job row that starts a job comes with
+  // its caption languages' defaults, after every check and just before the row. ON CONFLICT DO NOTHING
+  // keeps a row a settings change or a translation wrote first.
+  if (writeDefaults && firstJob) await writeDefaultSettings(client, assetId);
   const id = randomUUID();
   const { rows } = await client.query(INSERT_SQL, [id, assetId, copy.renderId, AUTO_CAPTION_LANGUAGE, startedBy]);
   const job: CaptionJobRecord = Object.freeze({
@@ -257,9 +271,14 @@ async function createInTransaction(client: PoolClient, { assetId, startedBy }: J
  * asset with any job row, then refused with no full-length copy, with an English caption of either
  * source, with an active job, and at either cap, in that order. A refusal writes nothing, except that
  * the status read's own job refused for English leaves one skipped row. A second active job is the
- * one-active index's error, thrown after the rollback, never a refusal.
+ * one-active index's error, thrown after the rollback, never a refusal. With writeDefaults, translation's
+ * switch, a video's first job row that starts a job comes with its caption languages' defaults in the same
+ * transaction (FB-LANGS C5); its skipped row comes with none (RS-1).
  */
-export async function createCaptionJob(input: { readonly assetId: string; readonly startedBy: number | null }, pool: TransactionPool = db): Promise<CaptionJobStart> {
+export async function createCaptionJob(
+  input: { readonly assetId: string; readonly startedBy: number | null; readonly writeDefaults: boolean },
+  pool: TransactionPool = db,
+): Promise<CaptionJobStart> {
   const request = checkedRequest(input);
   return withTransaction((client) => createInTransaction(client, request), pool);
 }

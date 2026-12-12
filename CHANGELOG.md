@@ -26,6 +26,42 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   automatic captions are asked for at most 50 times in any 24 hours; past that, a newly ready
   video waits until there is room. No database change beyond the new `media_caption_jobs` table
   listed below.
+- **Spanish captions by machine translation** (tutors and learners, only while `MEDIA_PIPELINE` is
+  on, `MEDIA_CAPTIONS` is `auto` and the new `MEDIA_CAPTION_TRANSLATE` is `on`, and in no production
+  build for now): for the video's uploader or a university admin, a ready lecture video's Captions
+  area now starts with "Spoken in", English for now, and "Make captions in"; the course's other
+  tutors see the captions and the translating lines but can't change the languages. English and
+  Spanish are ticked for every video whose first automatic captions job starts after translation is
+  switched on, and for a video still waiting for its first job; every other video, including one
+  whose tutor added English captions before its first job, starts with only English ticked. Captions
+  in the spoken language are made from the video's sound as before, or are the tutor's own file;
+  each other ticked language is then translated from them by Amazon Translate, in us-east-2, the
+  same US region as the video, caption by caption, each sent as its own line and never joined with
+  the next, so each keeps its times. A Spanish file the tutor adds always wins, even one added while
+  Spanish is being translated. A translated row is marked "Translated", with a reminder to check it
+  in the editor, and learners see it as "Español (translated)" until a tutor saves it in the caption
+  editor or replaces it; on an edited video, where uploading or editing captions still waits, the
+  label stays and Translate again waits too. When the English captions change, the Spanish row
+  offers Translate again, and nothing is translated again until a tutor asks. Unticking Spanish, or
+  removing it, removes the translated Spanish after asking, even once a tutor has corrected it in
+  the caption editor (ticking it again makes a new translation). Unticking keeps a Spanish file the
+  tutor added; Remove removes it, as before, and unticks Spanish too, so nothing is translated in
+  its place until Spanish is ticked again. If a translation fails, the video's uploader or a
+  university admin sees a card with Try again while a try is left today and the day's characters
+  allow it; once not, it says to try again tomorrow or, except on an edited video, add your own .vtt
+  or .srt file. Each language can be translated 3 times per video in any 24 hours, failed tries
+  included, and at most 500,000 characters are translated in any 24 hours, counted in the app's own
+  database, so each database on the same AWS key gets its own 500,000. English captions longer than
+  that are not translated, and Spanish waits while a video already has captions in 10 languages.
+  Translations start, and resume after an interruption, while someone who manages the lesson has its
+  video step open. Switching `MEDIA_CAPTION_TRANSLATE` off stops new translations but keeps the
+  Spanish captions already made: learners still see them as "Español (translated)", also with
+  `MEDIA_CAPTIONS` set to `upload`. Switch it on only once the app's AWS key may call Amazon
+  Translate in us-east-2 and the account's AI services opt-out covers all services. It is read at
+  start-up, so a change needs a restart, and it takes exactly `on` or `off`: any other value is
+  refused like any bad media setting, which switches lecture video off. While `MEDIA_CAPTIONS` isn't
+  `auto` or `AWS_REGION` isn't `us-east-2`, it stays off and the server log says so once after each
+  start. Database change below.
 - **Caption editor** (tutors, in the Captions area above): Edit on a language's captions opens
   them beside the lesson's video. Change the words and times, add a caption where the video
   stands, delete one, and play from any caption; the video shows your changes before you save.
@@ -102,10 +138,11 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   course contents beside the video or on a larger phone held sideways, a middle bar keeps Mute and
   the volume slider but has no picture-in-picture button, and its quality button reads just "Auto"
   (or the size picked, as "720p"). Narrower players, as on a phone or an iPad held upright, get the
-  phone bar, with the times under the seek bar and no volume or picture-in-picture button. Where
-  even its row would be cut, in a 320 px window or on a phone narrower than 425 px with the app's
-  Larger text, its captions, speed, quality and full-screen buttons move to a second row, whose
-  menus open at that row's right end so none is cut off, and the bar grows by that row. Each width
+  phone bar, with the times under the seek bar and no volume or picture-in-picture button; its
+  menus open at the row's right end so none is cut off. Where even its row would be cut, in a
+  320 px window or on a phone narrower than 425 px with the app's Larger text, its captions, speed,
+  quality and full-screen buttons move to a second row, whose menus open at that row's right end
+  too, and the bar grows by that row. Each width
   is larger with the app's Larger text or a larger browser font, which make the buttons bigger, and
   a little larger in full screen, where the bar sits further in from the sides. The player reads its
   exact width from the start, so the page under the player doesn't move and the bar doesn't change
@@ -278,6 +315,25 @@ have one running job at a time) (additive; the app also creates it on first use,
 changes. New dependency:
 `@aws-sdk/client-transcribe` 3.1163.0, pinned like the other AWS SDK packages; only automatic
 captions call it.
+
+Database: two new tables for caption languages, `media_caption_settings` and
+`media_caption_translations` (additive; the app also creates them on first use, and
+`npm run db:migrate` creates them too). `media_caption_settings` has one row per video, removed with
+it: its spoken language, its ticked languages, those whose translation is still to start, and
+whether its automatic captions in the spoken language were removed. `media_caption_translations` has
+one row per translation try, with a unique file id: the file it was made from and the file it made,
+its status, with a fixed error code when it failed, and the characters it reserved and sent against
+the day's cap, with checks on the status, the error code and the characters. Like
+`media_caption_jobs`, it has no foreign key to the video, so paid work stays in the day's count
+after a video is deleted. Three indexes on it: one finds a video's newest translation per language,
+one lets a language have one running translation at a time, and one sums the day's characters.
+Translated captions are listed in `media_captions` like automatic ones. A video's settings row is
+written the first time its languages matter: a change in "Make captions in", a first automatic
+captions job that starts while translation is on, or a translation. Removing or replacing a video's
+automatic English captions also records that, and removing captions in any other ticked language
+unticks it, even while translation is off, so switching it on later reads them right. Nothing else
+existing changes. New dependency: `@aws-sdk/client-translate` 3.1163.0, pinned like the other AWS
+SDK packages; only caption translation calls it.
 
 ### Fixed
 - **Video editor: Cut this part says why it is off** (tutors, only while `MEDIA_PIPELINE` is on,

@@ -11,7 +11,9 @@ import { runtimeReferences } from "./fixtures/module-references";
 
 const MEDIA_ROUTES = join(SRC, "app", "api", "media");
 const AWS_PACKAGE = /^(?:@aws-sdk\/|@smithy\/|aws-sdk$)/;
-const FACTORIES: ReadonlySet<string> = new Set(["createS3Client", "createMediaConvertClient", "createTranscribeClient"]);
+// createTranslateClient joined on purpose (FB-LANGS B5): the app builds its Translate client lazily in its
+// own server module, never in a route, so learner and upload routes never load the package (design 3.5).
+const FACTORIES: ReadonlySet<string> = new Set(["createS3Client", "createMediaConvertClient", "createTranscribeClient", "createTranslateClient"]);
 
 /** The playback routes task 2.9 adds, from src/app/api/media. */
 const PLAYBACK_ROUTES: readonly string[] = [
@@ -69,6 +71,8 @@ describe("the check itself", () => {
     ["an AWS SDK presigner", 'const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");', ["@aws-sdk/s3-request-presigner"]],
     ["the Transcribe factory by name", 'import { createTranscribeClient } from "@/lib/media/transcribe";', ["createTranscribeClient"]],
     ["the Transcribe SDK client", 'import { TranscribeClient } from "@aws-sdk/client-transcribe";', ["@aws-sdk/client-transcribe"]],
+    ["the Translate factory by name", 'import { createTranslateClient } from "@/lib/media/translate";', ["createTranslateClient"]],
+    ["the Translate SDK client", 'import { TranslateClient } from "@aws-sdk/client-translate";', ["@aws-sdk/client-translate"]],
   ])("catches a route that loads %s", (_, text, found) => {
     expect(breaches(parse("route.ts", text))).toEqual(found);
   });

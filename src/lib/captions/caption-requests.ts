@@ -10,7 +10,9 @@ import type { AutoCaptions } from "@/lib/uploads/types";
 // plain function, since the window's own throws when called on an object. An answer is read by its
 // status and, on that status, by the route's own code (task 5.1f), never by its sentence, which no
 // screen shows: the screens choose the words. The route enforces every permission and limit; this
-// module only reads what it answered.
+// module only reads what it answered. Its four helpers for that (ownField, codeOn, jsonOf and
+// underLimit) are exported for the caption languages' two calls (caption-language-requests.ts,
+// board row FB-LANGS, task D5), which read their routes' answers the same way.
 
 /** The caption route's cap on a PUT's body (its BODY_MAX_BYTES), which it doesn't export; the contract test holds the two together. */
 export const CAPTION_BODY_MAX_BYTES = 2 * 1024 * 1024;
@@ -100,13 +102,13 @@ const AUTO_CODES: ReadonlyMap<number, readonly AutoCaptionsRefusal[]> = new Map<
 ]);
 
 /** A field the body holds itself, never one from a prototype; undefined for a body that is no plain object. */
-function ownField(body: unknown, name: string): unknown {
+export function ownField(body: unknown, name: string): unknown {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
   return Object.prototype.hasOwnProperty.call(body, name) ? (body as Readonly<Record<string, unknown>>)[name] : undefined;
 }
 
 /** The body's own code when the table holds it for this status, else undefined. */
-function codeOn<T extends string>(codes: ReadonlyMap<number, readonly T[]>, status: number, body: unknown): T | undefined {
+export function codeOn<T extends string>(codes: ReadonlyMap<number, readonly T[]>, status: number, body: unknown): T | undefined {
   const code = ownField(body, "code");
   return (codes.get(status) ?? []).find((known) => known === code);
 }
@@ -202,7 +204,7 @@ export function autoCaptionsAnswerOf(status: number, body: unknown, retryAfter: 
 }
 
 /** An answer's JSON, or undefined for a body that isn't JSON or doesn't arrive. */
-async function jsonOf(response: Response): Promise<unknown> {
+export async function jsonOf(response: Response): Promise<unknown> {
   try {
     return await response.json();
   } catch {
@@ -216,7 +218,7 @@ async function jsonOf(response: Response): Promise<unknown> {
  * when that lands while the body is read. Anything else that ends it with no answer is failed, the
  * time limit included. The limit is released either way, so no timer is left.
  */
-async function underLimit<T>(limitMs: number, signal: AbortSignal, ask: (own: AbortSignal) => Promise<T>): Promise<T | typeof FAILED | typeof ABORTED> {
+export async function underLimit<T>(limitMs: number, signal: AbortSignal, ask: (own: AbortSignal) => Promise<T>): Promise<T | typeof FAILED | typeof ABORTED> {
   const limit = limitTo(limitMs, signal);
   try {
     const outcome = await ask(limit.signal);

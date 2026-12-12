@@ -11,9 +11,10 @@ import type { Who } from "@/lib/server/media/authorization";
 import { issuePlaybackToken, type IssuedPlaybackToken, type PlaybackGrant } from "@/lib/server/media/playback-token";
 import { getMediaSettings, resetMediaSettingsForTests, type MediaSettings } from "@/lib/server/media/settings";
 import { learner, watchRow } from "./authorization";
+import { CAPTION_LINEAGE_SQL } from "./caption-translation";
 import { CAPTION_SQL, EDIT_KEPT } from "./captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, readPlaylist } from "./hls-playlists";
-import { LESSON, poolAnswers, type Answers, type FakeClient, type Row } from "./repository";
+import { LESSON, poolAnswers, type Answer, type Answers, type FakeClient, type Row } from "./repository";
 import { TEST_WRAP_SECRET, useSettingsInProcessEnv } from "./settings";
 
 export { LESSON };
@@ -67,6 +68,8 @@ export const SQL = Object.freeze({
   audit: "INSERT INTO media_audit",
   /** listCaptions' statement, which the session runs for the live video's caption tracks (task 5.1c). */
   captions: CAPTION_SQL.list,
+  /** translationMarks' statement, which the session runs for the tracks' "(translated)" mark (FB-LANGS C4, design 3.8). */
+  marks: CAPTION_LINEAGE_SQL.marks,
 });
 
 export type PoolSetup = {
@@ -78,10 +81,12 @@ export type PoolSetup = {
   readonly limited?: boolean;
   /** listCaptions' rows, in the order the statement gives them; none unless a test lists some. */
   readonly captions?: readonly Row[];
+  /** translationMarks' rows (the video's complete translations), or the error it throws; none unless a test lists some. */
+  readonly marks?: Answer;
 };
 
 /** Makes the shared pool answer the routes' statements; any other statement gets no rows. */
-export function answerPool({ watch = watchRow(), live = liveRow(), limited = false, captions = [] }: PoolSetup = {}): FakeClient {
+export function answerPool({ watch = watchRow(), live = liveRow(), limited = false, captions = [], marks = [] }: PoolSetup = {}): FakeClient {
   const answers: Answers = [
     [SQL.watch, watch === null ? [] : [watch]],
     [SQL.live, live === null ? [] : [live]],
@@ -89,6 +94,7 @@ export function answerPool({ watch = watchRow(), live = liveRow(), limited = fal
     [SQL.retry, [{ retry_ms: 42_000 }]],
     [SQL.audit, []],
     [SQL.captions, captions],
+    [SQL.marks, marks],
   ];
   return poolAnswers(answers);
 }

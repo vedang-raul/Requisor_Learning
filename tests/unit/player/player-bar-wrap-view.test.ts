@@ -10,6 +10,8 @@
 // one, and the focus on it, as the bar wraps: nothing leaves, and noteLook runs for no wrap. Drawn at
 // the row's longest, as M5 c draws it: 0.75x, with 1080p picked and a captions button. The look and
 // the wrap come from barLayout (bar-width.ts), as the container reads them from the player's width.
+// Since FB-LANGS D7 (U13 (a)) the one-row phone bar's menus open from its row's right edge as well
+// (see "on the one-row phone bar"), and its cases sit here beside the wrapped ones.
 import { isValidElement, type ReactNode } from "react";
 import { barHeight } from "@/components/lesson/player-bar/bar-room";
 import type { CaptionChoice } from "@/components/lesson/player-bar/captions-menu";
@@ -96,19 +98,24 @@ describe("the buttons stay where they are as the bar wraps", () => {
     expect([rowOf(treeOf(LONGEST, ONE_ROW))?.type, rowOf(treeOf(LONGEST, WRAPPED))?.type]).toEqual(["div", "div"]);
   });
 
-  it("draws the one-row phone bar exactly as before where its row fits: no break, one h-10 row, 76 px high", () => {
+  // Changed on purpose for FB-LANGS D7 (U13 (a)): this drew the one-row phone bar exactly as before
+  // FBQ-MID's wrap, its row not positioned and its menu anchors relative. Now its row is relative and
+  // its anchors static, as the wrapped bar's, so its menus open from the row's right end too (see "on
+  // the one-row phone bar").
+  it("draws the one-row phone bar where its row fits: no break, one h-10 row, relative, 76 px high", () => {
     const html = markupOf(LONGEST, ONE_ROW);
     expect(html).not.toContain("basis-full");
-    expect(tagsIn(html, "div").filter((attrs) => classesOf(attrs).includes("h-10")).map((attrs) => attr(attrs, "class"))).toEqual(["flex h-10 items-center gap-0.5"]);
+    expect(tagsIn(html, "div").filter((attrs) => classesOf(attrs).includes("h-10")).map((attrs) => attr(attrs, "class"))).toEqual(["relative flex h-10 items-center gap-0.5"]);
     expect(barClassesIn(html)).toContain("h-[76px]");
     // Changed on purpose (fbqmid-fix): the wrapped bar's three menu anchors are static, so its menus
     // open from the row's right edge, and its row is relative (see "its menus"); the one-row bar's
-    // anchors stay relative, each menu on its own button. Past those, the break, the row's class and
-    // the bar's height, the two draw the same.
+    // anchors stayed relative then, each menu on its own button. Changed on purpose again for FB-LANGS
+    // D7: the one-row bar's are static too. Past the break, the row's height and wrap and the bar's
+    // height, the two draw the same.
     const wrapped = markupOf(LONGEST, WRAPPED);
-    expect(wrapped.match(/ class="static inline-flex flex-none"/g)).toHaveLength(3);
-    expect(wrapped.replace(BREAK, "").replace(/ class="relative flex h-20[^"]*"/, ' class="flex h-10 items-center gap-0.5"')
-      .replace("h-[calc(6.375rem+14px)]", "h-[76px]").replace(/ class="static inline-flex flex-none"/g, ' class="relative inline-flex flex-none"')).toBe(html);
+    expect([wrapped, html].map((drawn) => drawn.match(/ class="static inline-flex flex-none"/g)?.length)).toEqual([3, 3]);
+    expect(wrapped.replace(BREAK, "").replace(/ class="relative flex h-20[^"]*"/, ' class="relative flex h-10 items-center gap-0.5"')
+      .replace("h-[calc(6.375rem+14px)]", "h-[76px]")).toBe(html);
   });
 });
 
@@ -138,7 +145,7 @@ function lengthBy(element: AnyElement, prefix: string, rootPx: number): number {
 
 describe("its menus", () => {
   // Changed on purpose (fbqmid-fix): this pinned the wrapped bar's menus right on their own buttons,
-  // each anchor relative and its menu right-0 bottom-full, as on the one-row phone bar. Captions is
+  // each anchor relative and its menu right-0 bottom-full, as on the one-row phone bar then. Captions is
   // the second row's first button, so its 150 px menu, ending at the button's right edge, began up to
   // 22 px left of the player in a 320 px window at the default size, and up to 64 px under Larger
   // text, where the frame cut off its padding, its ticks and the first letters of each choice. Now
@@ -170,27 +177,33 @@ describe("its menus", () => {
   });
 });
 
-// Where a wrapped menu opens across the player, worked out from the drawn classes as bar-layout.test.ts
-// works out the rows: arithmetic, not checked in a browser. The bar spans the player, whose edges the
-// frame cuts (uploaded-video.tsx: overflow-hidden), and the second row sits at the bar's right side
-// (justify-end). A menu's box is its anchor while the anchor is relative, else the row while the row
-// is, else the bar; the menu sits at the box's right edge (right-0), or at its left (left-0). The
-// anchor's right edge is the bar's side and the row's parts after it, a gap before each, in from the
-// player's right edge. A menu is its minimum width, or its padding and its widest item: the item's
-// sides, its tick, the gap and its words; its heading, in 11 px capitals, stays within the 150 px
-// minimum here, so it never sets the width.
+// Where a phone-bar menu opens across the player, worked out from the drawn classes as
+// bar-layout.test.ts works out the rows: arithmetic, not checked in a browser. The bar spans the
+// player, whose edges the frame cuts (uploaded-video.tsx: overflow-hidden), and the second row sits at
+// the bar's right side (justify-end). A menu's box is its anchor while the anchor is relative, else the
+// row while the row is, else the bar; the menu sits at the box's right edge (right-0), or at its left
+// (left-0). The anchor's right edge is the bar's side and the row's parts after it, a gap before each,
+// in from the player's right edge. Where the one row's parts need more than its width, as at its
+// longest from 318 to 328 px of player at the default size (it may run into the bar's right side:
+// bar-width.ts), a flex row lays them out from its left edge, the span that grows at its least, so
+// each part sits that much further right (added for FB-LANGS D7, whose one-row cases read where the
+// menus opened before as well as after). A menu is its minimum width, or its padding and its widest
+// item: the item's sides, its tick, the gap and its words; its heading, in 11 px capitals, stays
+// within the 150 px minimum here, so it never sets the width.
 
 // The words' widths in CSS px at the bar's 13 px, in Inter. "0.75x" (1.7 px wider than "1.25x"),
 // "1080p" and "Auto (1080p)" are W's, as bar-layout.test.ts reads them: the buttons' semibold, a
-// little wider than the menus' items. The rest are estimates from Inter's usual widths, not measured.
-// None comes near moving a menu off its 150 px minimum (about 96 px of words at the default size, 67
-// under Larger text) or a speed button off its 36 px (18.5 px of words), but for the name FB-LANGS
-// gives a machine-translated track (P6), about 120 px, which is that case's point.
+// little wider than the menus' items. The rest are estimates from Inter's usual widths, not measured,
+// but for the name FB-LANGS gives a machine-translated track (P6): 122.9 px, as FBQ-MID's verify
+// measured it in Inter (changed on purpose for FB-LANGS D7 from the estimated 120). None of the others
+// comes near moving a menu off its 150 px minimum (about 96 px of words at the default size, 67 under
+// Larger text) or a speed button off its 36 px (18.5 px of words); the translated name does, which is
+// that case's point.
 const TRANSLATED = "Espa\u00f1ol (translated)";
 const WORDS_13PX: Readonly<Record<string, number>> = {
   "0.75x": 35.6, "1x": 13.4, "1.25x": 33.9, "1.5x": 26.6, "2x": 15.6, "3x": 15.6,
   Auto: 28.4, "Auto (720p)": 74.5, "Auto (1080p)": 81, "1080p": 38.4, "720p": 31.9, "360p": 31.9,
-  Off: 22.7, English: 46.2, [TRANSLATED]: 120,
+  Off: 22.7, English: 46.2, [TRANSLATED]: 122.9,
 };
 
 /** Words' width in CSS px on the bar: their width at 13 px, which the app's Larger text makes 0.875 rem; NaN for words the table lacks, which fails the check. */
@@ -219,6 +232,25 @@ function menuWidth(menu: AnyElement, page: BarPage): number {
   return Math.max(lengthBy(menu, "min-w-", page.rootPx), 2 * lengthBy(menu, "p-", page.rootPx) + Math.max(...items));
 }
 
+/** The row's gap between its parts: gap-x-0.5 on the wrapped row, gap-0.5 on the one row. */
+function gapOf(row: AnyElement, rootPx: number): number {
+  const across = lengthBy(row, "gap-x-", rootPx);
+  return Number.isNaN(across) ? lengthBy(row, "gap-", rootPx) : across;
+}
+
+/** A part's least width in the row: its button's, or, for the span that grows, which holds none, its min-w-2. */
+function leastWidth(part: AnyElement, page: BarPage): number {
+  const holdsButton = elementsOf(part).some((element) => element.type === "button");
+  return holdsButton ? partWidth(part, page) : lengthBy(part, "min-w-", page.rootPx);
+}
+
+/** How far the one row's parts run past its right end, in CSS px, at their least, given the row's width: 0 where they fit, and on the wrapped row. */
+function overflowOf(row: AnyElement, room: number, gap: number, page: BarPage): number {
+  if (classNameOf(row).includes("flex-wrap")) return 0;
+  const parts = partsOf(row);
+  return Math.max(0, parts.reduce((sum, part) => sum + leastWidth(part, page), gap * (parts.length - 1)) - room);
+}
+
 /** Where the open menu sits across a player of the width given: its left and right edges, in CSS px from the player's left edge. */
 function menuEdges(tree: ReactNode, width: number, page: BarPage): { readonly left: number; readonly right: number } {
   const bar = barOf(tree);
@@ -226,14 +258,42 @@ function menuEdges(tree: ReactNode, width: number, page: BarPage): { readonly le
   if (bar === undefined || row === undefined || anchor === undefined || menu === undefined) return { left: Number.NaN, right: Number.NaN };
   const parts = partsOf(row);
   const side = lengthBy(bar, "px-", page.rootPx);
-  const gap = lengthBy(row, "gap-x-", page.rootPx);
-  const anchorRight = width - side - parts.slice(parts.indexOf(anchor) + 1).reduce((sum, part) => sum + gap + partWidth(part, page), 0);
+  const gap = gapOf(row, page.rootPx);
+  const after = parts.slice(parts.indexOf(anchor) + 1).reduce((sum, part) => sum + gap + partWidth(part, page), 0);
+  const anchorRight = width - side + overflowOf(row, width - 2 * side, gap, page) - after;
   const byAnchor = positionOf(anchor).includes("relative");
   const byRow = !byAnchor && positionOf(row).includes("relative");
   const box = byAnchor ? { left: anchorRight - partWidth(anchor, page), right: anchorRight } : { left: byRow ? side : 0, right: byRow ? width - side : width };
   const across = menuWidth(menu, page);
   return classNameOf(menu).includes("left-0") ? { left: box.left, right: box.left + across } : { left: box.right - across, right: box.right };
 }
+
+/** A player a menu opens in: what it is, its width in CSS px, and the page as it reads it. */
+type Place = readonly [where: string, width: number, page: BarPage];
+
+// The rows each window draws: at their longest, as usual, and with no quality button, as on an
+// iPhone below iOS 17.1, where Safari's own player picks the size (P7 b), or for a video with one
+// size (P4's note).
+const ROWS: ReadonlyArray<readonly [what: string, reading: BarReading, updates: readonly BarUpdate[], menus: readonly BarMenu[]]> = [
+  ["at its longest", { ...P2_READING, rate: 0.75 }, [quality([1080, 720, 360], 1080, 1080)], ["captions", "speed", "quality"]],
+  ["as usual, 1x on Auto", P2_READING, [quality([1080, 720, 360], "auto", 720)], ["captions", "speed", "quality"]],
+  ["with no quality button, at 1x", P2_READING, [], ["captions", "speed"]],
+];
+/** The automatic English track and the machine-translated one FB-LANGS adds (P6). */
+const WITH_TRANSLATED: readonly CaptionChoice[] = [...ENGLISH, { language: "es", label: TRANSLATED }];
+type Case = { readonly what: string; readonly width: number; readonly page: BarPage; readonly state: BarState; readonly tracks: readonly CaptionChoice[] };
+
+/** Each row's menus open in each window, with English alone, and the captions menu with the translated track too. */
+const casesIn = (windows: readonly Place[]): readonly Case[] => windows.flatMap(([where, width, page]) => ROWS.flatMap(([what, reading, updates, menus]) => [
+  ...menus.map((menu) => ({ what: `${where}, ${what}: ${menu}`, width, page, state: playedAt(reading, ...updates, { type: "menu", menu }), tracks: ENGLISH })),
+  { what: `${where}, ${what}: captions, with a translated track`, width, page, state: playedAt(reading, ...updates, { type: "menu", menu: "captions" }), tracks: WITH_TRANSLATED },
+]));
+
+/** The cases, drawn as given, whose open menu runs past either edge of the player, each with where it sits. */
+const outsideIn = (cases: readonly Case[], drawn: { readonly look: "phone"; readonly wrap: boolean }): readonly string[] => cases
+  .map(({ what, width, page, state, tracks }) => ({ what, width, ...menuEdges(treeOf(state, { ...drawn, fullScreen: page.fullScreen, tracks }), width, page) }))
+  .filter(({ width, left, right }) => !(left >= 0 && right <= width))
+  .map(({ what, width, left, right }) => `${what}: ${left.toFixed(1)} to ${right.toFixed(1)} of ${width}`);
 
 describe("its menus stay inside the frame", () => {
   // The review's case: the second row at its longest in a 320 px window, 286 px of player at the
@@ -250,12 +310,11 @@ describe("its menus stay inside the frame", () => {
   });
 
   // Every menu in each window where the row wraps, in the page and in full screen, with the row at its
-  // longest, as usual, and with no quality button: as on an iPhone below iOS 17.1, where Safari's own
-  // player picks the size (P7 b), or for a video with one size (P4's note). The second row is then
-  // captions, the speed and full screen, so a menu opening rightward from the captions button's left
-  // edge would run past the player's right edge, by 28 px at 1x at the default size. And the captions
-  // menu with the machine-translated track FB-LANGS adds (P6), about 174 px wide, 218 under Larger text.
-  const WINDOWS: ReadonlyArray<readonly [where: string, width: number, page: BarPage]> = [
+  // longest, as usual, and with no quality button (ROWS). The second row is then captions, the speed
+  // and full screen, so a menu opening rightward from the captions button's left edge would run past
+  // the player's right edge, by 28 px at 1x at the default size. And the captions menu with the
+  // machine-translated track FB-LANGS adds (P6), about 177 px wide, 221 under Larger text.
+  const WINDOWS: readonly Place[] = [
     ["a 320 px window", playerWidthIn(320), DEFAULT_SIZE],
     ["a 320 px window under Larger text", playerWidthIn(320, { root: LARGER_TEXT }), LARGER],
     ["a 360 px phone under Larger text", playerWidthIn(360, { root: LARGER_TEXT }), LARGER],
@@ -264,25 +323,65 @@ describe("its menus stay inside the frame", () => {
     ["a 320 px screen in full screen under Larger text", 320, { ...LARGER, fullScreen: true }],
     ["a 390 px phone in full screen under Larger text", 390, { ...LARGER, fullScreen: true }],
   ];
-  const ROWS: ReadonlyArray<readonly [what: string, reading: BarReading, updates: readonly BarUpdate[], menus: readonly BarMenu[]]> = [
-    ["at its longest", { ...P2_READING, rate: 0.75 }, [quality([1080, 720, 360], 1080, 1080)], ["captions", "speed", "quality"]],
-    ["as usual, 1x on Auto", P2_READING, [quality([1080, 720, 360], "auto", 720)], ["captions", "speed", "quality"]],
-    ["with no quality button, at 1x", P2_READING, [], ["captions", "speed"]],
-  ];
-  const WITH_TRANSLATED: readonly CaptionChoice[] = [...ENGLISH, { language: "es", label: TRANSLATED }];
-  type Case = { readonly what: string; readonly width: number; readonly page: BarPage; readonly state: BarState; readonly tracks: readonly CaptionChoice[] };
-  const CASES: readonly Case[] = WINDOWS.flatMap(([where, width, page]) => ROWS.flatMap(([what, reading, updates, menus]) => [
-    ...menus.map((menu) => ({ what: `${where}, ${what}: ${menu}`, width, page, state: playedAt(reading, ...updates, { type: "menu", menu }), tracks: ENGLISH })),
-    { what: `${where}, ${what}: captions, with a translated track`, width, page, state: playedAt(reading, ...updates, { type: "menu", menu: "captions" }), tracks: WITH_TRANSLATED },
-  ]));
+  const CASES = casesIn(WINDOWS);
 
   it("opens every menu inside the frame wherever the row wraps, in the page and in full screen", () => {
     expect(WINDOWS.map(([, width, page]) => barLayout(width, page))).toEqual(WINDOWS.map(() => WRAPPED));
     expect(CASES).toHaveLength(WINDOWS.length * (3 + 3 + 2 + 3));
-    const outside = CASES.map(({ what, width, page, state, tracks }) => ({ what, width, ...menuEdges(treeOf(state, { ...WRAPPED, fullScreen: page.fullScreen, tracks }), width, page) }))
-      .filter(({ width, left, right }) => !(left >= 0 && right <= width))
-      .map(({ what, width, left, right }) => `${what}: ${left.toFixed(1)} to ${right.toFixed(1)} of ${width}`);
-    expect(outside).toEqual([]);
+    expect(outsideIn(CASES, WRAPPED)).toEqual([]);
+  });
+});
+
+// FB-LANGS D7 (U13 (a), the owner's answer of 12 Dec): on the one-row phone bar every menu opens at
+// the row's right end too, as the wrapped bar's do, the menu's one rule on the phone bar. Each menu
+// opened on its own button before, so the captions menu, ending at its button's right edge, began
+// past the player's left edge with the machine-translated track's name at its longest row: by up to
+// about 7 px from 318 to 334 px of player at the default size, about 19.5 px under Larger text from
+// 385 to 415 px, and about 7.6 px in full screen under Larger text. The widths: where the row stops
+// wrapping (bar-width.ts), where the row at its longest fits, and past it where that menu still ran
+// over. From where the row stops wrapping to where it fits, the row at its longest runs into the
+// bar's right side, so there these cases say only whether a menu is inside, not where.
+describe("on the one-row phone bar, its menus stay inside the frame", () => {
+  const WINDOWS: readonly Place[] = [
+    ["318 px of player, where the row stops wrapping", 318, DEFAULT_SIZE],
+    ["328 px, where the row at its longest fits", 328, DEFAULT_SIZE],
+    ["334 px", 334, DEFAULT_SIZE],
+    ["385 px under Larger text, where the row stops wrapping", 385, LARGER],
+    ["396 px under Larger text, where the row at its longest about fits", 396, LARGER],
+    ["415 px under Larger text", 415, LARGER],
+    ["a 328 px screen in full screen, where the row stops wrapping", 328, { ...DEFAULT_SIZE, fullScreen: true }],
+    ["a 397 px screen in full screen under Larger text, where the row stops wrapping", 397, { ...LARGER, fullScreen: true }],
+    ["a 420 px screen in full screen under Larger text, where the row at its longest fits", 420, { ...LARGER, fullScreen: true }],
+  ];
+  const CASES = casesIn(WINDOWS);
+
+  it("opens every menu inside the frame wherever the row doesn't wrap, in the page and in full screen, the translated track's captions menu too", () => {
+    expect(WINDOWS.map(([, width, page]) => barLayout(width, page))).toEqual(WINDOWS.map(() => ONE_ROW));
+    expect(CASES).toHaveLength(WINDOWS.length * (3 + 3 + 2 + 3));
+    expect(outsideIn(CASES, ONE_ROW)).toEqual([]);
+  });
+
+  it("opens each menu from the row's right edge, right on the row, with the phone bar's closer rows", () => {
+    for (const menu of ["speed", "captions", "quality"] as const) {
+      const html = markupOf(longestWith(menu), ONE_ROW);
+      expect(menuClassesIn(html)).toEqual(expect.arrayContaining(["absolute", "right-0", "bottom-[2.375rem]"]));
+      expect(menuClassesIn(html)).not.toContain("bottom-full");
+      const { row, anchor } = openIn(treeOf(longestWith(menu), ONE_ROW));
+      expect([positionOf(row), positionOf(anchor)]).toEqual([["relative"], ["static"]]);
+      expect(menuItemsIn(html).every(({ attrs }) => classesOf(attrs).includes("py-1"))).toBe(true);
+    }
+  });
+
+  // The row is h-10 and its h-9 buttons sit in the middle of it (items-center), so their top, where
+  // bottom-full set a menu on its own button, is half the difference and a button above the row's
+  // bottom: the menu opens as high as before.
+  it("sits as high as on its button: its bottom is the buttons' top, worked out from the row's classes", () => {
+    const { row, anchor } = openIn(treeOf(longestWith("speed"), ONE_ROW));
+    const button = anchor === undefined ? undefined : elementsOf(anchor).find((element) => element.type === "button");
+    expect(row === undefined ? [] : classNameOf(row)).toEqual(expect.arrayContaining(["h-10", "items-center"]));
+    const [rowRem, buttonRem] = [row, button].map((element) => (element === undefined ? Number.NaN : lengthBy(element, "h-", 1)));
+    expect([rowRem, buttonRem]).toEqual([2.5, 2.25]);
+    expect(menuClassesIn(markupOf(longestWith("speed"), ONE_ROW))).toContain(`bottom-[${(rowRem - buttonRem) / 2 + buttonRem}rem]`);
   });
 });
 

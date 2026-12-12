@@ -56,6 +56,9 @@ const FULL_SCREEN_BAR = "absolute inset-x-0 bottom-0 z-10 flex flex-col bg-gradi
   + " text-white on-dark transition-opacity duration-300";
 const HIDDEN = "pointer-events-none opacity-0";
 const ROW = "flex h-10 items-center gap-0.5";
+// The phone bar's one row is relative: its menus open from its right edge, as the wrapped row's do
+// (below; menu-parts.tsx), since FB-LANGS D7 (U13 (a)). The middle and wide rows don't change.
+const ROW_PHONE = `relative ${ROW}`;
 // M5 c: the phone bar's buttons on two rows of h-10, h-20 in all, as the bar's height counts them
 // (bar-room.ts), in the one row element, so React keeps each button, and the focus on it, as the bar
 // wraps and unwraps (noteLook runs for no wrap). Play, back and forward keep the first row, and a
@@ -82,6 +85,12 @@ const GROW = "min-w-2 flex-1";
 function boxLook({ fullScreen, barShown }: BarFacts): string {
   if (!fullScreen) return BOX;
   return barShown ? FULL_SCREEN_BOX : `${FULL_SCREEN_BOX} cursor-none`;
+}
+
+/** The row of buttons: two rows where the phone bar wraps (M5 c), else one, relative on the phone bar so its menus open from its right end (U13 (a)). */
+function rowLook({ look, wrap }: BarFacts): string {
+  if (wrap) return ROW_WRAPPED;
+  return look === "phone" ? ROW_PHONE : ROW;
 }
 
 /** The bar: under the picture in the page, as high as its look and its rows make it; over it in full screen, hidden while barShown says so (Q6). */
@@ -131,7 +140,7 @@ function controlBar(facts: BarFacts, handlers: BarHandlers, refs: BarRefs, track
     <div className={barLook(facts)} onFocus={handlers.onBarFocus} onBlur={handlers.onBarBlur}>
       {seekBar(facts, handlers)}
       {phoneTimes(facts)}
-      <div className={facts.wrap ? ROW_WRAPPED : ROW}>
+      <div className={rowLook(facts)}>
         {playButton(facts, handlers)}
         {skipButton(PLAYER_BAR_WORDS.back, RotateCcw, facts.started, handlers.onBack)}
         {skipButton(PLAYER_BAR_WORDS.forward, RotateCw, facts.started, handlers.onForward)}

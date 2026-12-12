@@ -205,7 +205,8 @@ describe("reconcileCaptions: the first job", () => {
     expect(await reconcileCaptions(TARGET)).toStrictEqual({ changed: true });
     expect(steps(run)).toEqual(["job:latestCaptionJob", "job:createCaptionJob", SQL.limit, HEAD_AUDIO, "tr:StartTranscriptionJob", "job:markCaptionJobSubmitted"]);
     expect(jest.mocked(latestCaptionJob).mock.calls).toEqual([[ASSET_ID]]);
-    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: null }]]);
+    // writeDefaults joined on purpose (FB-LANGS C5): translation's switch, off here, as in the app until it is switched on.
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: null, writeDefaults: false }]]);
     expect(jest.mocked(markCaptionJobSubmitted).mock.calls).toEqual([[CAPTION_JOB_ID]]);
     expect(paramsOf(run, SQL.limit)).toEqual(["media:transcribe", ACCOUNT_KEY, 5, 1000]);
     const start = bodyOf(run, 1) as { TranscriptionJobName?: unknown; Media?: { MediaFileUri?: unknown } };
@@ -219,7 +220,24 @@ describe("reconcileCaptions: the first job", () => {
     const run = setUp([], { created: { kind: "has_captions" } });
     expect(await reconcileCaptions(TARGET)).toStrictEqual({ changed: false });
     expect(steps(run)).toEqual(["job:latestCaptionJob", "job:createCaptionJob"]);
-    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: null }]]);
+    // writeDefaults joined on purpose (FB-LANGS C5), as in the test before.
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: null, writeDefaults: false }]]);
+  });
+
+  // FB-LANGS C5 (design 3.3): with translation on, the read hands the first job translation's switch alone, whether
+  // it then inserts a starting row or a skipped one; the job module decides under the asset's lock. Comment changed on
+  // purpose (RS-1, 12 Dec: the approved Q3 default): only a starting row comes with the video's caption languages'
+  // defaults, and a skipped row with none (caption-jobs.test.ts pins both).
+  it.each<readonly [string, CaptionJobStart, readonly string[]]>([
+    ["a starting row", CREATED, ["job:latestCaptionJob", "job:createCaptionJob", SQL.limit, HEAD_AUDIO, "tr:StartTranscriptionJob", "job:markCaptionJobSubmitted"]],
+    ["a skipped row, the tutor's own English there", { kind: "has_captions" }, ["job:latestCaptionJob", "job:createCaptionJob"]],
+  ])("asks the first job for the caption languages' defaults while translation is on: %s", async (_label, created, expected) => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto", MEDIA_CAPTION_TRANSLATE: "on" });
+    const run = setUp(created === CREATED ? [FOUND, STARTED] : [], { created });
+    await reconcileCaptions(TARGET);
+    expect(steps(run)).toEqual(expected);
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: null, writeDefaults: true }]]);
+    expect(output.lines()).toEqual([]);
   });
 
   it("after the tutor removes their English, the skipped row keeps every later read from making a job or sending anything", async () => {

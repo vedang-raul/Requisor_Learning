@@ -15,6 +15,7 @@ import {
   queueRegion,
   ROLE_ARN_RULE,
   S3_MIN_PART_BYTES,
+  TRANSLATE_REGION,
 } from "./rules";
 import type { CaptionsMode, MediaConfig, MediaEnv, MediaRegion } from "./types";
 
@@ -133,6 +134,20 @@ function parseCaptions(read: Read): Parsed<CaptionsMode> {
   return isCaptionsMode(mode) ? ok(mode) : fail("MEDIA_CAPTIONS", "must be off, upload or auto");
 }
 
+// Amazon Translate works on automatic captions, and in its one Region alone (rules.ts).
+const translatesWith = (captions: CaptionsMode | undefined, region: MediaRegion | undefined): boolean =>
+  captions === "auto" && region === TRANSLATE_REGION;
+
+// Machine-translated captions (FB-LANGS): off unless exactly "on". Beside captions that aren't auto, or
+// in another allowed Region, "on" reads as off rather than a refusal: a refusal would answer 503 on every
+// media route and turn lecture video off for learners, while off sends nothing anywhere. settings.ts says
+// so once (translateIgnored). Any other value is a typo, refused as an unknown MEDIA_CAPTIONS value is.
+function parseTranslate(read: Read, captions: CaptionsMode | undefined, region: MediaRegion | undefined): Parsed<boolean> {
+  const value = read("MEDIA_CAPTION_TRANSLATE");
+  if (value === undefined || value === "off") return ok(false);
+  return value === "on" ? ok(translatesWith(captions, region)) : fail("MEDIA_CAPTION_TRANSLATE", "must be off or on");
+}
+
 // With AWS_PROFILE set, the SDK skips the access key in the environment, so one of the two is a mistake.
 function credentialProblems(read: Read): readonly MediaConfigProblem[] {
   const accessKeySet = read("AWS_ACCESS_KEY_ID") !== undefined || read("AWS_SECRET_ACCESS_KEY") !== undefined;
@@ -163,6 +178,7 @@ export function loadMediaConfig(env: MediaEnv): MediaConfig {
   const label = parseLabel(read);
   const region = parseRegion(read);
   const originalsBucket = parseRequired(read, "MEDIA_ORIGINALS_BUCKET", isBucketName, BUCKET_RULE);
+  const captions = parseCaptions(read);
   const config = combine({
     env: label,
     production: ok(valueOf(label) === PRODUCTION_LABEL),
@@ -178,9 +194,22 @@ export function loadMediaConfig(env: MediaEnv): MediaConfig {
     playbackUrlTtlSeconds: parseWholeNumber(read, "MEDIA_PLAYBACK_URL_TTL_SECONDS", TTL_SECONDS),
     maxUploadBytes: parseWholeNumber(read, "MEDIA_MAX_UPLOAD_BYTES", UPLOAD_BYTES),
     maxDurationSeconds: parseWholeNumber(read, "MEDIA_MAX_DURATION_SECONDS", DURATION_SECONDS),
-    captions: parseCaptions(read),
+    captions,
+    translateCaptions: parseTranslate(read, valueOf(captions), valueOf(region)),
   });
   const problems = [...(config.ok ? [] : config.problems), ...credentialProblems(read)];
   if (!config.ok || problems.length > 0) throw new MediaConfigError(problems);
   return Object.freeze(config.value);
+}
+
+/**
+ * True when MEDIA_CAPTION_TRANSLATE is exactly "on" but reads as off, because MEDIA_CAPTIONS isn't
+ * auto or AWS_REGION isn't Amazon Translate's Region. Pure: it reads only the record's own variables,
+ * as loadMediaConfig reads them, and logs nothing; settings.ts logs the one warning. Throws a
+ * MediaConfigError for a value that isn't text, as loadMediaConfig does.
+ */
+export function translateIgnored(env: MediaEnv): boolean {
+  if (typeof env !== "object" || env === null) throw new TypeError("translateIgnored needs an object of environment variables");
+  const read = readerFor(env);
+  return read("MEDIA_CAPTION_TRANSLATE") === "on" && !translatesWith(valueOf(parseCaptions(read)), valueOf(parseRegion(read)));
 }

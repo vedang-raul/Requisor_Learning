@@ -8,22 +8,25 @@ jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
 
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import type { StaticCredentials } from "@/lib/media/client-options";
 import type { MediaConfig } from "@/lib/media/types";
 import { getServerSession } from "next-auth/next";
 import { GET as getPoster, runtime as posterRuntime } from "@/app/api/media/lessons/[lessonId]/poster/route";
 import { GET as startSession, runtime as sessionRuntime } from "@/app/api/media/lessons/[lessonId]/playback/route";
-import { mediaEdit } from "@/lib/server/media/playback-links";
+import { captionPath, captionVersion, mediaEdit } from "@/lib/server/media/playback-links";
 import { verifyPlaybackToken } from "@/lib/server/media/playback-token";
 import { readPlaybackSession } from "@/lib/player/playback-session";
 import { DRAFT, NO_LIVE_ASSET, NO_MEDIA_ROW, learner, otherLearner, owner, watchRow } from "./fixtures/authorization";
+import { SAVED_FILE, SOURCE_FILE, SPANISH_FILE, TUTOR_FILE, translationRow } from "./fixtures/caption-translation";
 import { CAPTION_FILE, OLD_CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { ASSET_ID, RENDER_ID, RENDER_PREFIX } from "./fixtures/hls-playlists";
+import { SRC, loadsFrom } from "./fixtures/module-graph";
 import {
   EDIT_RENDER_ID, LESSON, POSTER_KEY, REPLACEMENT_ASSET_ID, SQL, answerPool, captureConsole, currentSettings, editedLiveRow, getRequest, liveRow,
   signIn, useRouteEnvironment,
 } from "./fixtures/playback";
-import { callWith, poolQuery, ran, resetPool } from "./fixtures/repository";
+import { callWith, poolQuery, ran, resetPool, type Row } from "./fixtures/repository";
 import { TEST_CREDENTIALS, capturingHandler, isolateAwsEnvironment, type CapturingHandler } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
@@ -360,6 +363,103 @@ describe("GET /api/media/lessons/<lessonId>/playback/", () => {
     answerPool();
     await call(startSession);
     expect(output.lines()).toEqual([]);
+  });
+});
+
+// FB-LANGS C4 (design 3.2, 3.8, decision 13): the session marks a machine translation's own file (class 1),
+// worked out per session from the video's complete translations by file id and never stored: its stored name
+// gains " (translated)" while the whole stays within 40 characters. A file the tutor saved from a translation in
+// the editor (class 2), a Replace, the tutor's own files and the automatic English keep their stored names.
+describe("GET /api/media/lessons/<lessonId>/playback/: the translated mark", () => {
+  // Spanish's own name, its one letter outside ASCII built here, so this file stays plain ASCII.
+  const ESPANOL = `Espa${String.fromCodePoint(0xf1)}ol`;
+  const AUTO_ENGLISH = captionRow({ source: "transcribe" });
+  /** The Spanish file a translation made, listed as finishTranslation lists it. */
+  const TRANSLATED = captionRow({ language: "es", label: ESPANOL, file_id: SPANISH_FILE, cue_count: 642, source: "transcribe" });
+  type Track = { readonly language: string; readonly label: string; readonly src: string };
+  const sessionOf = async (response: Response): Promise<Record<string, unknown>> => response.json() as Promise<Record<string, unknown>>;
+  const tracksOf = (session: Record<string, unknown>): readonly Track[] => session.captions as readonly Track[];
+  const labelsOf = async (response: Response): Promise<readonly (readonly [string, string])[]> =>
+    tracksOf(await sessionOf(response)).map(({ language, label }) => [language, label] as const);
+
+  it.each(["auto", "upload"])("lists a translation's own file as Spanish's name and ' (translated)' under captions %s, the automatic English as 'English'", async (mode) => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: mode });
+    const pool = answerPool({ captions: [AUTO_ENGLISH, TRANSLATED], marks: [translationRow()] });
+    const session = await sessionOf(await call(startSession));
+    expect(session.captions).toEqual([
+      { language: "en", label: "English", src: `/api/media/lessons/${LESSON}/captions/en/?v=485a6aa404ad2be0` },
+      { language: "es", label: `${ESPANOL} (translated)`, src: captionPath(LESSON, "es", captionVersion(SPANISH_FILE, RENDER_ID)) },
+    ]);
+    // One statement per session (design 3.2), for the live asset.
+    expect(pool.calls.filter((entry) => entry.sql.includes(SQL.marks)).map((entry) => entry.params)).toEqual([[ASSET_ID]]);
+    // The player's own reader keeps the marked list whole: a name it refused would cost every track.
+    expect(readPlaybackSession(session)?.captions).toEqual(session.captions);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it.each<readonly [string, Row, Row]>([
+    ["after an editor save: the file the tutor saved from the translation (class 2)", { file_id: SAVED_FILE, source: "upload" }, { saved_file_id: SAVED_FILE }],
+    ["after a Replace of the translation, which carries no lineage", { file_id: TUTOR_FILE, source: "upload" }, {}],
+    ["after a Replace of the file saved in the editor", { file_id: TUTOR_FILE, source: "upload" }, { saved_file_id: SAVED_FILE }],
+  ])("lists the Spanish track under its stored name %s", async (_label, listed, mark) => {
+    answerPool({ captions: [AUTO_ENGLISH, captionRow({ language: "es", label: ESPANOL, ...listed })], marks: [translationRow(mark)] });
+    expect(await labelsOf(await call(startSession))).toEqual([["en", "English"], ["es", ESPANOL]]);
+  });
+
+  it("lists the tutor's own tracks as they named them, and marks nothing for a translation the video no longer lists", async () => {
+    answerPool({
+      captions: [captionRow(), captionRow({ language: "es-419", label: "Spanish (Latin America)", file_id: TUTOR_FILE })],
+      marks: [translationRow()],
+    });
+    expect(await labelsOf(await call(startSession))).toEqual([["en", "English"], ["es-419", "Spanish (Latin America)"]]);
+  });
+
+  // ESPANOL, a space and 19 or 20 letters: 27 or 28 characters, and 40 or 41 with the mark.
+  it.each<readonly [number, boolean]>([[19, true], [20, false]])(
+    "lists a translation named with %i more letters marked: %p, so a marked name never passes 40 characters",
+    async (letters, marked) => {
+      const name = `${ESPANOL} ${"x".repeat(letters)}`;
+      answerPool({ captions: [{ ...TRANSLATED, label: name }], marks: [translationRow()] });
+      const session = await sessionOf(await call(startSession));
+      expect(tracksOf(session).map((track) => track.label)).toEqual([marked ? `${name} (translated)` : name]);
+      expect(readPlaybackSession(session)?.captions).toHaveLength(1);
+    },
+  );
+
+  // As a caption list that can't be read costs the captions, a mark read that fails costs only the marks.
+  it.each<readonly [string, Error | readonly Row[], string]>([
+    ["fails", new Error(`relation "media_caption_translations" does not exist for ${ASSET_ID}`), "Error"],
+    ["gives a damaged row", [translationRow({ source_language: "en-US" })], "TypeError"],
+  ])("lists every track under its stored name when the marks read %s, and logs only that, by the error's name", async (_label, marks, error) => {
+    answerPool({ captions: [AUTO_ENGLISH, TRANSLATED], marks });
+    const response = await call(startSession);
+    expect(response.status).toBe(200);
+    const session = await sessionOf(response);
+    expect(tracksOf(session).map(({ language, label }) => [language, label])).toEqual([["en", "English"], ["es", ESPANOL]]);
+    expect(readPlaybackSession(session)?.captions).toHaveLength(2);
+    const lines = output.lines();
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([{ event: "media_translation_marks_failed", route: "playback_session", error }]);
+    expect(lines.join(" ")).not.toMatch(new RegExp(`${ASSET_ID}|${SPANISH_FILE}|${SOURCE_FILE}|media_caption_translations|en-US`));
+  });
+
+  it("reads no marks for a session with no tracks", async () => {
+    const pool = answerPool({ marks: [translationRow()] });
+    expect(tracksOf(await sessionOf(await call(startSession)))).toEqual([]);
+    expect(ran(pool, SQL.marks)).toBe(false);
+  });
+
+  it("reads no marks while captions are off", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "off" });
+    const pool = answerPool({ captions: [TRANSLATED], marks: [translationRow()] });
+    expect(tracksOf(await sessionOf(await call(startSession)))).toEqual([]);
+    expect(ran(pool, SQL.marks)).toBe(false);
+  });
+
+  // Design 3.5 and decision 7: the Translate package loads only where translation runs, never in a learner's route.
+  it("loads no Translate package, directly or through its imports, though it reads the marks", () => {
+    const { files, packages } = loadsFrom(join(SRC, "app", "api", "media", "lessons", "[lessonId]", "playback", "route.ts"));
+    expect(files).toContain(join(SRC, "lib", "server", "media", "caption-lineage.ts"));
+    expect(packages).not.toContain("@aws-sdk/client-translate");
   });
 });
 

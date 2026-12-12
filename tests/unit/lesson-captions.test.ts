@@ -103,9 +103,11 @@ function shown(state: AreaState): Shown {
   if (view.kind === "none") throw new Error("the area shows nothing");
   return view;
 }
+// box, tryTranslation and translateAgain joined with the caption languages (board row FB-LANGS, task D6), which
+// lesson-captions-languages.test.ts draws; this file's views have none, so they are never pressed here.
 const actions = (): CaptionsAreaActions => ({
   pick: jest.fn(), language: jest.fn(), name: jest.fn(), submit: jest.fn(), cancel: jest.fn(), remove: jest.fn(), reload: jest.fn(), edit: jest.fn(),
-  tryAgain: jest.fn(),
+  tryAgain: jest.fn(), box: jest.fn(), tryTranslation: jest.fn(), translateAgain: jest.fn(),
 });
 /** The tree the area draws for a view, with stand-in actions, and the page saving only when waiting says so. */
 const drawn = (view: Shown, waiting = false): ReactNode => captionsAreaTree(view, actions(), waiting);

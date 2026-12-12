@@ -195,7 +195,8 @@ describe("POST /api/media/lessons/<lessonId>/auto-captions/", () => {
     const world = setUp();
     expect(await answerOf(await post())).toEqual([202, NO_STORE, MAKING]);
     expect(jest.mocked(latestCaptionJob).mock.calls).toEqual([[ASSET_ID]]);
-    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: owner.userId }]]);
+    // writeDefaults joined on purpose (FB-LANGS C5): translation's switch, off here, as in the app until it is switched on.
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: owner.userId, writeDefaults: false }]]);
     expect(steps(world)).toEqual([...GATES_PASSED, "latestCaptionJob", "createCaptionJob"]);
     expect(world.requests).toEqual([]);
     expect(output.lines()).toEqual([]);
@@ -298,8 +299,24 @@ describe("POST /api/media/lessons/<lessonId>/auto-captions/", () => {
   it("makes the first job for a video with none, as the next read would", async () => {
     const world = setUp({}, { latest: null });
     expect(await answerOf(await post())).toEqual([202, NO_STORE, MAKING]);
-    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: owner.userId }]]);
+    // writeDefaults joined on purpose (FB-LANGS C5), as in the first test.
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: owner.userId, writeDefaults: false }]]);
     expect(steps(world)).toEqual([...GATES_PASSED, "latestCaptionJob", "createCaptionJob"]);
+  });
+
+  // FB-LANGS C5 (design 3.3): with translation on, a POST that makes a video's first job writes its caption languages'
+  // defaults in the job's transaction. createCaptionJob tells a first job from Try again under the asset's lock, so
+  // the route hands it the switch alone, for either, and the answer is the same.
+  it.each<readonly [string, CaptionJobRecord | null]>([
+    ["the first job for a video with none", null],
+    ["Try again after a failed job", FAILED_JOB],
+  ])("hands translation's switch to the job while it is on: %s", async (_label, latest) => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "auto", MEDIA_CAPTION_TRANSLATE: "on" });
+    const world = setUp({}, { latest });
+    expect(await answerOf(await post())).toEqual([202, NO_STORE, MAKING]);
+    expect(jest.mocked(createCaptionJob).mock.calls).toEqual([[{ assetId: ASSET_ID, startedBy: owner.userId, writeDefaults: true }]]);
+    expect(steps(world)).toEqual([...GATES_PASSED, "latestCaptionJob", "createCaptionJob"]);
+    expect(output.lines()).toEqual([]);
   });
 
   it("answers the generic 500 when the job module fails, logging the error's name alone", async () => {

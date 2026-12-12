@@ -5,27 +5,48 @@
 // in caption-requests.ts is wrong. The setup is caption-route-codes.test.ts's (5.1f): the real
 // clients.ts gets made-up credentials and a stand-in HTTP handler, so nothing can reach AWS (rule 14).
 // Try again's POST (5.3d) is asked of 5.3b's auto-captions route the same way, with its job records' real SQL.
+// Board row FB-LANGS's two calls (task D5) are asked of the caption-settings route's PUT and the translate route's POST
+// the same way: their translation records stand in for their transactions, as the two routes' own tests have them, and
+// after() only records what a route schedules, so no translation runs. A name that fails there is caption-language-
+// requests.ts's to put right.
 jest.mock("next-auth/next", () => ({ getServerSession: jest.fn() }));
 jest.mock("@/lib/auth/auth", () => ({ authOptions: {} }));
 jest.mock("@/lib/server/db", () => ({ db: { query: jest.fn(), connect: jest.fn() } }));
+jest.mock("next/server", () => ({ ...jest.requireActual("next/server"), after: jest.fn() }));
+jest.mock("@/lib/server/media/caption-translations", () => ({
+  ...jest.requireActual<typeof import("@/lib/server/media/caption-translations")>("@/lib/server/media/caption-translations"),
+  createTranslation: jest.fn(), latestTranslations: jest.fn(), daySum: jest.fn(), refreshLease: jest.fn(),
+}));
 
 import { createHash } from "node:crypto";
 import { getServerSession } from "next-auth/next";
+import { after } from "next/server";
 import { POST as postAutoCaptions } from "@/app/api/media/lessons/[lessonId]/auto-captions/route";
+import { PUT as putCaptionSettings } from "@/app/api/media/lessons/[lessonId]/caption-settings/route";
 import { DELETE, GET, PUT } from "@/app/api/media/lessons/[lessonId]/captions/[language]/route";
+import { POST as postTranslation } from "@/app/api/media/lessons/[lessonId]/captions/[language]/translate/route";
+import { requestCaptionSettings, requestCaptionTranslation, type CaptionSettingsChange } from "@/lib/captions/caption-language-requests";
 import {
   CAPTION_BODY_MAX_BYTES, CAPTION_CALL_LIMIT_MS, CAPTION_SAVE_LIMIT_MS, bodyBytes, captionBody, requestAutoCaptions, requestCaptionRemove,
   requestCaptionSave, requestCaptionText, type AutoCaptionsOutcome, type RemoveOutcome, type SaveOutcome, type TextOutcome,
 } from "@/lib/captions/caption-requests";
+import type { SettingsOutcome, TranslateOutcome } from "@/lib/captions/captions-area-languages";
 import { captionVtt } from "@/lib/media/caption-cues";
 import type { StaticCredentials } from "@/lib/media/client-options";
-import type { MediaConfig } from "@/lib/media/types";
+import type { MediaConfig, MediaEnv } from "@/lib/media/types";
 import type { FetchFn } from "@/lib/media/upload-answers";
 import type { Who } from "@/lib/server/media/authorization";
+import { resetTranslateCacheForTests } from "@/lib/server/media/caption-translate-cache";
+import {
+  createTranslation, daySum, latestTranslations, refreshLease, type LanguageTranslations, type TranslationStart,
+} from "@/lib/server/media/caption-translations";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { assetRow, colleague, courseRow, learner, owner, watchRow } from "../media/fixtures/authorization";
+import { CAPTION_SETTINGS_SQL, settingsRow } from "../media/fixtures/caption-settings";
+import { CAPTION_LINEAGE_SQL, SOURCE_FILE, SPANISH_FILE } from "../media/fixtures/caption-translation";
 import { CAPTION_FILE, CAPTION_SQL, CAPTION_VTT, EDITED_CAPTION_VTT, captionRow, fileIdOf } from "../media/fixtures/captions";
 import { ASSET_ID, OTHER_RENDER_ID, RENDER_ID } from "../media/fixtures/hls-playlists";
+import { attempt, entry, FAILED as FAILED_ATTEMPT, TOO_LONG } from "../media/fixtures/language-facts";
 import { LESSON, SQL, captureConsole, editedLiveRow, liveRow, signIn, useRouteEnvironment } from "../media/fixtures/playback";
 import { CREATED, UNI, UPDATED, connectTo, poolAnswers, poolQuery, resetPool, type Answers, type Row } from "../media/fixtures/repository";
 import {
@@ -34,7 +55,7 @@ import {
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "../media/fixtures/settings";
 import { CAPTION_JOB_SQL, JOB } from "../media/fixtures/transcribe";
 
-// Rule 14: the real clients.ts, with both AWS client factories given made-up credentials and a
+// Rule 14: the real clients.ts, with each AWS client factory given made-up credentials and a
 // stand-in handler, so nothing can reach AWS and any request that tried would be recorded.
 const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
 jest.mock("@/lib/media/s3-client", () => {
@@ -54,6 +75,10 @@ jest.mock("@/lib/media/transcribe", () => {
     ...actual,
     createTranscribeClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createTranscribeClient(cfg, mockClientOptions.current)),
   };
+});
+jest.mock("@/lib/media/translate", () => {
+  const actual = jest.requireActual<typeof import("@/lib/media/translate")>("@/lib/media/translate");
+  return { ...actual, createTranslateClient: jest.fn((cfg: Pick<MediaConfig, "region">) => actual.createTranslateClient(cfg, mockClientOptions.current)) };
 });
 
 isolateAwsEnvironment();
@@ -125,6 +150,11 @@ type DbSetup = {
 };
 
 const rowsOf = (row: Row | null): readonly Row[] => (row === null ? [] : [row]);
+/** The newest job as latestCaptionJob reads it: Transcribe failed it, with one attempt in the last 24 hours. */
+const jobRow = (changes: Row = {}): Row => ({
+  id: JOB, asset_id: ASSET_ID, render_id: RENDER_ID, language: "en", status: "failed", error_code: "transcribe_failed", started_by: null,
+  created_at: CREATED, claimable: false, starting_too_long: false, submitted_too_long: false, attempts_today: "1", copy_duration_ms: 600_000, ...changes,
+});
 
 /** The route's statements, each by a substring, with the rows it gets: a save lists its row, and a removal takes the fixture's file off. */
 function answersFor(db: DbSetup): Answers {
@@ -157,8 +187,8 @@ function answersFor(db: DbSetup): Answers {
 type World = { readonly requests: readonly CapturedRequest[] };
 
 /** Sets up the pool and S3 for one request or more: S3 gives the replies in order, and any request past them fails. */
-function setUp(db: DbSetup = {}, replies: readonly CannedResponse[] = []): World {
-  const client = poolAnswers(answersFor(db));
+function setUp(db: DbSetup = {}, replies: readonly CannedResponse[] = [], answers: Answers = answersFor(db)): World {
+  const client = poolAnswers(answers);
   connectTo(client);
   const capture = capturingHandler(...replies);
   mockClientOptions.current = { credentials: TEST_CREDENTIALS, requestHandler: capture.handler };
@@ -375,11 +405,6 @@ describe("Try again, asked of the route itself", () => {
     return postAutoCaptions(request, { params: Promise.resolve({ lessonId: decodeURIComponent(lessonId) }) });
   };
   const tryAgain = (lessonId: string = LESSON): Promise<AutoCaptionsOutcome> => requestAutoCaptions(lessonId, fresh(), autoRouteFetch, CAPTION_CALL_LIMIT_MS);
-  /** The newest job as latestCaptionJob reads it: Transcribe failed it, with one attempt in the last 24 hours. */
-  const jobRow = (changes: Row = {}): Row => ({
-    id: JOB, asset_id: ASSET_ID, render_id: RENDER_ID, language: "en", status: "failed", error_code: "transcribe_failed", started_by: null,
-    created_at: CREATED, claimable: false, starting_too_long: false, submitted_too_long: false, attempts_today: "1", copy_duration_ms: 600_000, ...changes,
-  });
   /** 5.3b's world for Try again: a failed job, no English file, and room under both caps; captions automatic unless a row says. */
   const autoWorld = (world: Omit<Case, "db"> & { readonly db?: DbSetup; readonly settings?: Readonly<Record<string, string>> }): Case => ({
     ...world, db: { job: jobRow(), caption: null, ...world.db },
@@ -416,5 +441,191 @@ describe("Try again, asked of the route itself", () => {
     const { requests } = arrange(world);
     expect(await tryAgain(lessonId)).toEqual(world.outcome);
     expect(requests).toEqual([]);
+  });
+});
+
+// Board row FB-LANGS, task D5: the caption languages' two calls, asked of their routes (design 3.6, 7.1 and 7.2).
+const TRANSLATION_ON: MediaEnv = { MEDIA_CAPTIONS: "auto", MEDIA_CAPTION_TRANSLATE: "on" };
+const SPANISH_NAME = `Espa${String.fromCodePoint(0xf1)}ol`;
+// The automatic English, the source a translation is made from; Spanish a translation made from it; nine more languages.
+const ENGLISH_ROW = captionRow({ file_id: SOURCE_FILE, source: "transcribe" });
+const SPANISH_ROW = captionRow({ language: "es", label: SPANISH_NAME, file_id: SPANISH_FILE, source: "transcribe" });
+const NINE_ROWS: readonly Row[] = ["ar", "de", "fr", "hi", "it", "ja", "ko", "pt-BR", "zh-Hans"]
+  .map((language, index) => captionRow({ language, label: language, file_id: fileIdOf(index + 1) }));
+/** translationMarks' row for the translation that made Spanish's file from English's (design 3.2, class 1). */
+const MARK_ROW: Row = { language: "es", source_language: "en", source_file_id: SOURCE_FILE, file_id: SPANISH_FILE, saved_file_id: null };
+const ENGLISH_ONLY = settingsRow({ languages: ["en"], due: [] });
+/** Spanish being translated, as both routes word it (design 3.6, rule 1). */
+const TRANSLATING = { language: "es", state: "translating", due: true, canTryAgain: false, noTries: false };
+/** createTranslation's answer for a start it took: the attempt starting. */
+const STARTED_ATTEMPT: TranslationStart = { kind: "created", translation: attempt({ status: "starting", fileId: null, sentChars: 0 }) };
+
+/** The caption languages' rows: the settings row as a change locks it and as a read finds it, the files, the marks; the gates' as DbSetup's. */
+type LanguageDb = DbSetup & {
+  readonly stored?: Row | null;
+  readonly settings?: Row | null;
+  readonly files?: readonly Row[];
+  readonly marks?: readonly Row[];
+};
+
+/** The two routes' statements, each by a substring, with the rows it gets; by default English made and Spanish not yet ticked. */
+function languageAnswersFor(db: LanguageDb): Answers {
+  const { course = courseRow(), limited = false, live = liveRow(), owned = assetRow(), locked = READY } = db;
+  const { job = jobRow({ status: "complete", error_code: null }), stored = ENGLISH_ONLY, settings = settingsRow(), files = [ENGLISH_ROW], marks = [] } = db;
+  return [
+    ["SELECT c.owner_user_id, c.university_id FROM course_lessons", rowsOf(course)],
+    [SQL.limit, limited ? [] : [{ allowed: true, retry_ms: 0 }]],
+    [SQL.retry, [{ retry_ms: 42_000 }]],
+    [SQL.live, rowsOf(live)],
+    ["SELECT owner_user_id, university_id, deleted_at FROM media_assets", rowsOf(owned)],
+    [CAPTION_SQL.lockAsset, [locked]],
+    // The lock's statement holds the read's, so it is matched first.
+    [CAPTION_SETTINGS_SQL.lock, rowsOf(stored)],
+    [CAPTION_SETTINGS_SQL.find, rowsOf(settings)],
+    [CAPTION_SETTINGS_SQL.save, [{ asset_id: ASSET_ID }]],
+    [CAPTION_SQL.list, files],
+    [CAPTION_LINEAGE_SQL.marks, marks],
+    [CAPTION_JOB_SQL.latest, rowsOf(job)],
+  ];
+}
+
+/** One caption languages' request: a Case with their rows, the settings beside translation on, and what the translation records answer. */
+type LanguageCase = Omit<Case, "db"> & {
+  readonly db?: LanguageDb;
+  readonly env?: MediaEnv;
+  readonly translations?: readonly LanguageTranslations[];
+  readonly start?: TranslationStart;
+};
+
+function arrangeLanguages({ who, db = {}, replies, env, translations = [], start = STARTED_ATTEMPT, then }: LanguageCase): World {
+  signIn(who === undefined ? owner : who);
+  const world = setUp(db, replies, languageAnswersFor(db));
+  useSettingsInProcessEnv({ ...TRANSLATION_ON, ...env });
+  jest.mocked(latestTranslations).mockResolvedValue(translations);
+  jest.mocked(daySum).mockResolvedValue(0);
+  jest.mocked(createTranslation).mockResolvedValue(start);
+  jest.mocked(refreshLease).mockResolvedValue(false);
+  then?.();
+  return world;
+}
+
+/** Before each caption languages' case: nothing scheduled, the stand-ins blank, and the step's memory in this process cleared. */
+function blankLanguages(): void {
+  jest.mocked(after).mockReset();
+  for (const standIn of [createTranslation, latestTranslations, daySum, refreshLease]) jest.mocked(standIn).mockReset();
+  resetTranslateCacheForTests();
+}
+
+/**
+ * The stand-in fetch for the caption languages' calls: the settings PUT handed to its route's handler, and Try again's or
+ * Translate again's POST to the translate route's, with the lesson id and the language read from where the routes' folders
+ * put them. Any other path or method throws, which the calls read as failed.
+ */
+const languageFetch: FetchFn = (url, init) => {
+  const [start, api, media, lessons, lessonId, ...route] = url.split("/");
+  const request = new Request(`http://${HOST}${url}`, {
+    method: init.method, headers: { ...(init.headers as Readonly<Record<string, string>> | undefined), host: HOST }, body: init.body, signal: init.signal,
+  });
+  const ours = [start, api, media, lessons].join("/") === "/api/media/lessons";
+  if (ours && init.method === "PUT" && route.join("/") === "caption-settings/") {
+    return putCaptionSettings(request, { params: Promise.resolve({ lessonId: decodeURIComponent(lessonId) }) });
+  }
+  const [captions, language, translate, end] = route;
+  if (ours && init.method === "POST" && route.length === 4 && [captions, translate, end].join("/") === "captions/translate/") {
+    return postTranslation(request, { params: Promise.resolve({ lessonId: decodeURIComponent(lessonId), language: decodeURIComponent(language) }) });
+  }
+  throw new Error(`not a caption languages route: ${String(init.method)} ${url}`);
+};
+
+describe("a caption languages change, asked of the settings route itself (FB-LANGS, task D5)", () => {
+  const TICK: CaptionSettingsChange = { spokenLanguage: "en", languages: ["en", "es"] };
+  const UNTICK: CaptionSettingsChange = { spokenLanguage: "en", languages: ["en"] };
+  const change = (body: CaptionSettingsChange = TICK): Promise<SettingsOutcome> =>
+    requestCaptionSettings(LESSON, body, fresh(), languageFetch, CAPTION_CALL_LIMIT_MS);
+  const languagesOf = (ticked: readonly string[], translations: readonly unknown[]) =>
+    ({ kind: "saved", captionLanguages: { spoken: "en", ticked, fromSound: true, canChangeSpoken: false, translations } });
+
+  beforeEach(blankLanguages);
+
+  it("a tick of Spanish with English there reads as saved, with the route's own part: Spanish being translated, its start scheduled after the answer", async () => {
+    const { requests } = arrangeLanguages({ outcome: null });
+    expect(await change()).toStrictEqual(languagesOf(["en", "es"], [TRANSLATING]));
+    expect([requests, jest.mocked(after).mock.calls.length]).toEqual([[], 1]);
+  });
+
+  it("an untick of Spanish, which holds no file, reads as saved with English alone, and schedules nothing", async () => {
+    const { requests } = arrangeLanguages({ db: { stored: settingsRow(), settings: ENGLISH_ONLY }, outcome: null });
+    expect(await change(UNTICK)).toStrictEqual(languagesOf(["en"], []));
+    expect([requests, jest.mocked(after).mock.calls.length]).toEqual([[], 0]);
+  });
+
+  it.each<readonly [label: string, body: CaptionSettingsChange, world: LanguageCase]>([
+    ["a tick on a video with captions in 10 languages", TICK, { db: { files: [ENGLISH_ROW, ...NINE_ROWS] }, outcome: refused("caption_too_many_languages") }],
+    ["an untick of Spanish a translation made, which only Remove takes", UNTICK, {
+      db: { stored: settingsRow({ due: [] }), files: [ENGLISH_ROW, SPANISH_ROW], marks: [MARK_ROW] }, outcome: refused("stale"),
+    }],
+    ["no live video", TICK, { db: { live: null }, outcome: refused("wrong_state") }],
+    ["a video no longer ready under the lock", TICK, { db: { locked: { status: "deleting", deleted_at: null } }, outcome: refused("wrong_state") }],
+    ["translation switched off", TICK, { env: { MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("translation_off") }],
+    ["captions upload", TICK, { env: { MEDIA_CAPTIONS: "upload", MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("auto_captions_off") }],
+    ["captions off", TICK, { env: { MEDIA_CAPTIONS: "off", MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("captions_off") }],
+    ["the course's owner when someone else uploaded the video", TICK, { who: colleague, db: NOT_THE_UPLOADER, outcome: refused("caption_not_uploader") }],
+    ["a learner, whom the role check refuses", TICK, { who: learner, outcome: refused("lesson_gone") }],
+    ["a tutor who doesn't manage the lesson", TICK, { who: colleague, outcome: refused("lesson_gone") }],
+    ["signed out", TICK, { who: null, outcome: refused("signed_out") }],
+    ["the limit reached", TICK, { db: { limited: true }, outcome: LIMITED }],
+    // Until Part E the video's own spoken language is the only one the route takes: its bare 400 is a fault in the caller.
+    ["another spoken language", { spokenLanguage: "es", languages: ["en", "es"] }, { outcome: FAILED }],
+    ["lecture video off", TICK, { env: { MEDIA_PIPELINE: "off" }, outcome: FAILED }],
+    ["a database fault", TICK, { then: databaseFault, outcome: FAILED }],
+  ])("each refusal reads as its own outcome, with nothing scheduled and no request to AWS: %s", async (_label, body, world) => {
+    const { requests } = arrangeLanguages(world);
+    expect(await change(body)).toEqual(world.outcome);
+    expect([requests, jest.mocked(after).mock.calls.length]).toEqual([[], 0]);
+  });
+});
+
+describe("Try again and Translate again, asked of the translate route itself (FB-LANGS, task D5)", () => {
+  const press = (revision: string | null = null): Promise<TranslateOutcome> =>
+    requestCaptionTranslation(LESSON, "es", revision, fresh(), languageFetch, CAPTION_CALL_LIMIT_MS);
+  /** Try again's world: Spanish ticked, its newest attempt failed and no file, English there (L5 a; design 3.6, rule 5), unless a row says. */
+  const tryWorld = (world: LanguageCase): LanguageCase => ({ translations: [entry(FAILED_ATTEMPT)], ...world, db: { settings: settingsRow({ due: [] }), ...world.db } });
+  const WITH_SPANISH: LanguageDb = { files: [ENGLISH_ROW, SPANISH_ROW] };
+
+  beforeEach(blankLanguages);
+
+  it("a Try again the route takes reads as translating, with the route's own entry, after its one read of English's file", async () => {
+    const { requests } = arrangeLanguages(tryWorld({ replies: [fileReply(CAPTION_VTT)], outcome: null }));
+    expect(await press()).toStrictEqual({ kind: "translating", translation: TRANSLATING });
+    // The run goes on after the answer, which here is only recorded: no request reaches Translate.
+    expect([requests.map((request) => request.method), requests[0].path.includes(SOURCE_FILE), jest.mocked(after).mock.calls.length]).toEqual([["GET"], true, 1]);
+  });
+
+  it.each<readonly [label: string, revision: string | null, world: LanguageCase]>([
+    ["{} while Spanish holds a file", null, tryWorld({ db: WITH_SPANISH, outcome: refused("stale") })],
+    ["no live video", null, tryWorld({ db: { live: null }, outcome: refused("wrong_state") })],
+    ["Translate again on an edited video", revisionOf(SPANISH_FILE), tryWorld({ db: { ...WITH_SPANISH, live: editedLiveRow() }, outcome: refused("caption_edited_video") })],
+    ["a new language on a video with captions in 10", null, tryWorld({ db: { files: [ENGLISH_ROW, ...NINE_ROWS] }, outcome: refused("caption_too_many_languages") })],
+    ["a translation found running under the lock", null, tryWorld({
+      replies: [fileReply(CAPTION_VTT)], start: { kind: "active" }, outcome: refused("translation_active"), asked: ["GET"],
+    })],
+    ["Spanish's 3 tries used today", null, tryWorld({ translations: [entry(FAILED_ATTEMPT, { attemptsToday: 3 })], outcome: refused("translation_limit") })],
+    ["Spanish not ticked", null, tryWorld({ db: { settings: ENGLISH_ONLY }, outcome: refused("translation_exists") })],
+    ["English too long for one day's characters", null, tryWorld({ translations: [entry(TOO_LONG)], outcome: refused("translation_refused") })],
+    ["translation switched off", null, tryWorld({ env: { MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("translation_off") })],
+    ["captions upload", null, tryWorld({ env: { MEDIA_CAPTIONS: "upload", MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("auto_captions_off") })],
+    ["captions off", null, tryWorld({ env: { MEDIA_CAPTIONS: "off", MEDIA_CAPTION_TRANSLATE: undefined }, outcome: refused("captions_off") })],
+    ["the course's owner when someone else uploaded the video", null, tryWorld({ who: colleague, db: NOT_THE_UPLOADER, outcome: refused("caption_not_uploader") })],
+    ["a learner, whom the role check refuses", null, tryWorld({ who: learner, outcome: refused("lesson_gone") })],
+    ["a tutor who doesn't manage the lesson", null, tryWorld({ who: colleague, outcome: refused("lesson_gone") })],
+    ["signed out", null, tryWorld({ who: null, outcome: refused("signed_out") })],
+    ["the limit reached", null, tryWorld({ db: { limited: true }, outcome: LIMITED })],
+    ["S3 refusing the read of English's file", null, tryWorld({ replies: [s3ErrorReply(403, "AccessDenied")], outcome: FAILED, asked: ["GET"] })],
+    ["lecture video off", null, tryWorld({ env: { MEDIA_PIPELINE: "off" }, outcome: FAILED })],
+    ["a database fault", null, tryWorld({ then: databaseFault, outcome: FAILED })],
+  ])("each refusal reads as its own outcome, with nothing scheduled: %s", async (_label, revision, world) => {
+    const { requests } = arrangeLanguages(world);
+    expect(await press(revision)).toEqual(world.outcome);
+    expect([requests.map((request) => request.method), jest.mocked(after).mock.calls.length]).toEqual([world.asked ?? [], 0]);
   });
 });
