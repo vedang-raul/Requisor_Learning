@@ -12,12 +12,20 @@
 // fullScreenBarShown (Q6). While the seek bar has the focus, its spoken value says where the video
 // stood when it last moved or stopped, or when the seek bar got the focus, never at each timeupdate,
 // so a screen reader doesn't read the time out every second; without the focus it follows the video
-// (spoken). It runs in the browser, Safari 15 included (package.json's browserslist): none of .at,
-// findLast or Object.hasOwn.
+// (spoken). Step 2 adds the quality button and its menu (P4, P5, P7): the state keeps what the
+// quality port last said in its plain numbers alone, the sizes offered, the choice and the height
+// that plays, whatever else a reading might carry, and barFacts draws the button from it
+// (qualityFacts, bar-quality.ts). The quality menu opens only while its button is there, and closes
+// when the button goes. Since the board's review of step 2, barFacts is told whether the bar is the
+// compact one, P7 a's look, as it is told about full screen: the container reads the player's own
+// width (bar-width.ts), so the state keeps no flag of its own. It runs in the browser, Safari 15
+// included (package.json's browserslist): none of .at, findLast or Object.hasOwn.
+import { qualityFacts, type QualityFacts } from "./bar-quality";
 import { clockTime, spokenPosition, timeReadout } from "./bar-time";
 import { fullScreenBarShown } from "./bar-visibility";
 import type { Playback } from "./hls-controller";
 import { PLAYBACK_SPEEDS } from "./playback-choices";
+import { isHeight, NO_QUALITY, type QualityReading } from "./quality-port";
 
 /** What the element reads, as the bar takes it (readBar, bar-media.ts). */
 export type BarReading = {
@@ -35,8 +43,8 @@ export type BarReading = {
   readonly rate: number;
 };
 
-/** The bar's menus: the captions menu (P6) and the speed menu (P3), one open at a time. */
-export type BarMenu = "speed" | "captions";
+/** The bar's menus: the captions menu (P6), the speed menu (P3) and the quality menu (P4), one open at a time. */
+export type BarMenu = "speed" | "captions" | "quality";
 
 /** Picture in picture's button (Q3): none where the browser doesn't offer it, else off, or on while the video is in it. */
 export type PictureInPicture = "none" | "off" | "on";
@@ -86,10 +94,16 @@ export type BarState = {
   /**
    * Whether the focus is in the player box, as its focus events last said. React hears no event
    * while it commits, so when a commit takes away the control that had the focus (the captions
-   * button, for a new version without captions) this still says the box had it, while the page
-   * reports the body: the new playback's note then puts it on the video (D16, notePlayback).
+   * button, for a new version without captions; Mute, the volume or picture in picture, as the bar
+   * turns compact) this still says the box had it, while the page reports the body: the new
+   * playback's note, or the compact bar's, then puts it on the video (D16, notePlayback, noteCompact).
    */
   readonly focusInBox: boolean;
+  /**
+   * What the quality port last said (quality-port.ts), in its three plain fields alone: the sizes the
+   * screen is offered, by height, the choice, Auto or a height, and the height that plays now.
+   */
+  readonly quality: QualityReading;
 };
 
 /**
@@ -98,8 +112,8 @@ export type BarState = {
  * a fresh reading; a new playback, with where the carry stood; a menu opening or closing; the
  * captions the element's text tracks show, and a language the learner chose; in full screen, the
  * learner's activity and a later look at the time; the focus coming into the bar or leaving it; the
- * seek bar getting the focus, when it says where the video stands, and losing it; and the focus
- * coming into the player box or leaving it.
+ * seek bar getting the focus, when it says where the video stands, and losing it; the focus coming
+ * into the player box or leaving it; and the quality port's reading.
  */
 export type BarUpdate =
   | { readonly type: "attached"; readonly reading: BarReading; readonly speeds: readonly number[]; readonly pictureInPicture?: boolean }
@@ -111,7 +125,8 @@ export type BarUpdate =
   | { readonly type: "activity" | "tick"; readonly at: number }
   | { readonly type: "focus"; readonly inside: boolean }
   | { readonly type: "seekFocus" | "seekBlur" }
-  | { readonly type: "boxFocus"; readonly inside: boolean };
+  | { readonly type: "boxFocus"; readonly inside: boolean }
+  | { readonly type: "quality"; readonly reading: QualityReading };
 
 /** The seek bar's values, as P2 draws them: whole seconds, the spoken value, and the two fills' widths. */
 export type SeekFacts = {
@@ -140,9 +155,9 @@ export type BarFacts = {
   readonly seek: SeekFacts | null;
   /** The clock in the row: "3:12 / 41:05", "0:00" before the first play. */
   readonly time: string;
-  /** On a phone held upright, the position under the seek bar (P7). */
+  /** On the compact bar, as on a phone held upright, the position under the seek bar (P7). */
   readonly position: string;
-  /** On a phone held upright, the length under the seek bar, or "" while unknown (P7). */
+  /** On the compact bar, as on a phone held upright, the length under the seek bar, or "" while unknown (P7). */
   readonly length: string;
   readonly muted: boolean;
   /** The volume slider's value, 0 to 100, and 0 while muted. */
@@ -165,6 +180,14 @@ export type BarFacts = {
    * counts as none, and its own key handler plays from it, as pressing it does.
    */
   readonly keyboardInBar: boolean;
+  /** The quality button and its menu (P4, P5, P7 a), or null for none: fewer than two sizes, or Safari's own player (P7 b). */
+  readonly quality: QualityFacts | null;
+  /**
+   * Whether the bar is the compact one, P7 a's look, as barFacts is told from the player's width: the
+   * times under the seek bar, no volume and no picture in picture, the menus right on their buttons,
+   * and the quality button reading just "Auto"; else the wide one, P2's.
+   */
+  readonly compact: boolean;
 };
 
 /** The element as the bar takes it before it has read one: paused at 0, its own defaults. */
@@ -200,7 +223,7 @@ export function initialBarState(): BarState {
   return {
     reading: NO_READING, started: false, hold: null, length: Number.NaN, speeds: PLAYBACK_SPEEDS, menu: null,
     captions: null, chosen: null, pipOffered: false, inPip: false, lastActivity: 0, now: 0, focusInside: false, spoken: 0,
-    seekFocused: false, focusInBox: false,
+    seekFocused: false, focusInBox: false, quality: NO_QUALITY,
   };
 }
 
@@ -239,6 +262,32 @@ function onPlayback(state: BarState, resume: Playback["resume"] | null, carried:
   return spokenNow(update(state, { started: state.started || carried !== null, hold: carried !== null && carried > 0 ? carried : null }));
 }
 
+/** The port's reading in its three plain fields alone, frozen: only sizes, Auto or a size chosen, and a size or nothing playing. */
+function plainQuality({ heights, choice, playing }: QualityReading): QualityReading {
+  return Object.freeze({
+    heights: Object.freeze(heights.filter(isHeight)), choice: isHeight(choice) ? choice : "auto", playing: isHeight(playing) ? playing : null,
+  });
+}
+
+const sameQuality = (a: QualityReading, b: QualityReading): boolean => a.choice === b.choice && a.playing === b.playing
+  && a.heights.length === b.heights.length && a.heights.every((height, index) => height === b.heights[index]);
+
+/** The quality button and its menu the state draws on the bar given, compact or wide, or null for none. */
+const qualityOf = ({ quality }: BarState, compact: boolean): QualityFacts | null => qualityFacts({ ...quality, compact });
+
+/** Whether the state draws a quality button: the compact bar changes its words, never whether it is there. */
+const hasQualityButton = (state: BarState): boolean => qualityOf(state, false) !== null;
+
+/**
+ * The port's reading, kept in its plain fields alone, or the very same state for one that says what
+ * the state holds. A reading that takes the button away, as a new video's, closes its menu.
+ */
+function onQuality(state: BarState, reading: QualityReading): BarState {
+  const heard = plainQuality(reading);
+  const next = update(state, { quality: sameQuality(heard, state.quality) ? state.quality : heard });
+  return next.menu === "quality" && !hasQualityButton(next) ? update(next, { menu: null }) : next;
+}
+
 /** The bar's next state, for useReducer. An update that changes nothing gives back the very same state. */
 export function barReducer(state: BarState, change: BarUpdate): BarState {
   switch (change.type) {
@@ -253,7 +302,8 @@ export function barReducer(state: BarState, change: BarUpdate): BarState {
     case "playback":
       return onPlayback(state, change.resume, change.carried);
     case "menu":
-      return update(state, { menu: change.menu });
+      // Only its button opens the quality menu: without the button there is none to open.
+      return change.menu === "quality" && !hasQualityButton(state) ? state : update(state, { menu: change.menu });
     case "captions":
       return update(state, { captions: change.showing });
     case "chose":
@@ -270,6 +320,8 @@ export function barReducer(state: BarState, change: BarUpdate): BarState {
       return spokenNow(update(state, { seekFocused: false }));
     case "boxFocus":
       return update(state, { focusInBox: change.inside });
+    case "quality":
+      return onQuality(state, change.reading);
   }
 }
 
@@ -308,11 +360,12 @@ const barShownOf = (state: BarState, fullScreen: boolean): boolean => !fullScree
 
 /**
  * What the bar draws for the state, whether the container's loading or error look covers the
- * picture, which hides our Play, and whether the whole player is in full screen (P8). Until the
- * first play the time reads 0:00 and the seek bar is off (P1); after it, the position shown is the
- * held one during a renewal, and the length the element's own, or the last it gave.
+ * picture, which hides our Play, whether the whole player is in full screen (P8), and whether the
+ * bar is the compact one, as the container read the player's width (P7 a's look). Until the first
+ * play the time reads 0:00 and the seek bar is off (P1); after it, the position shown is the held
+ * one during a renewal, and the length the element's own, or the last it gave.
  */
-export function barFacts(state: BarState, covered: boolean, fullScreen = false): BarFacts {
+export function barFacts(state: BarState, covered: boolean, fullScreen = false, compact = false): BarFacts {
   const { reading, started, speeds, menu } = state;
   const at = shownAt(state);
   const span = isLength(reading.duration) ? reading.duration : state.length;
@@ -338,5 +391,7 @@ export function barFacts(state: BarState, covered: boolean, fullScreen = false):
     fullScreen,
     barShown: barShownOf(state, fullScreen),
     keyboardInBar: state.focusInside,
+    quality: qualityOf(state, compact),
+    compact,
   };
 }

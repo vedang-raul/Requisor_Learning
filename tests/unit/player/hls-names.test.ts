@@ -7,8 +7,12 @@ import { fakeHls } from "./fixtures/fake-hls";
 
 const DECLARATIONS = readFileSync(resolve(__dirname, "..", "..", "..", "node_modules", "hls.js", "dist", "hls.d.ts"), "utf8");
 
-// The names the player uses, with their values in hls.js 1.7.4.
-const EVENTS = { MANIFEST_PARSED: "hlsManifestParsed", ERROR: "hlsError", FRAG_BUFFERED: "hlsFragBuffered", MEDIA_ENDED: "hlsMediaEnded" };
+// The names the player uses, with their values in hls.js 1.7.4. Changed on purpose for the quality
+// menu (option B's step 2): LEVEL_SWITCHED, which says what the picture plays now.
+const EVENTS = {
+  MANIFEST_PARSED: "hlsManifestParsed", ERROR: "hlsError", FRAG_BUFFERED: "hlsFragBuffered", MEDIA_ENDED: "hlsMediaEnded",
+  LEVEL_SWITCHED: "hlsLevelSwitched",
+};
 const ERROR_TYPES = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError" };
 
 /** The members of one of the enums hls.d.ts declares, as written there. */
@@ -132,5 +136,30 @@ describe("hls.js's levels, bandwidth estimate and cap on Auto", () => {
     expect([inBuild(/this\.hls\.bandwidthEstimate = startingBwEstimate;/), inBuild(/this\.hls\.trigger\(Events\.MANIFEST_PARSED, edata\);/)]).toEqual([1, 1]);
     expect(lift).toBeGreaterThan(-1);
     expect(lift).toBeLessThan(parsed);
+  });
+});
+
+// The quality menu (option B's step 2): the learner's pick goes to hls.js through nextLevel, and
+// what the picture plays now comes from LEVEL_SWITCHED (hls-quality.ts). tsc checks the member's
+// type (attach-hls.test.ts); these check that hls.js still has them and still does what the menu
+// builds on.
+describe("hls.js's level switch", () => {
+  it("hls.js still declares nextLevel, and LEVEL_SWITCHED's data still names the level by its index alone", () => {
+    expect(declaredClass("Hls")).toEqual(expect.arrayContaining(["get nextLevel(): number;", "set nextLevel(newLevel: number);"]));
+    expect(declaredObject("LevelSwitchedData").split("\n").map((line) => line.trim()).filter(Boolean)).toEqual(["level: number;"]);
+  });
+
+  // A pick plays from the next fragment on without stopping playback: nextLevel makes it hls.js's
+  // manual level, which Auto's choice and its cap no longer touch, and switches at the next
+  // fragment, flushing only the buffer after it. -1 gives the choice back to Auto.
+  it("setting nextLevel still makes it hls.js's manual level, then switches at the next fragment", () => {
+    expect(inBuild(/set nextLevel\(newLevel\) \{\s+this\.logger\.log\(`set nextLevel:\$\{newLevel\}`\);\s+this\.levelController\.manualLevel = newLevel;\s+this\.streamController\.nextLevelSwitch\(\);\s+\}/)).toBe(1);
+  });
+
+  // LEVEL_SWITCHED comes when the fragment that plays is of another level than the one before it,
+  // so it says what the picture shows, not what hls.js loads next (LEVEL_SWITCHING, whose data
+  // holds the level's URLs).
+  it("hls.js still sends LEVEL_SWITCHED with the playing fragment's level alone, when it changes", () => {
+    expect(inBuild(/if \(\(previousFrag == null \? void 0 : previousFrag\.level\) !== fragCurrentLevel\) \{\s+this\.hls\.trigger\(Events\.LEVEL_SWITCHED, \{\s+level: fragCurrentLevel\s+\}\);/)).toBe(1);
   });
 });

@@ -32,8 +32,9 @@ const CAPTIONS: readonly SessionCaption[] = [
   { language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/?v=0123456789abcdef" },
 ];
 // Changed on purpose for the next step (P8): the bar also hears whether the whole player is in full screen, and gets the frame to put there.
+// Changed on purpose for the board's review of step 2: and whether it is the compact one, by the player's width.
 const FRAME_REF = { current: null };
-const BAR = { covered: false, fullScreen: false, frame: FRAME_REF };
+const BAR = { covered: false, fullScreen: false, compact: false, frame: FRAME_REF };
 const LEARNER: Props = { playback: PLAYBACK, link: LINK, poster: POSTER, title: "Week 1: Welcome", captions: [], bar: BAR };
 const VIDEO_CLASS = "aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible";
 // P8: in the whole player's full screen the video fills the player box, and the browser letterboxes the picture in it.
@@ -101,6 +102,14 @@ describe("HlsPlayer on a learner's page", () => {
     expect(bar.props.frame).toBe(FRAME_REF);
     expect(bar.props.captions).toBe(CAPTIONS);
     expect(probe(LEARNER).props.fullScreen).toBe(false);
+  });
+
+  // The board's review of step 2: the container reads the player's width from its frame, and the
+  // bar is the compact one, P7 a's look, while the player is too narrow for the wide row.
+  it("hands the bar whether it is the compact one, as the container read it from the player's width, and the bar draws that look", () => {
+    expect([probe(LEARNER).props.compact, probe({ ...LEARNER, bar: { ...BAR, compact: true } }).props.compact]).toEqual([false, true]);
+    const [wide, compact] = [false, true].map((narrow) => render({ ...LEARNER, bar: { ...BAR, compact: narrow } }));
+    expect([wide.includes('aria-label="Volume"'), compact.includes('aria-label="Volume"')]).toEqual([true, false]);
   });
 
   it("in the whole player's full screen the video fills the player box, the picture letterboxed in it (P8)", () => {

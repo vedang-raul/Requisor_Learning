@@ -12,7 +12,12 @@
 // text tracks (P6), and whether the browser offers picture in picture for it (Q3). It keeps the
 // focus in the player box when the control that had it goes (D16): a new video's start and the
 // bar hiding in full screen move a focus in the bar to the video, and a new playback puts one that
-// fell to the page with the control that had it on the video. Nothing here logs.
+// fell to the page with the control that had it on the video. Since step 2 it also watches the
+// quality port on the player's link for the bar's life, taking its reading at once and then each
+// new one (P4, P5). Whether the bar is the compact one (P7 a) is not watched here: since the
+// board's review of step 2 the container reads the player's own width and tells the bar
+// (bar-width.ts). Since the verify of that fix, as the bar turns compact, a focus that fell to the
+// page with Mute, the volume or picture in picture goes to the video (D16). Nothing here logs.
 import { showingCaptions, TRACK_EVENTS, type CaptionTracks } from "./bar-captions";
 import { focusChosen, type MenuElement } from "./bar-menu";
 import { BAR_EVENTS, pictureInPictureOffered, readBar, type BarMedia, type PictureDocument, type PictureVideo } from "./bar-media";
@@ -21,6 +26,7 @@ import type { BarUpdate } from "./bar-state";
 import { setSpeed, type Playback, type PlayerLink } from "./hls-controller";
 import { readKeptSpeed, type StorageView } from "./kept-speed";
 import { focusQuietly } from "./page-actions";
+import type { QualityPort } from "./quality-port";
 
 export type BarDispatch = (change: BarUpdate) => void;
 export type Cleanup = () => void;
@@ -143,6 +149,32 @@ export function notePlayback({ playback, link, dispatch, boxHadFocus = false, ..
   return NOTHING;
 }
 
+export type CompactNoteInput = Pick<BarFocusPlaces, "doc" | "media"> & {
+  /** Whether the bar is the compact one, P7 a's look, as this render draws it. */
+  readonly compact: boolean;
+  readonly dispatch: BarDispatch;
+  /** Whether the player box had the focus, as its focus events last said before this render (the bar's focusInBox). */
+  readonly boxHadFocus?: boolean;
+};
+
+/**
+ * As the bar turns compact, Mute, the volume slider and picture in picture leave it (P7 a), as when
+ * a mid-size player leaves full screen, where it was the whole screen, a window narrows or a tablet
+ * turns. The page drops a focus on one of them to its body, where Space scrolls the lesson and the
+ * player's keys stop, the drop D16 guards against. React hears no blur while it commits, so the
+ * box's note still says it had the focus: then the video takes it, without scrolling, and the bar,
+ * which heard no blur either, is told the focus left it, or in full screen it would stay over the
+ * picture, as a new playback does (notePlayback). A focus anywhere else stays where it is, and the
+ * wide bar takes nothing away that can hold it.
+ */
+export function noteCompact({ compact, boxHadFocus = false, dispatch, ...places }: CompactNoteInput): Cleanup {
+  if (compact && boxHadFocus && fellToPage(places.doc)) {
+    focusQuietly(places.media);
+    dispatch({ type: "focus", inside: false });
+  }
+  return NOTHING;
+}
+
 export type BarShownInput = BarFocusPlaces & {
   /** Whether the bar shows, as this render draws it: always in the page; in full screen, by fullScreenBarShown (Q6). */
   readonly shown: boolean;
@@ -194,4 +226,20 @@ export function watchMenu({ open, doc, box, anchor, menu, dispatch }: MenuWatchI
   };
   doc.addEventListener("click", onClick, true);
   return () => doc.removeEventListener("click", onClick, true);
+}
+
+export type QualityWatchInput = {
+  /** The quality port on the player's link (qualityPortOf), the same for the link's life. */
+  readonly port: QualityPort;
+  readonly dispatch: BarDispatch;
+};
+
+/**
+ * Hands the bar the quality port's reading at once, then each new one, until the cleanup. The bar
+ * subscribes once for its life: the link, and the hub on it, outlive every hls.js instance, so the
+ * button doesn't blink out at a renewal. The bar keeps the readings, plain numbers, never the port.
+ */
+export function watchQuality({ port, dispatch }: QualityWatchInput): Cleanup {
+  dispatch({ type: "quality", reading: port.read() });
+  return port.watch((reading) => dispatch({ type: "quality", reading }));
 }

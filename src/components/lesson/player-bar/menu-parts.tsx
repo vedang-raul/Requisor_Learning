@@ -1,9 +1,10 @@
-// The parts the control bar's two menus share (the owner's approved mock of 11 Dec,
-// player-controls.html, option B): the speed menu (P3) and the captions menu (P6), each opening
-// upward over the picture from its button, in the approved captions menu's look (.ccm), 26 px above
-// its button; on a phone held upright it sits right on the button, with closer rows, so all six
-// speeds fit over a 16:9 picture. A menu is a role="menu" named and headed as its button, of
-// menuitemradio buttons, each saying whether it is checked and ticked when it is, after the ARIA
+// The parts the control bar's menus share (the owner's approved mock of 11 Dec,
+// player-controls.html, option B): the speed menu (P3), the captions menu (P6) and, since step 2,
+// the quality menu (P4, P5), each opening upward over the picture from its button, in the approved
+// captions menu's look (.ccm), 26 px above its button; on the compact bar (P7 a's look, by the
+// player's width since the board's review of step 2) it sits right on the button, with closer rows,
+// so all six speeds fit over a 16:9 picture. A menu is a role="menu" named and headed as its button,
+// of menuitemradio buttons, each saying whether it is checked and ticked when it is, after the ARIA
 // menu button pattern (bar-handlers.ts moves the focus among them). Plain functions, no hooks; no
 // "use client": only the bar's client component renders them.
 import type { ReactElement, Ref } from "react";
@@ -19,18 +20,25 @@ export type MenuRefs = {
 
 /** A menu's button and the menu, side by side, so the menu opens from the button. */
 export const ANCHOR = "relative inline-flex flex-none";
-const MENU = "absolute bottom-full right-0 z-10 min-w-[150px] whitespace-nowrap rounded-[10px] bg-zinc-900 p-1.5 text-[13px] text-white"
-  + " shadow-[0_8px_24px_rgba(0,0,0,.4)] sm:bottom-[calc(100%+26px)]";
+const MENU = "absolute right-0 z-10 min-w-[150px] whitespace-nowrap rounded-[10px] bg-zinc-900 p-1.5 text-[13px] text-white"
+  + " shadow-[0_8px_24px_rgba(0,0,0,.4)]";
+// Right on its button on the compact bar, and 26 px above it on the wide one.
+const MENU_COMPACT = `${MENU} bottom-full`;
+const MENU_WIDE = `${MENU} bottom-[calc(100%+26px)]`;
 const HEADING = "px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[.05em] text-zinc-400";
-const ITEM = `flex w-full items-center gap-2 rounded-md px-2.5 py-1 text-left hover:bg-white/10 ${FOCUS_RING} sm:py-1.5`;
+const ITEM = `flex w-full items-center gap-2 rounded-md px-2.5 text-left hover:bg-white/10 ${FOCUS_RING}`;
+// Closer rows on the compact bar.
+const ITEM_COMPACT = `${ITEM} py-1`;
+const ITEM_WIDE = `${ITEM} py-1.5`;
 const CHECKED = "bg-white/[.12]";
 const TICK = "h-3.5 w-3.5 flex-none";
 
 /** One choice in a menu: its key, what it reads, whether it is the one in use, and what picking it does. */
 export type MenuChoice = { readonly key: string; readonly label: string; readonly checked: boolean; readonly onPick: () => void };
 
-/** One choice in a menu: ticked and checked when it is the one in use; reached by the arrows, not Tab. */
-export function menuItem({ key, label, checked, onPick }: MenuChoice): ReactElement {
+/** One choice in a menu: ticked and checked when it is the one in use; reached by the arrows, not Tab. Closer on the compact bar. */
+export function menuItem({ key, label, checked, onPick }: MenuChoice, compact: boolean): ReactElement {
+  const look = compact ? ITEM_COMPACT : ITEM_WIDE;
   return (
     <button
       key={key}
@@ -39,7 +47,7 @@ export function menuItem({ key, label, checked, onPick }: MenuChoice): ReactElem
       aria-checked={checked}
       tabIndex={-1}
       onClick={onPick}
-      className={checked ? `${ITEM} ${CHECKED}` : ITEM}
+      className={checked ? `${look} ${CHECKED}` : look}
     >
       {checked ? <Check className={TICK} aria-hidden="true" /> : <span aria-hidden="true" className={TICK} />}
       {label}
@@ -47,10 +55,13 @@ export function menuItem({ key, label, checked, onPick }: MenuChoice): ReactElem
   );
 }
 
-/** An open menu, named and headed as given, holding its choices. The heading is for the eye: the menu's name says it to a screen reader. */
-export function openMenu(name: string, choices: readonly ReactElement[], ref: Ref<HTMLDivElement>): ReactElement {
+/**
+ * An open menu, named and headed as given, holding its choices, right on its button on the compact
+ * bar. The heading is for the eye: the menu's name says it to a screen reader.
+ */
+export function openMenu(name: string, choices: readonly ReactElement[], ref: Ref<HTMLDivElement>, compact: boolean): ReactElement {
   return (
-    <div ref={ref} role="menu" aria-label={name} className={MENU}>
+    <div ref={ref} role="menu" aria-label={name} className={compact ? MENU_COMPACT : MENU_WIDE}>
       <p aria-hidden="true" className={HEADING}>{name}</p>
       {choices}
     </div>

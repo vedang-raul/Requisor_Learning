@@ -13,10 +13,17 @@
 // room under the picture from the start; the editor's keeps the browser's controls. The bar puts
 // the frame in full screen, the whole player (P8): the frame then fills the screen, the bar sits
 // over the picture, the note shows over the picture rather than under it, and a new version leaves
-// the learner there (exitFullscreenFor). An eighth effect tells the reducer of each change.
-import { useEffect, useReducer, useRef } from "react";
+// the learner there (exitFullscreenFor). An eighth effect tells the reducer of each change. Since
+// the board's review of option B's step 2, a last effect reads the frame's width for the player's
+// life (watchPlayerWidth): the bar is the compact one, P7 a's look, while the player is narrower
+// than the wide row needs, whatever the window, the container tells the bar so, and the frame keeps
+// under the picture the room that very bar takes. Since the verify of that fix it is a layout
+// effect, run again at each change of full screen, so its first read is rendered before the browser
+// paints and the lesson under the player never moves: it hands over the page's document and window,
+// whose root font size and full screen decide with the width.
+import { useEffect, useLayoutEffect, useReducer, useRef } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
-import { BAR_ROOM } from "@/components/lesson/player-bar/bar-room";
+import { barRoom } from "@/components/lesson/player-bar/bar-room";
 import type { LessonMedia } from "@/lib/courses/lesson-video-mask";
 import type { Playback, PlayerLink, PlayerReport } from "@/lib/player/hls-controller";
 import { focusQuietly, reloadPage, signInAgain } from "@/lib/player/page-actions";
@@ -29,6 +36,7 @@ import {
   scheduleSlowLine,
   startReread,
   watchFullScreen,
+  watchPlayerWidth,
   watchVisibility,
   type ReadClock,
   type TimerFns,
@@ -64,7 +72,6 @@ type UploadedVideoProps = {
 // The YouTube frame's look (video-embed.tsx). It is always rendered, so Try again can focus it (D16).
 // A learner's keeps the room the control bar takes under the picture, so nothing jumps when it comes.
 const FRAME = "overflow-hidden rounded-2xl border border-zinc-200 bg-black shadow-soft";
-const LEARNER_FRAME = `${FRAME} ${BAR_ROOM}`;
 // P8: the whole screen is the player. The browser's own rules for an element in full screen make
 // the frame fixed over the whole screen; these take the page's edge, corners, shadow and the bar's
 // room away, and the aspect box and the wrapper fill it, so the picture is letterboxed in it.
@@ -72,10 +79,13 @@ const FULL_SCREEN_FRAME = "h-full w-full overflow-hidden bg-black";
 const BOX = "relative aspect-video w-full";
 const FULL_SCREEN_BOX = "relative h-full w-full";
 
-/** The frame's look: the whole screen in full screen; else the editor's, or a learner's with the bar's room. */
-function frameLook(fullScreen: boolean, editor: boolean): string {
+/**
+ * The frame's look: the whole screen in full screen; else the editor's, or a learner's with the room
+ * of the bar the player's width draws, compact or wide, or the window's guess before it is read.
+ */
+function frameLook(fullScreen: boolean, editor: boolean, compact: boolean | null): string {
   if (fullScreen) return FULL_SCREEN_FRAME;
-  return editor ? FRAME : LEARNER_FRAME;
+  return editor ? FRAME : `${FRAME} ${barRoom(compact)}`;
 }
 
 /** The box around the video: invisible during an error (D5), and filling the screen in full screen. */
@@ -101,7 +111,7 @@ const NO_PAGE: Pick<EventTarget, "dispatchEvent"> = Object.freeze({ dispatchEven
 
 export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, editor }: UploadedVideoProps) {
   const [state, dispatch] = useReducer(playerReducer, undefined, initialPlayerState);
-  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback, fullScreen } = state;
+  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback, fullScreen, compact } = state;
   const view = viewOf(state);
   const frame = useRef<HTMLDivElement>(null);
   // The refusal startReread last handled, kept across renders, so a re-run never re-reads twice (D12).
@@ -138,6 +148,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
   useEffect(() => noteMediaChange({ dispatch }), [media]);
   useEffect(() => exitFullscreenFor({ count: fullscreenExits, doc: document, link: link.current, frame: frame.current }), [fullscreenExits]);
   useEffect(() => watchFullScreen({ doc: document, frame: frame.current, dispatch }), []);
+  useLayoutEffect(() => watchPlayerWidth({ frame: frame.current, Observer: window.ResizeObserver, doc: document, view: window, dispatch }), [fullScreen]);
 
   // After an error the boundary caught, only a page load can retry the player (D9). Otherwise a new
   // session and a remount, and focus goes to the frame, since the button that had it goes (D16).
@@ -160,7 +171,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
   // player's full screen the note sits in the frame, over the picture, and none shows under it (P8).
   return (
     <div>
-      <div ref={frame} tabIndex={-1} className={frameLook(fullScreen, editor !== undefined)}>
+      <div ref={frame} tabIndex={-1} className={frameLook(fullScreen, editor !== undefined, compact)}>
         <div className={fullScreen ? FULL_SCREEN_BOX : BOX}>
           <div className={wrapperLook(view.videoHidden, fullScreen)}>
             {view.showPlayer ? (
@@ -172,7 +183,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
                     poster={view.poster}
                     title={title}
                     captions={view.captions}
-                    bar={{ covered: view.overlay.kind !== "none", fullScreen, frame }}
+                    bar={{ covered: view.overlay.kind !== "none", fullScreen, compact: compact === true, frame }}
                   />
                 ) : (
                   <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} preview={editor.preview} videoHandle={editor.handle} />

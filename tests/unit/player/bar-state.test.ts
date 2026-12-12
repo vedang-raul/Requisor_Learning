@@ -25,12 +25,17 @@ describe("the bar's state", () => {
   // Changed on purpose for the captions menu, picture in picture and full screen (P6, Q3, P8): the
   // facts gain captions off with nothing chosen, no picture in picture until the element is read,
   // and the bar in the page, showing. Changed on purpose again (Q4): they say whether the keyboard's
-  // focus is in the bar, as noted when it came, which the keys read for a button's Space.
+  // focus is in the bar, as noted when it came, which the keys read for a button's Space. Changed on
+  // purpose for step 2 (P1, P4): they gain the quality button, none until the port offers sizes
+  // (bar-state-quality.test.ts). Changed on purpose for the board's review of step 2: they say
+  // whether the bar is the compact one, as barFacts is told from the player's width, the wide one
+  // unless told (player-bar-compact-view.test.ts).
   it("starts as P1 draws it, before the element is read: our Play over the poster, 0:00, the seek bar off", () => {
     expect(barFacts(initialBarState(), false)).toStrictEqual({
       bigPlay: true, playing: false, started: false, at: 0, span: Number.NaN, seek: null, time: "0:00", position: "0:00", length: "",
       muted: false, volume: 100, speed: 1, speeds: PLAYBACK_SPEEDS, menu: null,
-      captions: null, chosen: null, pictureInPicture: "none", fullScreen: false, barShown: true, keyboardInBar: false,
+      captions: null, chosen: null, pictureInPicture: "none", fullScreen: false, barShown: true, keyboardInBar: false, quality: null,
+      compact: false,
     });
   });
 

@@ -21,13 +21,6 @@ export const BUTTON = `${BASE} min-w-9 px-2`;
 /** A button with an icon alone: 36 px square. */
 export const ICON_BUTTON = `${BASE} w-9`;
 
-/**
- * An icon button left out on a phone held upright, below Tailwind's sm breakpoint (P7): picture in
- * picture's, for which a 360 px phone's bar has no room. Hidden, not inline-flex, below it, since
- * both set the display and Tailwind would order the two by its own scale.
- */
-export const WIDE_ICON_BUTTON = `relative hidden ${LOOK} w-9 sm:inline-flex`;
-
 /** A menu's button while its menu is open. */
 export const OPEN = "bg-white/[.16]";
 

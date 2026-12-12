@@ -39,6 +39,12 @@ export interface HlsPlayback {
   bandwidthEstimate: number;
   /** The highest level Auto may choose, by its index in levels, or -1 for none. loadSource sets it back to -1. */
   autoLevelCapping: number;
+  /**
+   * Set, the learner's pick from the quality menu (hls-quality.ts): the level, by its index in
+   * levels, hls.js plays from the next fragment on as its manual level, or -1 to give the choice
+   * back to Auto. Read, hls.js answers the level of the fragment buffered after the one that plays.
+   */
+  nextLevel: number;
 }
 
 /** The parts of the hls.js class the lesson player uses. hls.js's default export fits it. */
@@ -51,6 +57,8 @@ export interface HlsLibrary {
     readonly ERROR: string;
     readonly FRAG_BUFFERED: string;
     readonly MEDIA_ENDED: string;
+    /** The level the picture plays switched, for the quality menu's label (hls-quality.ts's switchedHeight). */
+    readonly LEVEL_SWITCHED: string;
   };
   /** The error types the player tells apart, from hls.js's ErrorTypes. */
   readonly ErrorTypes: {

@@ -5,9 +5,9 @@
 // leaves the learner there (the approved default that reverses decision 24's exit, D7, for this
 // full screen only). uploaded-video.test.ts pins the page's look and is at its 800 lines, so this
 // file writes its setup out again, the same way: Jest runs in node, with no DOM, and a server render
-// runs no effect, so useReducer, useEffect and useRef are stand-ins that keep the refs and the state
-// between renders. The session and timer helpers are stand-ins; watchFullScreen, exitFullscreenFor
-// and noteMediaChange are the real ones, watched, run on a stand-in document.
+// runs no effect, so useReducer, useEffect, useLayoutEffect and useRef are stand-ins that keep the
+// refs and the state between renders. The session and timer helpers are stand-ins; watchFullScreen,
+// exitFullscreenFor and noteMediaChange are the real ones, watched, run on a stand-in document.
 import * as React from "react";
 import { createElement, isValidElement, type ComponentProps, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -45,6 +45,8 @@ jest.mock("react", () => {
       return [mockHooks.state, mockDispatch];
     },
     useEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
+    // The width's effect is a layout effect since the verify of the board's fix: the same stand-in, run by hand like the rest.
+    useLayoutEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
     useRef: (initial: unknown): Ref => {
       const at = mockHooks.nextRef++;
       return (mockHooks.refs[at] ??= { current: initial });
@@ -257,15 +259,17 @@ describe("UploadedVideo in the whole player's full screen (P8)", () => {
     expect(jest.mocked(focusQuietly).mock.calls).toEqual([[video]]);
   });
 
+  // Changed on purpose for the board's review of step 2: the bar also hears whether it is the compact
+  // one, by the frame's width, the wide one until that is read (uploaded-video-width.test.ts).
   it("tells the bar whether the whole player is in full screen, and hands it the frame to put there", () => {
     mount(idle());
     const page = renderOnce().tree;
     const frameRef = refOf(childrenAre(page as AnyElement, ["div", VideoNote])[0]);
-    expect(playerOf(page).bar).toStrictEqual({ covered: false, fullScreen: false, frame: frameRef });
+    expect(playerOf(page).bar).toStrictEqual({ covered: false, fullScreen: false, compact: false, frame: frameRef });
     expect(playerOf(page).bar?.frame).toBe(frameRef);
     mockDispatch({ type: "fullScreen", on: true });
     const full = renderOnce().tree;
-    expect(playerOf(full).bar).toStrictEqual({ covered: false, fullScreen: true, frame: frameRef });
+    expect(playerOf(full).bar).toStrictEqual({ covered: false, fullScreen: true, compact: false, frame: frameRef });
     expect(playerOf(full).bar?.frame).toBe(frameRef);
   });
 

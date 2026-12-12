@@ -3,9 +3,9 @@
 // open, P6 b with Spanish chosen, Q3's picture-in-picture button, P7's compact bar on a phone held
 // upright, and P8 with the whole player in full screen, the bar over the picture. Each is drawn from
 // the real state through barFacts. playerBox is a plain function, so the tests render what it
-// returns to markup, as a server would, and read its handlers and refs from the element tree. A
-// server render can't apply a media query, so P7 is read from the classes that hide and show parts
-// below Tailwind's sm breakpoint (640 px), where the compact bar starts.
+// returns to markup, as a server would, and read its handlers and refs from the element tree. P7's
+// compact bar is drawn from facts.compact, as the container reads the player's width (the board's
+// review of step 2; player-bar-compact-view.test.ts), no longer from classes below Tailwind's sm breakpoint.
 import * as React from "react";
 import { createElement, Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -33,17 +33,23 @@ const played = (reading: BarReading, pictureInPicture: boolean, ...updates: read
 const VIDEO = createElement("video", { "data-stand-in": "video" });
 // Changed on purpose: our Play over the poster has a handler of its own (D16), and so does the seek
 // bar getting the focus. Changed on purpose again: our Play's keys, the seek bar losing the focus,
-// and the box's focus coming and going have theirs.
+// and the box's focus coming and going have theirs. Changed on purpose for step 2: and the quality
+// button and menu theirs (player-bar-quality-view.test.ts draws them; here no size is offered).
 const HANDLER_NAMES: readonly (keyof BarHandlers)[] = [
   "onKeyDown", "onClick", "onPlay", "onBigPlay", "onBigPlayKey", "onBack", "onForward", "onSeek", "onSeekKey", "onSeekFocus", "onSeekBlur", "onMute",
-  "onVolume", "onSpeedButton", "onSpeed", "onCaptionsButton", "onCaptions", "onMenuKey", "onPictureInPicture", "onFullScreen", "onBarFocus",
-  "onBarBlur", "onBoxFocus", "onBoxBlur",
+  "onVolume", "onSpeedButton", "onSpeed", "onCaptionsButton", "onCaptions", "onQualityButton", "onQuality", "onMenuKey", "onPictureInPicture",
+  "onFullScreen", "onBarFocus", "onBarBlur", "onBoxFocus", "onBoxBlur",
 ];
 const menuRefs = () => ({ anchor: { current: null }, button: { current: null }, menu: { current: null } });
 
-function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS }: { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[] } = {}): PlayerBoxProps {
+type DrawnAs = { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[]; readonly compact?: boolean };
+
+function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS, compact = false }: DrawnAs = {}): PlayerBoxProps {
   const handlers = Object.fromEntries(HANDLER_NAMES.map((name) => [name, jest.fn()])) as unknown as BarHandlers;
-  return { facts: barFacts(state, false, fullScreen), handlers, refs: { box: { current: null }, speed: menuRefs(), captions: menuRefs() }, tracks, children: VIDEO };
+  // Changed on purpose for step 2: the quality menu has its own refs too.
+  const refs = { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() };
+  // Changed on purpose for the board's review of step 2: the facts say whether the bar is the compact one, the wide one unless told.
+  return { facts: barFacts(state, false, fullScreen, compact), handlers, refs, tracks, children: VIDEO };
 }
 const markupOf = (props: PlayerBoxProps): string => renderToStaticMarkup(createElement(Fragment, null, playerBox(props)));
 
@@ -150,21 +156,24 @@ describe("Q3: picture in picture", () => {
   });
 });
 
+// Changed on purpose for the board's review of step 2: the compact bar is drawn while facts.compact
+// says so, from the player's width, where classes below Tailwind's sm breakpoint showed and hid its
+// parts before. So the times under the seek bar are drawn on it alone, and the volume and picture in
+// picture are left out of it, not hidden, as P7 a draws it: no Mute either.
 describe("P7: on a phone held upright", () => {
-  const html = markupOf(propsFor(played(P6, true)));
+  const html = markupOf(propsFor(played(P6, true), { compact: true }));
 
-  it("is the compact bar: the times under the seek bar, and no volume or picture in picture below 640 px", () => {
-    const times = divWith(html, "sm:hidden");
-    expect(classesOf(times)).toEqual(expect.arrayContaining(["flex", "justify-between", "sm:hidden"]));
+  it("is the compact bar: the times under the seek bar, and no volume or picture in picture", () => {
+    const times = divWith(html, "justify-between");
+    expect(classesOf(times)).toEqual(expect.arrayContaining(["flex", "justify-between"]));
     expect(html.indexOf(times)).toBeLessThan(html.indexOf('aria-label="Pause"'));
-    expect(classesOf(named(html, "Picture in picture").attrs)).toEqual(expect.arrayContaining(["hidden", "sm:inline-flex"]));
-    expect(classesOf(named(html, "Picture in picture").attrs)).not.toContain("inline-flex");
-    expect(html).toMatch(/<span class="hidden flex-none items-center sm:inline-flex"><button[^>]*aria-label="Mute"/);
+    expect(html).not.toMatch(/aria-label="(Picture in picture|Mute|Volume)"/);
+    expect(divWith(markupOf(propsFor(played(P6, true))), "justify-between")).toBe("");
   });
 
   it("keeps play, back, forward, captions, speed and full screen in the row, in P7's order", () => {
     const shown = buttonsIn(html).filter(({ attrs }) => !classesOf(attrs).includes("hidden")).map(({ name }) => name);
-    expect(shown).toEqual(["Pause", "Back 10 seconds", "Forward 10 seconds", "Mute", "Captions", "Speed: 1x", "Full screen"]);
+    expect(shown).toEqual(["Pause", "Back 10 seconds", "Forward 10 seconds", "Captions", "Speed: 1x", "Full screen"]);
   });
 });
 

@@ -299,9 +299,10 @@ const SIZED_LEVELS: readonly HlsLevel[] = [{ width: 640, height: 360 }, { width:
 
 /**
  * Fires every event the wire listens for, so a hook set later, in a listener, shows too: the
- * manifest, with sizes that cap Auto, the element's events, a buffered fragment, an end, a fatal
- * media error, which the controller recovers from, and then the run's last error. Returns the
- * events it fired, which the drive checks against those the wire listens for.
+ * manifest, with sizes that cap Auto, the element's events, a buffered fragment, the level the
+ * picture plays switching (since the quality menu, option B's step 2), an end, a fatal media
+ * error, which the controller recovers from, and then the run's last error. Returns the events it
+ * fired, which the drive checks against those the wire listens for.
  */
 function fireEveryEvent({ Hls, emit }: Fake, video: Video, ending: Ending): EventNames {
   const { Events, ErrorTypes } = Hls;
@@ -313,6 +314,7 @@ function fireEveryEvent({ Hls, emit }: Fake, video: Video, ending: Ending): Even
   fire(Events.MANIFEST_PARSED, { levels: SIZED_LEVELS, firstLevel: 0 });
   MEDIA_EVENTS.forEach((event) => video.fire(event));
   fire(Events.FRAG_BUFFERED, { id: "main", frag: { start: 0, duration: 6 } });
+  fire(Events.LEVEL_SWITCHED, { level: 1 });
   fire(Events.MEDIA_ENDED, { stalled: false });
   fire(Events.ERROR, { type: ErrorTypes.MEDIA_ERROR, details: "bufferAppendError", fatal: true });
   fire(Events.ERROR, lastError(ErrorTypes, ending));

@@ -8,6 +8,7 @@
 import { barHandlers, type BarHandlerInput, type BarKeyEvent } from "@/lib/player/bar-handlers";
 import { barFacts, barReducer, initialBarState, type BarReading, type BarState, type BarUpdate } from "@/lib/player/bar-state";
 import { PLAYBACK_SPEEDS } from "@/lib/player/playback-choices";
+import { makeQualityHub } from "@/lib/player/quality-port";
 import { BarVideo, fakeTracks } from "./fixtures/bar-video";
 import { fakeMenu } from "./fixtures/bar-menu-fixtures";
 
@@ -46,12 +47,16 @@ function rig(state: BarState, { fullScreen = false, languages = ["en", "es"], ca
     dispatch: (change) => { dispatched.push(change); },
     view: () => null,
     doc: () => page as unknown as Document,
+    // Changed on purpose for step 2: the quality menu's button and menu, and the quality port, join
+    // them; an empty hub, unused here (bar-handlers-quality.test.ts has the quality menu's handlers).
     menus: {
       speed: { button: { current: buttons.speed }, menu: { current: menus.speed.element } },
       captions: { button: { current: buttons.captions }, menu: { current: menus.captions.element } },
+      quality: { button: { current: null }, menu: { current: null } },
     },
     frame: { current: frame as unknown as HTMLElement },
     languages,
+    quality: () => makeQualityHub(),
   };
   const modes = (): readonly TextTrackMode[] => video.textTracks.map(({ mode }) => mode);
   return { video, input, dispatched, buttons, menus, calls, page, frame, modes };

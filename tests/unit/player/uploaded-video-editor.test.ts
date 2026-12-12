@@ -1,10 +1,10 @@
 // The uploaded lecture video's container in the caption editor (plan task 5.2c-1): what the editor
 // adds to the player, and what it must leave as a learner's page has it. uploaded-video.test.ts
 // pins a learner's player and is at 799 lines, so this file writes its setup out again, the same
-// way: Jest runs in node, with no DOM, and a server render runs no effect, so useReducer, useEffect
-// and useRef are stand-ins that keep the refs and the state between renders, as React does; the
-// tests call the component, run its effects by hand on a stand-in window, and read the elements it
-// returns. The player's loader, the helpers and the page actions are mocked, as there.
+// way: Jest runs in node, with no DOM, and a server render runs no effect, so useReducer, useEffect,
+// useLayoutEffect and useRef are stand-ins that keep the refs and the state between renders, as
+// React does; the tests call the component, run its effects by hand on a stand-in window, and read
+// the elements it returns. The player's loader, the helpers and the page actions are mocked, as there.
 import * as React from "react";
 import { isValidElement, type ComponentProps, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
@@ -46,6 +46,8 @@ jest.mock("react", () => {
       return [mockHooks.state, mockDispatch];
     },
     useEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
+    // The width's effect is a layout effect since the verify of the board's fix: the same stand-in, run by hand like the rest.
+    useLayoutEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
     useRef: (initial: unknown): Ref => {
       const at = mockHooks.nextRef++;
       return (mockHooks.refs[at] ??= { current: initial });
@@ -252,7 +254,8 @@ describe("UploadedVideo in the caption editor", () => {
       return playerOf(renderOnce().tree).bar;
     });
     // Changed on purpose for option B's full screen (P8): the bar also hears whether the whole player is in it, and gets the frame.
-    expect(covered).toStrictEqual(states.map(([, isCovered]) => ({ covered: isCovered, fullScreen: false, frame: { current: null } })));
+    // Changed on purpose again for the board's review of step 2: and whether it is the compact one, the wide one until the frame's width is read.
+    expect(covered).toStrictEqual(states.map(([, isCovered]) => ({ covered: isCovered, fullScreen: false, compact: false, frame: { current: null } })));
   });
 
   it("the editor's player gets no bar, and its frame keeps no room for one; a learner's frame keeps the bar's room", () => {
@@ -282,7 +285,8 @@ describe("UploadedVideo in the caption editor", () => {
     const learner = renderOnce();
     const editor = renderOnce(editing());
     // Changed on purpose for option B's full screen (P8): a tenth effect watches the page's full screen, in the editor too.
-    expect([learner.effects.length, editor.effects.length]).toEqual([10, 10]);
+    // Changed on purpose again for the board's review of step 2: an eleventh reads the frame's width, in the editor too.
+    expect([learner.effects.length, editor.effects.length]).toEqual([11, 11]);
     expect(editor.effects.filter(({ deps }, index) => rerunsFor(learner.effects[index].deps, deps))).toEqual([]);
     expect(boundaryOf(editor.tree).key).toBe(boundaryOf(learner.tree).key);
     expect(only(editor.tree, LazyHlsPlayer).key).toBe(only(learner.tree, LazyHlsPlayer).key);

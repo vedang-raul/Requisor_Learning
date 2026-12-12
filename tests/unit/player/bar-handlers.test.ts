@@ -11,6 +11,7 @@ import { speedChoices } from "@/lib/player/bar-speeds";
 import { setSpeed } from "@/lib/player/hls-controller";
 import { KEPT_SPEED_KEY } from "@/lib/player/kept-speed";
 import { PLAYBACK_SPEEDS } from "@/lib/player/playback-choices";
+import { makeQualityHub } from "@/lib/player/quality-port";
 import { BarVideo, memoryStorage } from "./fixtures/bar-video";
 import { fakeMenu } from "./fixtures/bar-menu-fixtures";
 
@@ -43,11 +44,16 @@ function rig(state: BarState): Rig {
   const button = { focus: jest.fn() };
   const menu = fakeMenu(state.speeds.map((speed) => speed === state.reading.rate));
   // Changed on purpose for the next step (P6, P8): each menu's button and menu come together, and the
-  // document, the frame and the captions' languages join them; none of them is used here.
+  // document, the frame and the captions' languages join them; none of them is used here. Changed on
+  // purpose for step 2: the quality menu's button and menu, and the quality port, join them too; an
+  // empty hub, unused here (bar-handlers-quality.test.ts has the quality menu's handlers).
   const input: BarHandlerInput = {
     media: () => video.element, facts: barFacts(state, false), dispatch: (change) => { dispatched.push(change); }, view: () => view,
-    menus: { speed: { button: { current: button }, menu: { current: menu.element } }, captions: { button: { current: null }, menu: { current: null } } },
-    doc: () => null, frame: { current: null }, languages: [],
+    menus: {
+      speed: { button: { current: button }, menu: { current: menu.element } }, captions: { button: { current: null }, menu: { current: null } },
+      quality: { button: { current: null }, menu: { current: null } },
+    },
+    doc: () => null, frame: { current: null }, languages: [], quality: () => makeQualityHub(),
   };
   return { video, input, dispatched, kept: writes, button, menu };
 }

@@ -58,10 +58,11 @@ const UNIT_WORDS: Readonly<Record<SpokenUnit, readonly [one: string, other: stri
 
 /**
  * The control bar's words (the owner's approved mock of 11 Dec, player-controls.html, option B), as
- * P1 to P3, P6 and P8 list them: the buttons' and sliders' names, which a screen reader says, the
- * menus' headings and choices, and the words of the seek bar's spoken value. The quality button's
- * words wait for the quality menu, B's second step. The speeds read as speedLabel gives them
- * ("1.5x", bar-speeds.ts), and bar-time.ts puts the spoken times together from these words.
+ * P1 to P8 list them: the buttons' and sliders' names, which a screen reader says, the menus'
+ * headings and choices, and the words of the seek bar's spoken value. Since B's second step, the
+ * quality button's and its menu's too (P1, P2, P4, P5 and P7 a), which bar-quality.ts puts
+ * together. The speeds read as speedLabel gives them ("1.5x", bar-speeds.ts), and bar-time.ts puts
+ * the spoken times together from these words.
  */
 export type PlayerBarWords = {
   /** P1: the Play button, over the poster before the first play, and on the bar while paused. */
@@ -98,6 +99,16 @@ export type PlayerBarWords = {
   readonly counted: (unit: SpokenUnit, count: number) => string;
   /** P2: the seek bar's spoken value, the position of the length: "3 minutes 12 seconds of 41 minutes 5 seconds". */
   readonly positionOf: (position: string, length: string) => string;
+  /** P4: the quality menu's heading. */
+  readonly quality: string;
+  /** P2, P4 and P5: the quality button's name, with the text it shows, as "Quality: Auto (720p)". */
+  readonly qualityButton: (quality: string) => string;
+  /** P1: the quality button before the video starts, and P7 a: the button on the compact bar, as on a phone held upright. */
+  readonly auto: string;
+  /** P2, P4 and P5: Auto with the size it plays now, on the button and in the menu, as "Auto (720p)". */
+  readonly autoPlaying: (size: string) => string;
+  /** P4 and P5: a size the video is made in, named by its height, as "720p". */
+  readonly size: (height: number) => string;
 };
 
 export const PLAYER_BAR_WORDS: PlayerBarWords = {
@@ -118,4 +129,9 @@ export const PLAYER_BAR_WORDS: PlayerBarWords = {
   position: "Video position",
   counted: (unit, count) => `${count} ${UNIT_WORDS[unit][count === 1 ? 0 : 1]}`,
   positionOf: (position, length) => `${position} of ${length}`,
+  quality: "Quality",
+  qualityButton: (quality) => `Quality: ${quality}`,
+  auto: "Auto",
+  autoPlaying: (size) => `Auto (${size})`,
+  size: (height) => `${height}p`,
 };

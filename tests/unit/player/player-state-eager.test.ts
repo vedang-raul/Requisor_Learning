@@ -28,7 +28,7 @@ const eagerRenewing = (): PlayerState => playerReducer(eagerWatching(), tick(DUE
 // Every action type, once each: tsc fails here when PlayerAction gains or loses one.
 const ACTION_TYPES = Object.keys({
   session: true, player: true, tick: true, slow: true, rereadTimeout: true, mediaChanged: true, retry: true, caught: true, dismiss: true,
-  fullScreen: true,
+  fullScreen: true, compact: true,
 } satisfies Record<PlayerAction["type"], true>) as readonly PlayerAction["type"][];
 
 // Every report kind, once each: tsc fails here when PlayerReport gains or loses one.
@@ -75,6 +75,9 @@ function actionsFor(state: PlayerState): readonly PlayerAction[] {
     // The page's full screen (option B of the owner's mock of 11 Dec, P8), both ways.
     { type: "fullScreen", on: true },
     { type: "fullScreen", on: false },
+    // Whether the frame's width makes the learner's bar compact (the board's review of step 2), both ways.
+    { type: "compact", compact: true },
+    { type: "compact", compact: false },
   ];
 }
 

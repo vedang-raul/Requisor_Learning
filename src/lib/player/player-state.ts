@@ -10,9 +10,11 @@
 // is the tutor's edit of the same video: the player carries on and shows the edit's note (decision
 // 24). Since E2f-1, an eager player, the editor's preview, loads its first session at once, paused
 // at 0, through a carry from EAGER_CARRY. Since the owner's mock of 11 Dec (option B, P8), it keeps
-// whether the whole player is in full screen, as the page reports it. It runs in the browser,
-// Safari 15 included (package.json's browserslist): no lookbehind, no regex v flag, and none of .at,
-// findLast, toSorted, Object.hasOwn or isWellFormed.
+// whether the whole player is in full screen, as the page reports it, and since the board's review
+// of its step 2, whether the learner's control bar is the compact one, as the frame's width says
+// (compactBar, bar-width.ts), so the container keeps under the picture the room that bar takes.
+// It runs in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no regex
+// v flag, and none of .at, findLast, toSorted, Object.hasOwn or isWellFormed.
 import type { Carry, Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -108,6 +110,13 @@ export type PlayerState = {
    * the whole screen.
    */
   readonly fullScreen: boolean;
+  /**
+   * Whether the learner's control bar is the compact one, P7 a's look, as the frame's width last
+   * said (compactBar, bar-width.ts): the player is narrower than the wide row needs. Null until the
+   * frame's width is first read, which comes before the first session and the player with it; until
+   * then the room under the picture is the window's guess (barRoom), and the bar would be the wide one.
+   */
+  readonly compact: boolean | null;
 };
 
 /**
@@ -117,14 +126,16 @@ export type PlayerState = {
  * comes 10 s into a loading phase, rereadTimeout 15 s into a re-read, and mediaChanged with a fresh
  * media object for the lesson; retry is Try again, caught the error boundary's catch, and dismiss
  * the note's Dismiss. fullScreen is the page's news that the whole player went into full screen or
- * came out of it, by the bar's button, F, Escape or the browser's own exit (option B, P8).
+ * came out of it, by the bar's button, F, Escape or the browser's own exit (option B, P8), and
+ * compact the frame's width's news of whether the learner's bar is the compact one.
  */
 export type PlayerAction =
   | { readonly type: "session"; readonly id: number; readonly result: SessionResult; readonly at: ClockReading }
   | { readonly type: "player"; readonly report: PlayerReport; readonly from: Playback; readonly at: ClockReading }
   | { readonly type: "tick"; readonly at: ClockReading }
   | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" }
-  | { readonly type: "fullScreen"; readonly on: boolean };
+  | { readonly type: "fullScreen"; readonly on: boolean }
+  | { readonly type: "compact"; readonly compact: boolean };
 
 /** What the container renders for a state. */
 export type PlayerView = {
@@ -387,6 +398,7 @@ export function initialPlayerState(start: PlayerStart = NOT_EAGER): PlayerState 
     mountKey: 0,
     eager: start.eager === true,
     fullScreen: false,
+    compact: null,
   };
 }
 
@@ -413,6 +425,8 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
       return update(state, { updatedNote: false, editedNote: false });
     case "fullScreen":
       return update(state, { fullScreen: action.on });
+    case "compact":
+      return update(state, { compact: action.compact });
   }
 }
 

@@ -3,7 +3,9 @@
 // object stands in for the video element. Since task 4.2.3 the tests can also fire events on the
 // player it made last, under hls.js's own names, which hls-names.test.ts checks. Since the quality
 // core (after the 10 Dec demo) it has hls.js's levels, filled from MANIFEST_PARSED as hls.js fills
-// them, and writes down each setting of its bandwidth estimate and of its cap on Auto.
+// them, and writes down each setting of its bandwidth estimate and of its cap on Auto. Since the
+// quality menu (option B's step 2) it has LEVEL_SWITCHED too, and writes down each setting of
+// nextLevel, through which a pick reaches hls.js.
 import type { HlsLevel, HlsLibrary, HlsListener, HlsPlayback } from "@/lib/player/attach-hls";
 import type { HlsPlayerOptions } from "@/lib/player/hls-options";
 
@@ -46,6 +48,7 @@ export function fakeHls({ supported = true, failOn, estimate = Number.NaN }: Fak
       ERROR: "hlsError",
       FRAG_BUFFERED: "hlsFragBuffered",
       MEDIA_ENDED: "hlsMediaEnded",
+      LEVEL_SWITCHED: "hlsLevelSwitched",
     };
 
     static readonly ErrorTypes = { NETWORK_ERROR: "networkError", MEDIA_ERROR: "mediaError" };
@@ -62,6 +65,8 @@ export function fakeHls({ supported = true, failOn, estimate = Number.NaN }: Fak
     private estimateNow = estimate;
 
     private cap = -1;
+
+    private next = -1;
 
     constructor(options: HlsPlayerOptions) {
       steps.push(["new", options]);
@@ -90,6 +95,16 @@ export function fakeHls({ supported = true, failOn, estimate = Number.NaN }: Fak
     set autoLevelCapping(level: number) {
       steps.push(["autoLevelCapping", level]);
       this.cap = level;
+    }
+
+    /** hls.js answers the level of the fragment buffered after the one that plays; the fake, the last one set, or -1. */
+    get nextLevel(): number {
+      return this.next;
+    }
+
+    set nextLevel(level: number) {
+      steps.push(["nextLevel", level]);
+      this.next = level;
     }
 
     loadSource(url: string): void {

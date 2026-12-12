@@ -5,11 +5,12 @@
 // read its handlers and refs from the element tree. The next step drew the captions,
 // picture-in-picture and full-screen buttons in the slots it left: their frames (P6, Q3, P7, P8) are
 // player-bar-screen-view.test.ts's, and here the video has no captions and no picture in picture, so
-// the full-screen button alone joins each list. The quality button waits for step 2.
+// the full-screen button alone joins each list. Step 2's quality button (P4, P5, P7) is
+// player-bar-quality-view.test.ts's: here the quality port has offered no sizes, so there is none.
 import * as React from "react";
 import { createElement, Fragment, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BAR_HEIGHT, BAR_ROOM } from "@/components/lesson/player-bar/bar-room";
+import { barHeight, barRoom } from "@/components/lesson/player-bar/bar-room";
 import { playerBox, type PlayerBoxProps } from "@/components/lesson/player-bar/bar-view";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import { speedChoices } from "@/lib/player/bar-speeds";
@@ -35,17 +36,19 @@ const VIDEO = createElement("video", { "data-stand-in": "video" });
 // the video (D16), and so does the seek bar getting the focus, which has it say where the video stands.
 // Changed on purpose again: our Play hears its own keys too, the seek bar losing the focus lets its
 // spoken value follow the video, and the box notes whether it holds the focus (D16).
+// Changed on purpose for step 2: the quality button's and the quality menu's handlers join them.
 const handlerNames: readonly (keyof BarHandlers)[] = [
   "onKeyDown", "onClick", "onPlay", "onBigPlay", "onBigPlayKey", "onBack", "onForward", "onSeek", "onSeekKey", "onSeekFocus", "onSeekBlur", "onMute",
-  "onVolume", "onSpeedButton", "onSpeed", "onMenuKey", "onCaptionsButton", "onCaptions", "onPictureInPicture", "onFullScreen", "onBarFocus",
-  "onBarBlur", "onBoxFocus", "onBoxBlur",
+  "onVolume", "onSpeedButton", "onSpeed", "onMenuKey", "onCaptionsButton", "onCaptions", "onQualityButton", "onQuality", "onPictureInPicture",
+  "onFullScreen", "onBarFocus", "onBarBlur", "onBoxFocus", "onBoxBlur",
 ];
 const menuRefs = () => ({ anchor: { current: null }, button: { current: null }, menu: { current: null } });
 
 // Changed on purpose for the next step: each menu has its own refs, and the box takes the video's caption tracks, none here.
+// Changed on purpose for step 2: the quality menu has its own refs too.
 function propsFor(state: BarState, extra: Partial<PlayerBoxProps> = {}, covered = false): PlayerBoxProps {
   const handlers = Object.fromEntries(handlerNames.map((name) => [name, jest.fn()])) as unknown as BarHandlers;
-  const refs = { box: { current: null }, speed: menuRefs(), captions: menuRefs() };
+  const refs = { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() };
   return { facts: barFacts(state, covered), handlers, refs, tracks: [], children: VIDEO, ...extra };
 }
 const markupOf = (props: PlayerBoxProps): string => renderToStaticMarkup(createElement(Fragment, null, playerBox(props)));
@@ -96,8 +99,9 @@ describe("P1: before the first play", () => {
   });
 
   it("reads 0:00, with the seek bar off: drawn, hidden from screen readers, and no slider", () => {
-    // The phone's times under the seek bar (P7) read 0:00 and nothing, then the row's buttons and clock.
-    expect(textOf(html)).toBe("0:00 10 10 0:00 1x");
+    // Changed on purpose for the board's review of step 2: the wide bar no longer draws the compact
+    // bar's times under the seek bar, hidden in CSS (P7's are player-bar-compact-view.test.ts's).
+    expect(textOf(html)).toBe("10 10 0:00 1x");
     expect(inputsIn(html).map((attrs) => attr(attrs, "aria-label"))).toEqual(["Volume"]);
     expect(html).not.toContain("Video position");
     expect(html).toMatch(/<div aria-hidden="true" class="[^"]*opacity-45[^"]*">/);
@@ -123,8 +127,10 @@ describe("P2: playing", () => {
     expect(buttonsIn(html).every(({ attrs }) => attr(attrs, "type") === "button")).toBe(true);
   });
 
-  it("reads the time as 3:12 / 41:05, and on a phone held upright the two under the seek bar (P7)", () => {
-    expect(textOf(html)).toBe("3:12 41:05 10 10 3:12 / 41:05 1x");
+  // Changed on purpose for the board's review of step 2: the two times under the seek bar are the
+  // compact bar's alone, drawn only on it (P7 a, player-bar-compact-view.test.ts), not hidden in CSS here.
+  it("reads the time as 3:12 / 41:05 in the row, and draws no times under the seek bar", () => {
+    expect(textOf(html)).toBe("10 10 3:12 / 41:05 1x");
   });
 
   it("gives the seek bar the mock's values: whole seconds, and the spoken position", () => {
@@ -179,8 +185,11 @@ describe("P2: playing", () => {
 
   it("is drawn on the bar's dark surface, marked for the high-contrast rules, at the room the frame keeps, with no brand hex", () => {
     const bar = /<div class="([^"]*on-dark[^"]*)">/.exec(html)?.[1] ?? "";
-    expect(bar.split(" ")).toEqual(expect.arrayContaining(["absolute", "top-full", "bg-zinc-950", "text-white", ...BAR_HEIGHT.split(" ")]));
-    expect(BAR_ROOM).toBe("pb-[76px] sm:pb-16");
+    // Changed on purpose for the board's review of step 2: the bar's height and the frame's room follow
+    // facts.compact, the player's width, not Tailwind's sm breakpoint; before the frame's width is read,
+    // the room is the window's guess. Here the bar is the wide one, 64 px.
+    expect(bar.split(" ")).toEqual(expect.arrayContaining(["absolute", "top-full", "bg-zinc-950", "text-white", barHeight(false)]));
+    expect([barRoom(false), barRoom(true), barRoom(null)]).toEqual(["pb-16", "pb-[76px]", "pb-[76px] sm:pb-16"]);
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,6}\b/);
     // The focus ring's pin, which read the theme's primary colour here, moved to the next test, changed on purpose to white.
   });

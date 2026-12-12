@@ -2,8 +2,10 @@
 // player-controls.html, option B, step 1): the player box, which holds the keyboard focus for the
 // player's keys (Q4), the video, our Play over the poster before the first play (P1), and the bar
 // under the picture (P2): the seek bar, then play or pause, back 10 s, forward 10 s, mute and the
-// volume, and the time, then captions (P6), the speed (P3), picture in picture (Q3) and full screen
-// (P8), as the quality button comes in step 2. In the page the bar sits just below the box, in the
+// volume, and the time, then captions (P6), the speed (P3), since step 2 the quality (P4, P5, P7),
+// picture in picture (Q3) and full screen (P8); or, while facts.compact says the player is too
+// narrow for that row, P7 a's compact bar, with the times under the seek bar and no volume, clock or
+// picture in picture in the row (bar-width.ts). In the page the bar sits just below the box, in the
 // room the frame keeps for it (bar-room.ts), so it never covers the slides or the captions, and the
 // container's loading and error looks cover the picture alone. In the whole player's full screen
 // the box fills the screen and the bar sits over the picture's bottom, on a fade to black, hiding
@@ -16,15 +18,16 @@ import type { BarHandlers } from "@/lib/player/bar-handlers";
 import type { BarFacts } from "@/lib/player/bar-state";
 import { PLAYER_BAR_WORDS } from "@/lib/player/player-words";
 import { FOCUS_RING, ICON, ICON_BUTTON } from "./bar-look";
-import { BAR_HEIGHT } from "./bar-room";
+import { barHeight } from "./bar-room";
 import { phoneTimes, seekBar, volumeControl } from "./bar-sliders";
 import { captionsMenu, type CaptionChoice } from "./captions-menu";
 import type { MenuRefs } from "./menu-parts";
+import { qualityMenu } from "./quality-menu";
 import { fullScreenButton, pictureInPictureButton } from "./screen-buttons";
 import { speedMenu } from "./speed-menu";
 
 /** Where React writes the bar's elements: the player box, and each menu's. */
-export type BarRefs = { readonly box: Ref<HTMLDivElement>; readonly speed: MenuRefs; readonly captions: MenuRefs };
+export type BarRefs = { readonly box: Ref<HTMLDivElement>; readonly speed: MenuRefs; readonly captions: MenuRefs; readonly quality: MenuRefs };
 
 export type PlayerBoxProps = {
   readonly facts: BarFacts;
@@ -39,7 +42,7 @@ export type PlayerBoxProps = {
 const BOX = "relative focus:outline-none";
 // P8: in the whole player's full screen the box fills the screen, and the pointer hides with the bar.
 const FULL_SCREEN_BOX = "relative h-full w-full focus:outline-none";
-const BAR = `absolute inset-x-0 top-full flex flex-col bg-zinc-950 px-2.5 pb-1.5 pt-0.5 text-white on-dark ${BAR_HEIGHT}`;
+const BAR = "absolute inset-x-0 top-full flex flex-col bg-zinc-950 px-2.5 pb-1.5 pt-0.5 text-white on-dark";
 // P8 (.fsbar): over the picture's bottom, on a fade from clear to black at 84%, with 44 px of the
 // fade above the seek bar, 20 px in from the sides and 10 px up from the bottom, drawn over the
 // overlay's loading wash. It fades out and in by its opacity alone. Hidden, it takes no pointer, so a
@@ -59,7 +62,7 @@ const BIG_PLAY = "absolute left-1/2 top-1/2 flex aspect-square w-[clamp(40px,11%
 const BIG_PLAY_ICON = "ml-[8%] h-2/5 w-2/5";
 // The 10 on the back and forward arrows, as the mock sets it: 8 px bold, in the middle of the icon.
 const TEN = "absolute inset-x-0 top-1/2 -mt-[3px] text-center text-[8px] font-bold leading-[8px]";
-const TIME = "hidden flex-none whitespace-nowrap px-2 text-[13px] font-medium tabular-nums text-zinc-200 sm:inline";
+const TIME = "flex-none whitespace-nowrap px-2 text-[13px] font-medium tabular-nums text-zinc-200";
 const GROW = "min-w-2 flex-1";
 
 /** The box: as the video in the page; the whole screen in full screen, where the pointer hides with the bar. */
@@ -68,9 +71,9 @@ function boxLook({ fullScreen, barShown }: BarFacts): string {
   return barShown ? FULL_SCREEN_BOX : `${FULL_SCREEN_BOX} cursor-none`;
 }
 
-/** The bar: under the picture in the page; over it in full screen, hidden while barShown says so (Q6). */
-function barLook({ fullScreen, barShown }: BarFacts): string {
-  if (!fullScreen) return BAR;
+/** The bar: under the picture in the page, as high as the compact or the wide bar is; over it in full screen, hidden while barShown says so (Q6). */
+function barLook({ fullScreen, barShown, compact }: BarFacts): string {
+  if (!fullScreen) return `${BAR} ${barHeight(compact)}`;
   return barShown ? FULL_SCREEN_BAR : `${FULL_SCREEN_BAR} ${HIDDEN}`;
 }
 
@@ -106,7 +109,7 @@ function skipButton(name: string, Icon: LucideIcon, started: boolean, onSkip: ()
   );
 }
 
-/** The bar (P1, P2, P3, P6, P7, P8). The focus coming in and leaving keeps it shown in full screen (Q6). */
+/** The bar (P1 to P8). The focus coming in and leaving keeps it shown in full screen (Q6). */
 function controlBar(facts: BarFacts, handlers: BarHandlers, refs: BarRefs, tracks: readonly CaptionChoice[]): ReactElement {
   return (
     <div className={barLook(facts)} onFocus={handlers.onBarFocus} onBlur={handlers.onBarBlur}>
@@ -117,10 +120,11 @@ function controlBar(facts: BarFacts, handlers: BarHandlers, refs: BarRefs, track
         {skipButton(PLAYER_BAR_WORDS.back, RotateCcw, facts.started, handlers.onBack)}
         {skipButton(PLAYER_BAR_WORDS.forward, RotateCw, facts.started, handlers.onForward)}
         {volumeControl(facts, handlers)}
-        <span className={TIME}>{facts.time}</span>
+        {facts.compact ? null : <span className={TIME}>{facts.time}</span>}
         <span className={GROW} />
         {captionsMenu(facts, handlers, refs.captions, tracks)}
         {speedMenu(facts, handlers, refs.speed)}
+        {qualityMenu(facts, handlers, refs.quality)}
         {pictureInPictureButton(facts, handlers)}
         {fullScreenButton(facts, handlers)}
       </div>

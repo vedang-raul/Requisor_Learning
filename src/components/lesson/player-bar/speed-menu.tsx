@@ -17,10 +17,11 @@ import { ANCHOR, menuItem, openMenu, type MenuRefs } from "./menu-parts";
 export type { MenuRefs };
 
 /** The speed button and, while it is open, its menu (P3). */
-export function speedMenu({ speed, speeds, menu }: BarFacts, { onSpeedButton, onSpeed, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement {
+export function speedMenu({ speed, speeds, menu, compact }: BarFacts, { onSpeedButton, onSpeed, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement {
   const open = menu === "speed";
   const label = speedLabel(speed);
-  const choices = speeds.map((choice) => menuItem({ key: String(choice), label: speedLabel(choice), checked: choice === speed, onPick: () => onSpeed(choice) }));
+  const choices = speeds.map((choice) =>
+    menuItem({ key: String(choice), label: speedLabel(choice), checked: choice === speed, onPick: () => onSpeed(choice) }, compact));
   return (
     <div ref={refs.anchor} onKeyDown={onMenuKey} className={ANCHOR}>
       <button
@@ -34,7 +35,7 @@ export function speedMenu({ speed, speeds, menu }: BarFacts, { onSpeedButton, on
       >
         {label}
       </button>
-      {open ? openMenu(PLAYER_BAR_WORDS.speed, choices, refs.menu) : null}
+      {open ? openMenu(PLAYER_BAR_WORDS.speed, choices, refs.menu, compact) : null}
     </div>
   );
 }

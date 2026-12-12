@@ -16,7 +16,8 @@
 // file in that language keeps the element and the learner's choice, and hls.js, which touches only
 // the tracks it makes itself, leaves them alone when it rebuilds. The bar puts the container's
 // frame, the whole player, in full screen (P8), where the video fills the bar's box and the picture
-// is letterboxed in it.
+// is letterboxed in it, and is the compact one while the container says the player is too narrow
+// for the wide row (P7 a's look).
 // The caption editor (plan task 5.2c) hands two things a learner's page never does: a handle, which
 // is then the video's ref, so the editor can read the time, seek and play; and a preview track,
 // which is listed alone and on, in place of the session's tracks, so captions never show twice.
@@ -105,7 +106,17 @@ export function HlsPlayer({ playback, link, poster, title, captions, preview, vi
   );
   if (bar === undefined) return video;
   return (
-    <PlayerBar video={videoRef} playback={playback} link={link} nativeHls={nativeHls} covered={bar.covered} fullScreen={bar.fullScreen} frame={bar.frame} captions={tracks}>
+    <PlayerBar
+      video={videoRef}
+      playback={playback}
+      link={link}
+      nativeHls={nativeHls}
+      covered={bar.covered}
+      fullScreen={bar.fullScreen}
+      compact={bar.compact}
+      frame={bar.frame}
+      captions={tracks}
+    >
       {video}
     </PlayerBar>
   );

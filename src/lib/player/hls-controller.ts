@@ -7,10 +7,15 @@
 // never names hls.js (tests/unit/player/player-boundary.test.ts). The quality core (the owner's
 // asks after the 10 Dec demo) caps Auto at the screen once the manifest is parsed, carries hls.js's
 // bandwidth estimate to the next instance, and makes a speed it puts back the element's default
-// when it is above 0.
+// when it is above 0. The quality menu (option B's step 2 of the owner's mock of 11 Dec) has each
+// instance plug into the quality hub on the link once attached (quality-port.ts), which the
+// learner's control bar reads and picks through: the instance offers the screen's sizes once the
+// manifest is parsed, puts a pick kept for this video back before it loads, follows hls.js's level
+// switches, and unplugs before hls.js is destroyed, all in plain numbers (hls-quality.ts).
 import { attachHls, type HlsLibrary, type HlsListener, type HlsPlayback } from "./attach-hls";
-import { autoCapIndex, screenPixels } from "./playback-choices";
+import { capAuto, hlsQualitySource, screenOf, switchedHeight } from "./hls-quality";
 import { readHlsError, readNonFatalRefusal, type HlsRefusalStatus, type NonFatalRefusal } from "./playback-errors";
+import { UNPLUGGED, qualityHubOf, type QualityHub, type QualityPlug } from "./quality-port";
 
 /** What the player plays (D6): the playlist, and whether to wait for play and start at 0, or carry on from link.carry. */
 export type Playback = { readonly src: string; readonly resume: "start" | "carry" };
@@ -43,7 +48,8 @@ export type PlayerReport =
  * The one object the container shares with every hls.js instance it starts (D6), so its fields are
  * written to on purpose: the controller writes carry and media, and the container sets report and
  * renewalDue on each render, so each report goes to whatever report the link holds at that moment,
- * and each question goes to whatever renewalDue it holds.
+ * and each question goes to whatever renewalDue it holds. The quality hub is made on it the first
+ * time the controller or the learner's control bar asks for it (qualityHubOf), and stays.
  */
 export type PlayerLink = {
   carry: Carry | null;
@@ -60,6 +66,13 @@ export type PlayerLink = {
    * can turn the rule off by leaving it out.
    */
   renewalDue: () => boolean;
+  /**
+   * The quality menu's hub (quality-port.ts), absent until the controller or the bar first asks for
+   * it, then the same one for the link's life: every instance on the link plugs into it once
+   * attached, and the bar, which the player hands this very link, reads and picks through it. So a
+   * pick outlives each instance within a video, and a new video's instance takes it back to Auto.
+   */
+  quality?: QualityHub;
 };
 
 export type HlsControllerInput = {
@@ -136,6 +149,8 @@ type Progress = {
   recovered: boolean;
   /** Whether the controller stopped hls.js's loading after a non-fatal refusal (4.2.7a). It never loads again. */
   halted: boolean;
+  /** The instance's line to the link's quality hub: UNPLUGGED until it is attached, and heard by no hub once the cleanup unplugs it. */
+  quality: QualityPlug;
 };
 
 type Context = {
@@ -329,14 +344,14 @@ function loadOnPlay(ctx: Context, hls: HlsPlayback): void {
  * 80% of the rendition's size (FIT_MIN_ZOOM), since browsers that read the screen times the page
  * zoom must not lose 1080p to a slight zoom-out. It runs once the manifest has listed the
  * renditions and before anything loads, since loadSource sets the cap back to none. Without a
- * window to read the screen from, or with every rendition offered, Auto stays as hls.js has it.
- * Nothing about the screen is reported, but the cap limits which renditions hls.js asks the server
- * for, so request logs can hint whether the screen was offered the higher ones, mixed up with what
- * the connection allows.
+ * window to read the screen from, or with every rendition offered, Auto stays as hls.js has it:
+ * capAuto writes a cap only where it differs from hls.js's (hls-quality.ts), which the quality
+ * menu's source shares, so the menu and Auto read the screen alike. Nothing about the screen is
+ * reported, but the cap limits which renditions hls.js asks the server for, so request logs can
+ * hint whether the screen was offered the higher ones, mixed up with what the connection allows.
  */
 function capAtScreen({ media }: Context, hls: HlsPlayback): void {
-  const cap = autoCapIndex(hls.levels, screenPixels(media.ownerDocument.defaultView));
-  if (cap !== null) hls.autoLevelCapping = cap;
+  capAuto(hls, screenOf(media));
 }
 
 /**
@@ -356,12 +371,16 @@ function startFrom(hls: HlsPlayback, carried: Carry): void {
 /**
  * A halted instance has reported its refusal and will never load, so it has nothing to be ready for
  * or to play. Quality comes before the load, and runs guarded: whatever it throws, the video loads.
+ * The quality hub hears of the manifest then too, so the menu offers the screen's sizes before the
+ * first play (P1), and a pick kept for this video through a renewal goes back to hls.js before the
+ * carry loads, as the speed goes back.
  */
 function onManifestParsed(ctx: Context, hls: HlsPlayback): void {
   if (ctx.progress.halted) return;
   ctx.progress.parsed = true;
   tell(ctx, { kind: "ready" });
   guarded(() => capAtScreen(ctx, hls))();
+  guarded(() => ctx.progress.quality.parsed())();
   const { carried } = ctx;
   if (carried === null) {
     loadOnPlay(ctx, hls);
@@ -415,6 +434,8 @@ function hlsListeners(ctx: Context, hls: HlsPlayback): ReadonlyArray<readonly [e
     }],
     [Events.MEDIA_ENDED, () => onMediaEnded(ctx)],
     [Events.ERROR, (_event, data) => onError(ctx, hls, data)],
+    // What the picture plays now, for the quality button's label, by height alone (hls-quality.ts).
+    [Events.LEVEL_SWITCHED, (_event, data) => ctx.progress.quality.switched(switchedHeight(hls.levels, data))],
   ];
 }
 
@@ -448,7 +469,9 @@ function mediaListeners(ctx: Context, hls: HlsPlayback): readonly MediaListening
  * made its default (keepSpeedAsDefault), loaded or not, since destroying reloads the element and
  * the reload sets the speed back to the default. So the reload and the next instance's attach keep
  * the speed the learner had, however it was set, and a new version, whose start mode leaves the
- * speed alone, plays on at it.
+ * speed alone, plays on at it. The instance unplugs from the quality hub before hls.js is
+ * destroyed, so no pick reaches a destroyed hls.js: one made before the next instance plugs in
+ * waits in the hub for it.
  */
 function stop(ctx: Context, hls: HlsPlayback, destroy: () => void, listening: readonly MediaListening[]): void {
   const { media, link, progress } = ctx;
@@ -457,6 +480,7 @@ function stop(ctx: Context, hls: HlsPlayback, destroy: () => void, listening: re
   if (progress.loading) link.carry = carryFrom(ctx, hls);
   listening.forEach(([event, listener]) => media.removeEventListener(event, listener));
   keepSpeedAsDefault(media);
+  progress.quality.unplug();
   destroy();
   link.media = null;
 }
@@ -471,17 +495,21 @@ function stop(ctx: Context, hls: HlsPlayback, destroy: () => void, listening: re
  * speed, and the old instance's cleanup made the speed the learner had the default before the
  * reload (stop). So a new version plays on at the speed the learner had, however it was set:
  * through Chrome's or Edge's own menu, which sets both speeds, or a control that sets playbackRate
- * alone.
+ * alone. Once attached, the instance plugs into the link's quality hub too, with its playback's
+ * mode, so a start instance, a new video, takes the hub back to Auto (Q5) and a carry keeps the
+ * learner's pick; an attach that throws, or an hls.js that can't play, makes no hub and plugs
+ * nothing in (on a learner's page the bar's effect has usually made the hub on the link already).
  */
 export function startHlsController({ Hls, media, playback, link }: HlsControllerInput): (() => void) | undefined {
   const progress: Progress = {
     stopped: false, parsed: false, playAsked: false, loading: false, from: 0, seeked: false,
-    endArmed: true, reported: false, recovered: false, halted: false,
+    endArmed: true, reported: false, recovered: false, halted: false, quality: UNPLUGGED,
   };
   const ctx: Context = { Hls, media, playback, link, carried: playback.resume === "carry" ? link.carry : null, progress };
   const listening: MediaListening[] = [];
-  // wire runs before attachHls returns attached, so the cleanup always has the instance it made.
-  let player: HlsPlayback;
+  // wire runs before attachHls returns attached, so the cleanup, and the quality hub's plug once
+  // attached, always have the instance it made: the ! tells tsc, which can't see into wire.
+  let player!: HlsPlayback;
   const attached = attachHls({
     Hls,
     media,
@@ -499,5 +527,6 @@ export function startHlsController({ Hls, media, playback, link }: HlsController
   listening.forEach(([event, listener]) => media.addEventListener(event, listener));
   link.media = media;
   if (playback.resume === "start") link.carry = null;
+  progress.quality = qualityHubOf(link).plug(hlsQualitySource(player, media), playback.resume);
   return () => stop(ctx, player, attached.destroy, listening);
 }

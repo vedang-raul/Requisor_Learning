@@ -1,8 +1,10 @@
 // The learner's control bar's client component (option B of the owner's mock of 11 Dec): it keeps
-// the bar's state in one reducer, runs five one-line effects (the element, once for each new bar,
+// the bar's state in one reducer, runs seven one-line effects (the element, once for each new bar,
 // which is when the kept speed is applied; each new playback; the open menu; the learner's activity
-// while the whole player is in full screen, Q6; and the bar showing or hiding) and hands playerBox
-// the facts and the handlers. Jest runs in node, with no DOM, and a server render runs no effect,
+// while the whole player is in full screen, Q6; the bar showing or hiding; since step 2, the
+// quality port on its link; and since the verify of the board's fix, the bar turning compact) and
+// hands playerBox the facts and the handlers, the compact bar's while the container says the player
+// is too narrow for the wide row. Jest runs in node, with no DOM, and a server render runs no effect,
 // so useReducer, useEffect and useRef are stand-ins that keep the state and the refs between
 // renders, as uploaded-video.test.ts's are, and the tests run the effects by hand on stand-in
 // elements.
@@ -12,11 +14,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { playerBox } from "@/components/lesson/player-bar/bar-view";
 import { PlayerBar, type PlayerBarProps } from "@/components/lesson/player-bar/player-bar";
 import { watchActivity } from "@/lib/player/bar-activity";
-import { noteBarShown, notePlayback, watchBarMedia, watchMenu } from "@/lib/player/bar-effects";
+import { noteBarShown, noteCompact, notePlayback, watchBarMedia, watchMenu, watchQuality } from "@/lib/player/bar-effects";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import { barFacts, barReducer, initialBarState, NO_READING, type BarState, type BarUpdate } from "@/lib/player/bar-state";
 import { setSpeed, type Playback } from "@/lib/player/hls-controller";
 import { KEPT_SPEED_KEY } from "@/lib/player/kept-speed";
+import { makeQualityHub, qualityHubOf, type QualityChoice } from "@/lib/player/quality-port";
 import { BarVideo, memoryStorage } from "./fixtures/bar-video";
 
 type AskedEffect = { readonly effect: EffectCallback; readonly deps?: DependencyList };
@@ -58,7 +61,7 @@ jest.mock("@/lib/player/bar-effects", () => {
   const actual = jest.requireActual<typeof import("@/lib/player/bar-effects")>("@/lib/player/bar-effects");
   return {
     ...actual, watchBarMedia: jest.fn(actual.watchBarMedia), notePlayback: jest.fn(actual.notePlayback), watchMenu: jest.fn(actual.watchMenu),
-    noteBarShown: jest.fn(actual.noteBarShown),
+    noteBarShown: jest.fn(actual.noteBarShown), watchQuality: jest.fn(actual.watchQuality), noteCompact: jest.fn(actual.noteCompact),
   };
 });
 jest.mock("@/lib/player/bar-activity", () => {
@@ -78,6 +81,8 @@ const watchedPlayback = jest.mocked(notePlayback);
 const watchedMenu = jest.mocked(watchMenu);
 const watchedActivity = jest.mocked(watchActivity);
 const watchedShown = jest.mocked(noteBarShown);
+const watchedQuality = jest.mocked(watchQuality);
+const watchedCompact = jest.mocked(noteCompact);
 const watchedSetSpeed = jest.mocked(setSpeed);
 
 const PLAYBACK: Playback = { src: "/api/media/play/token/master.m3u8", resume: "start" };
@@ -91,9 +96,10 @@ function mount(over: Partial<PlayerBarProps> = {}): Rig {
   const video = new BarVideo();
   const nativeHls = jest.fn(() => false);
   // Changed on purpose for the next step: the bar also hears whether the whole player is in full screen, gets the frame, and the caption tracks.
+  // Changed on purpose for the board's review of step 2: and whether it is the compact one, as the container read the player's width.
   const props: PlayerBarProps = {
     video: { current: video.element as unknown as HTMLVideoElement }, playback: PLAYBACK, link: { carry: null }, nativeHls, covered: false,
-    fullScreen: false, frame: { current: null }, captions: [], children: VIDEO, ...over,
+    fullScreen: false, compact: false, frame: { current: null }, captions: [], children: VIDEO, ...over,
   };
   return { video, props, nativeHls };
 }
@@ -157,15 +163,22 @@ describe("PlayerBar", () => {
   // Changed on purpose for the next step (Q6): a fourth effect watches the learner's activity while
   // the whole player is in full screen. Changed on purpose again: a fifth follows the bar as it shows
   // and hides, so a focus the mouse left in it goes to the video as it hides, and a tap that finds it
-  // hidden only brings it back.
-  it("asks for five effects: the element once for the bar's life, each new playback, the open menu, full screen, and the bar shown", () => {
+  // hidden only brings it back. Changed on purpose for step 2 (P4, P7 a): a sixth watches the
+  // quality port on the link, which is one object for the link's life, so once, and whether the
+  // bar is compact; it comes last, so the other five keep their places. Changed on purpose for the
+  // verify of the board's fix: a seventh notes the bar turning compact, which takes Mute, the volume
+  // and picture in picture away, so a focus that fell to the page with one goes to the video (D16);
+  // it comes last, so the other six keep their places.
+  it("asks for seven effects: the element once for the bar's life, each new playback, the open menu, full screen, the bar shown, the link's quality and the bar's look", () => {
     const { props } = mount();
     const first = renderOnce(props).effects;
-    expect(first.map(({ deps }) => deps)).toStrictEqual([[], [PLAYBACK], [null], [false], [true]]);
+    expect(first.map(({ deps }) => deps)).toStrictEqual([[], [PLAYBACK], [null], [false], [true], [props.link], [false]]);
     expect(first[1].deps?.[0]).toBe(PLAYBACK);
+    expect(first[5].deps?.[0]).toBe(props.link);
     mockDispatch({ type: "menu", menu: "captions" });
     const next = { ...PLAYBACK };
-    expect(renderOnce({ ...props, playback: next, fullScreen: true }).effects.map(({ deps }) => deps)).toStrictEqual([[], [next], ["captions"], [true], [true]]);
+    expect(renderOnce({ ...props, playback: next, fullScreen: true, compact: true }).effects.map(({ deps }) => deps))
+      .toStrictEqual([[], [next], ["captions"], [true], [true], [props.link], [true]]);
     // In full screen, while the video plays, 3 seconds after the last activity, the bar hides.
     mockDispatch({ type: "menu", menu: null });
     mockDispatch({ type: "event", event: "play", reading: { ...NO_READING, paused: false } });
@@ -224,18 +237,23 @@ describe("PlayerBar", () => {
 
   // Changed on purpose for the next step: each menu's refs come apart, the caption tracks are drawn,
   // and the facts know full screen. Changed on purpose again (D16): the box hears the focus come and
-  // go, for a control that goes with the focus on it.
+  // go, for a control that goes with the focus on it. Changed on purpose for step 2: the quality
+  // menu's refs join them, after the note of the bar shown, so the refs before keep their places.
   it("draws playerBox with this render's facts, the video, its tracks and its refs", () => {
     const tracks = [{ language: "en", label: "English", src: "/api/media/lessons/lesson-1/captions/en/" }];
     const { props } = mount({ covered: true, fullScreen: true, captions: tracks });
     const { tree } = renderOnce(props);
-    const [box, anchor, button, menu, captionsAnchor, captionsButton, captionsMenu] = mockHooks.refs;
+    const [box, anchor, button, menu, captionsAnchor, captionsButton, captionsMenu, , qualityAnchor, qualityButton, qualityMenu] = mockHooks.refs;
+    expect(mockHooks.refs).toHaveLength(11);
     expect((tree as unknown as { ref: unknown }).ref).toBe(box);
     const handlers = Object.fromEntries(Object.keys(tree.props).filter((key) => key.startsWith("on")).map((key) => [key, tree.props[key]]));
     expect(Object.keys(handlers).sort()).toEqual(["onBlur", "onClick", "onFocus", "onKeyDown"]);
     const drawn = (element: ReactElement): string => renderToStaticMarkup(createElement(Fragment, null, element));
     const facts = barFacts(mockHooks.state as BarState, true, true);
-    const refs = { box, speed: { anchor, button, menu }, captions: { anchor: captionsAnchor, button: captionsButton, menu: captionsMenu } };
+    const refs = {
+      box, speed: { anchor, button, menu }, captions: { anchor: captionsAnchor, button: captionsButton, menu: captionsMenu },
+      quality: { anchor: qualityAnchor, button: qualityButton, menu: qualityMenu },
+    };
     expect(drawn(tree)).toBe(drawn(playerBox({ facts, handlers: NO_HANDLERS, refs: refs as never, tracks, children: VIDEO })));
     expect(drawn(tree)).toContain('aria-label="Captions"');
     expect(drawn(tree)).toContain('aria-label="Exit full screen"');
@@ -403,6 +421,136 @@ describe("PlayerBar", () => {
     });
     expect(video.focused).toEqual([{ options: { preventScroll: true }, afterPlays: 0 }]);
     // No blur reached the bar, so it is told the focus left: in full screen, once the video plays, it may hide again.
+    expect(mockHooks.state?.focusInside).toBe(false);
+  });
+
+  // Step 2 (P4, P7 a): the bar reaches the quality port through its link, which the player hands it
+  // and every hls.js instance plugs into; whichever asks first makes the hub there, and the effect
+  // runs before the player's, so the bar usually does. Changed on purpose for the board's review of
+  // step 2: the effect no longer hands the window over, whose media query said whether the bar was
+  // compact; the container now says so from the player's width (compact, a prop).
+  it("watches the quality port on its link, with its dispatch: the very hub the player's instances plug into", () => {
+    const { props } = mount();
+    const { effects } = renderOnce(props);
+    expect(props.link.quality).toBeUndefined();
+    onPage(() => {
+      const cleanup = effects[5].effect();
+      expect(props.link.quality).toBeDefined();
+      expect(watchedQuality.mock.calls).toEqual([[{ port: props.link.quality, dispatch: mockDispatch }]]);
+      expect(qualityHubOf(props.link)).toBe(props.link.quality);
+      expect(typeof cleanup).toBe("function");
+    });
+    // A hub the player made first is the one the bar watches.
+    const made = makeQualityHub();
+    const { props: second } = mount({ link: { carry: null, quality: made } });
+    onPage(() => renderOnce(second).effects[5].effect());
+    expect(watchedQuality.mock.calls[1][0].port).toBe(made);
+  });
+
+  it("watches the open quality menu with its own elements, and a click outside its button and itself closes it", () => {
+    const { props } = mount();
+    renderOnce(props);
+    mockDispatch({ type: "quality", reading: { heights: [720, 360], choice: "auto", playing: 720 } });
+    mockDispatch({ type: "menu", menu: "quality" });
+    const { effects } = renderOnce(props);
+    const [box] = mockHooks.refs;
+    const [qualityAnchor, , qualityMenu] = mockHooks.refs.slice(8);
+    const inside = { name: "the quality button" };
+    qualityAnchor.current = { contains: (node: unknown) => node === inside };
+    qualityMenu.current = { querySelector: () => null, querySelectorAll: () => [] };
+    onPage((page) => {
+      effects[2].effect();
+      expect(watchedMenu.mock.calls).toEqual([[{ open: true, doc: page.doc, box: box.current, anchor: qualityAnchor.current, menu: qualityMenu.current, dispatch: mockDispatch }]]);
+      const [[type, onClick, capture]] = (page.doc as { readonly addEventListener: jest.Mock }).addEventListener.mock.calls;
+      expect([type, capture]).toEqual(["click", true]);
+      (onClick as (event: unknown) => void)({ target: inside, preventDefault: jest.fn() });
+      expect(mockHooks.state?.menu).toBe("quality");
+      (onClick as (event: unknown) => void)({ target: { name: "the lesson text" }, preventDefault: jest.fn() });
+      expect(mockHooks.state?.menu).toBeNull();
+    });
+  });
+
+  // P4's notes: the list is checked again each time the menu opens, and a size picked keeps playing.
+  // The round's rule: a pick is never stored, unlike the speed (kept-speed.ts), so each new video starts on Auto.
+  it("its quality button reads the sizes again through the hub on its link and opens the menu; a pick goes through the same hub, and nothing is stored", () => {
+    const { props } = mount();
+    let offered: readonly number[] = [720, 360];
+    const applied: QualityChoice[] = [];
+    const take = (choice: QualityChoice): boolean => {
+      applied.push(choice);
+      return true;
+    };
+    const line = qualityHubOf(props.link).plug({ fitScreen: () => offered, apply: take }, "start");
+    line.parsed();
+    line.switched(720);
+    const labels = (tree: ReactNode): readonly unknown[] => elementsOf(tree).filter((element) => element.props.role === "menuitemradio")
+      .map((item) => ([] as unknown[]).concat(item.props.children).find((child) => typeof child === "string"));
+    onPage((page) => {
+      renderOnce(props).effects[5].effect();
+      offered = [1080, 720, 360];
+      (named(renderOnce(props).tree, "Quality: Auto (720p)").props.onClick as () => void)();
+      const opened = renderOnce(props).tree;
+      expect([mockHooks.state?.menu, labels(opened)]).toEqual(["quality", ["Auto (720p)", "1080p", "720p", "360p"]]);
+      (named(opened, "1080p").props.onClick as () => void)();
+      expect([applied, mockHooks.state?.menu, mockHooks.state?.quality.choice]).toEqual([[1080], null, 1080]);
+      expect(page.kept).toEqual([]);
+      expect(named(renderOnce(props).tree, "Quality: 1080p").props["aria-expanded"]).toBe(false);
+    });
+  });
+
+  // The board's review of step 2: P7 a's look, with the times under the seek bar and no volume or
+  // picture in picture, whenever the container says the player is too narrow for the wide row.
+  it("draws the compact bar while the container says so, and the wide one otherwise, with the quality button's words to match", () => {
+    const { props } = mount({ compact: true });
+    renderOnce(props);
+    mockDispatch({ type: "quality", reading: { heights: [720, 360], choice: "auto", playing: 720 } });
+    const drawn = (tree: ReactNode): string => renderToStaticMarkup(createElement(Fragment, null, tree));
+    const [compact, wide] = [props, { ...props, compact: false }].map((each) => drawn(renderOnce(each).tree));
+    const state = mockHooks.state as BarState;
+    const facts = (narrow: boolean) => barFacts(state, false, false, narrow);
+    expect([facts(true).compact, facts(false).compact]).toEqual([true, false]);
+    expect([compact.includes('aria-label="Quality: Auto"'), wide.includes('aria-label="Quality: Auto (720p)"')]).toEqual([true, true]);
+    expect([compact.includes('aria-label="Volume"'), wide.includes('aria-label="Volume"')]).toEqual([false, true]);
+    // Markup carries no refs or handlers, so none are needed to compare the drawings.
+    const noRefs = { box: null, speed: {}, captions: {}, quality: {} } as never;
+    expect(compact).toBe(drawn(playerBox({ facts: facts(true), handlers: NO_HANDLERS, refs: noRefs, tracks: [], children: VIDEO })));
+  });
+
+  it("notes the bar's look, compact or wide, with whether the box had the focus, the document and the video", () => {
+    const { video, props } = mount({ compact: true });
+    const { effects } = renderOnce(props);
+    onPage((page) => {
+      const cleanup = effects[6].effect();
+      expect(watchedCompact.mock.calls).toEqual([[{ compact: true, boxHadFocus: false, doc: page.doc, media: video.element, dispatch: mockDispatch }]]);
+      expect(watchedCompact.mock.calls[0][0].doc).toBe(page.doc);
+      expect(typeof cleanup).toBe("function");
+    });
+  });
+
+  // D16 (the verify of the board's fix): on a mid-size player, a 1280 px window with the course
+  // contents beside the video, the bar is wide in full screen and compact in the page. Leaving full
+  // screen with the keyboard's focus on the volume slider, by F or Escape, takes the slider away, and
+  // the page drops the focus to the body. React hears no blur while it commits, so the box's note
+  // still says it had the focus, and the bar's that the keyboard's focus is in it.
+  it("turning compact with the focus on the volume slider moves the focus to the video and tells the bar it left", () => {
+    const { video, props } = mount({ fullScreen: true });
+    const { tree } = renderOnce(props);
+    // Tab brings the keyboard's focus to the volume slider: the bar and the box both hear it come.
+    const tabbed = { matches: (selectors: string) => selectors === ":focus-visible" };
+    const bar = elementsOf(tree).filter((element) => String(element.props.className).includes("on-dark"));
+    [bar[0].props.onFocus, tree.props.onFocus].forEach((handler) => (handler as ((event: unknown) => void) | undefined)?.({ target: tabbed }));
+    expect([mockHooks.state?.focusInside, mockHooks.state?.focusInBox]).toEqual([true, true]);
+    expect(elementsOf(tree).some((element) => element.props["aria-label"] === "Volume")).toBe(true);
+    // Out of full screen the container reads a 594 px player and says the bar is compact.
+    const { tree: redrawn, effects } = renderOnce({ ...props, fullScreen: false, compact: true });
+    expect(elementsOf(redrawn).some((element) => element.props["aria-label"] === "Volume")).toBe(false);
+    onPage((page) => {
+      const body = { name: "the page's body" };
+      Object.assign(page.doc, { activeElement: body, body });
+      effects[6].effect();
+    });
+    expect(video.focused).toEqual([{ options: { preventScroll: true }, afterPlays: 0 }]);
+    // No blur reached the bar, so it is told the focus left: in full screen it may hide again.
     expect(mockHooks.state?.focusInside).toBe(false);
   });
 

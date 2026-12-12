@@ -5,7 +5,7 @@
 // adds what the element says of the captions it shows (P6) and of picture in picture (Q3). Jest
 // runs in node, so the element, the document and the menu are stand-ins.
 import { NO_READING, type BarUpdate } from "@/lib/player/bar-state";
-import { noteBarShown, notePlayback, watchBarMedia, watchMenu } from "@/lib/player/bar-effects";
+import { noteBarShown, noteCompact, notePlayback, watchBarMedia, watchMenu } from "@/lib/player/bar-effects";
 import { BAR_EVENTS } from "@/lib/player/bar-media";
 import { speedChoices } from "@/lib/player/bar-speeds";
 import { setSpeed, type Playback } from "@/lib/player/hls-controller";
@@ -234,6 +234,43 @@ describe("noting each playback", () => {
       box: { contains: () => false }, media: video.element, boxHadFocus: true,
     });
     expect(dispatched).toEqual([{ type: "focus", inside: false }, { type: "playback", resume: "start", carried: null }]);
+  });
+});
+
+// D16 for the look the container chooses (the verify of the board's fix): as the bar turns compact,
+// Mute, the volume slider and picture in picture leave it, as when a mid-size player leaves full
+// screen, a window narrows or a tablet turns. A focus on one falls to the page's body with it, where
+// Space scrolls the lesson and the player's keys stop. React hears no blur while it commits, so the
+// box's note (focusInBox) still says it had the focus, and the bar's that the keyboard's focus is in it.
+describe("noting the compact bar", () => {
+  const body = { name: "the page's body" };
+  const pageWith = (activeElement: unknown) => ({ activeElement: activeElement as Element | null, body: body as unknown as HTMLElement });
+
+  it("puts a focus that fell to the page with the control that had it on the video, tells the bar the focus left it, and needs no cleanup", () => {
+    const video = new BarVideo();
+    const dispatched: BarUpdate[] = [];
+    const cleanup = noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch: (change) => { dispatched.push(change); } });
+    expect(video.focused).toEqual([{ options: { preventScroll: true }, afterPlays: 0 }]);
+    expect(dispatched).toEqual([{ type: "focus", inside: false }]);
+    expect(cleanup()).toBeUndefined();
+    // A focus that fell to nothing has fallen to the page too.
+    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(null), media: video.element, dispatch: jest.fn() });
+    expect(video.focused).toHaveLength(2);
+  });
+
+  it("leaves the focus where it is otherwise: the box hadn't it, it is on a control that stays or elsewhere, the bar turns wide, or there is no document", () => {
+    const video = new BarVideo();
+    const dispatch = jest.fn();
+    noteCompact({ compact: true, boxHadFocus: false, doc: pageWith(body), media: video.element, dispatch });
+    noteCompact({ compact: true, doc: pageWith(body), media: video.element, dispatch });
+    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith({ name: "the full-screen button, which stays" }), media: video.element, dispatch });
+    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith({ name: "the lesson text" }), media: video.element, dispatch });
+    // The wide bar takes nothing away that can hold the focus.
+    noteCompact({ compact: false, boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch });
+    [null, undefined].forEach((doc) => noteCompact({ compact: true, boxHadFocus: true, doc, media: video.element, dispatch }));
+    expect([video.focused, dispatch.mock.calls]).toEqual([[], []]);
+    // Without the video, as before React has it, nothing throws.
+    expect(() => noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(body), media: null, dispatch })).not.toThrow();
   });
 });
 

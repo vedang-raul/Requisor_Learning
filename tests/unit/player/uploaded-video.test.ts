@@ -1,8 +1,8 @@
 // The uploaded lecture video's container (plan task 4.2.14). Jest runs in node, with no DOM, and a server render runs no effect, so
-// useReducer, useEffect and useRef are stand-ins that keep the refs and the state between renders, as React does, and the tests call the
-// component, run its effects by hand on a stand-in window and document, and press its buttons through the elements it returns. The player's
-// loader, the helpers and the page actions are mocked: what each helper does is player-effects.test.ts's, and the container in a browser,
-// with hls.js and full screen, is 4.2.17's; in the whole player's full screen (P8), uploaded-video-full-screen.test.ts's.
+// useReducer, useEffect, useLayoutEffect and useRef are stand-ins that keep the refs and the state between renders, as React does, and the
+// tests call the component, run its effects by hand on a stand-in window and document, and press its buttons through the elements it returns.
+// The player's loader, the helpers and the page actions are mocked: what each helper does is player-effects.test.ts's, and the container in a
+// browser, with hls.js and full screen, is 4.2.17's; in the whole player's full screen (P8), uploaded-video-full-screen.test.ts's.
 import * as React from "react";
 import { createElement, isValidElement, type ComponentProps, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
 import { readFileSync } from "node:fs";
@@ -19,7 +19,7 @@ import type { Playback, PlayerLink, PlayerReport } from "@/lib/player/hls-contro
 import { focusQuietly, reloadPage, signInAgain } from "@/lib/player/page-actions";
 import type { PlayerError } from "@/lib/player/playback-errors";
 import {
-  exitFullscreenFor, noteMediaChange, runSessionRequest, scheduleRenewal, scheduleSlowLine, startReread, watchFullScreen, watchVisibility,
+  exitFullscreenFor, noteMediaChange, runSessionRequest, scheduleRenewal, scheduleSlowLine, startReread, watchFullScreen, watchPlayerWidth, watchVisibility,
 } from "@/lib/player/player-effects";
 import { initialPlayerState, playerReducer, viewOf, type PlayerAction, type PlayerState } from "@/lib/player/player-state";
 import { PLAYER_WORDS } from "@/lib/player/player-words";
@@ -61,7 +61,7 @@ jest.mock("react", () => {
       mockHooks.state ??= init(arg);
       return [mockHooks.state, mockDispatch];
     },
-    useEffect: (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); },
+    ...Object.fromEntries(["useEffect", "useLayoutEffect"].map((hook) => [hook, (effect: EffectCallback, deps?: DependencyList): void => { mockHooks.effects.push({ effect, deps }); }])),
     useRef: (initial: unknown): Ref => {
       const at = mockHooks.nextRef++;
       return (mockHooks.refs[at] ??= { current: initial });
@@ -74,7 +74,7 @@ jest.mock("react", () => {
 jest.mock("@/lib/player/player-effects", () => {
   const actual = jest.requireActual<typeof import("@/lib/player/player-effects")>("@/lib/player/player-effects");
   const cleanup = (): (() => void) => () => undefined;
-  const stubs = ["runSessionRequest", "scheduleRenewal", "watchVisibility", "scheduleSlowLine", "startReread", "exitFullscreenFor", "watchFullScreen"];
+  const stubs = ["runSessionRequest", "scheduleRenewal", "watchVisibility", "scheduleSlowLine", "startReread", "exitFullscreenFor", "watchFullScreen", "watchPlayerWidth"];
   return { ...actual, ...Object.fromEntries(stubs.map((name) => [name, jest.fn(cleanup)])), noteMediaChange: jest.fn(actual.noteMediaChange) };
 });
 
@@ -259,7 +259,7 @@ function onPage<T>(act: (page: Page) => T): T {
   }
 }
 
-const HELPERS = { runSessionRequest, scheduleRenewal, watchVisibility, scheduleSlowLine, startReread, noteMediaChange, exitFullscreenFor, watchFullScreen };
+const HELPERS = { runSessionRequest, scheduleRenewal, watchVisibility, scheduleSlowLine, startReread, noteMediaChange, exitFullscreenFor, watchFullScreen, watchPlayerWidth };
 type HelperName = keyof typeof HELPERS;
 const HELPER_NAMES = Object.keys(HELPERS) as readonly HelperName[];
 const helperMock = (name: HelperName): jest.Mock => HELPERS[name] as unknown as jest.Mock;
@@ -295,7 +295,7 @@ function inputOf<K extends HelperName>(runs: readonly EffectRun[], name: K): Par
 const DEPS_OF: Readonly<Record<HelperName, (state: PlayerState, props: Props) => DependencyList>> = {
   runSessionRequest: (state) => [state.request?.id],
   scheduleRenewal: (state) => [state.clock],
-  watchVisibility: () => [], watchFullScreen: () => [],
+  watchVisibility: () => [], watchFullScreen: () => [], watchPlayerWidth: (state) => [state.fullScreen], // the frame's width, again in and out of full screen (changed on purpose)
   scheduleSlowLine: (state) => [state.phase],
   startReread: (state) => [state.rereadOf],
   noteMediaChange: (_state, props) => [props.media],
@@ -456,7 +456,7 @@ describe("UploadedVideo", () => {
   it("passes the poster with ?v=, the lesson title, the session's captions and the learner's bar, uncovered and in the page while idle", () => {
     const state = run(initialPlayerState(), answer(1, okAt(OPENED, { captions: CAPTIONS })), report({ kind: "ready" }));
     mount(state);
-    const bar = { covered: false, fullScreen: false, frame: { current: null } }; // Changed on purpose for option B's full screen (P8): the bar hears of it, with the frame.
+    const bar = { covered: false, fullScreen: false, compact: false, frame: { current: null } }; // Changed on purpose for P8 (full screen, the frame), and for the compact bar by the frame's width.
     expect(playerOf(renderOnce().tree)).toStrictEqual({ playback: state.playback, link: expect.any(Object), poster: POSTER_NOW, title: TITLE, captions: CAPTIONS, bar });
     // Without a poster, none: the video shows black until it plays.
     mount(run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));

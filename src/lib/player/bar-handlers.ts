@@ -9,8 +9,11 @@
 // follow one pattern: a menu's pick, Escape and Tab close it and put the focus back on its own
 // button. C turns captions off while a track shows, and back on in the language chosen last
 // (toggledCaptions); F and the full-screen button put the whole player's frame in full screen, or
-// take it out (toggleFullScreen). The events come in as the fields a keydown, a click or a blur
-// has, so React's fit and Jest can stand in for them.
+// take it out (toggleFullScreen). Step 2's quality menu (P4, P5, P7) follows the same pattern: its
+// button reads the sizes again through the quality port each time it opens the menu, so a window
+// moved to a bigger screen gets 1080p (P4's notes), and a pick goes through the port; no key reaches
+// it (Q4). The port is reached as a handler runs, never while the bar draws. The events come in as
+// the fields a keydown, a click or a blur has, so React's fit and Jest can stand in for them.
 import type { BarDispatch } from "./bar-effects";
 import { showCaptions, type CaptionTracks } from "./bar-captions";
 import { barKeyDecision, keyboardFocus, toggledCaptions, type BarAction, type BarKeyPress } from "./bar-keys";
@@ -23,6 +26,7 @@ import type { BarFacts, BarMenu } from "./bar-state";
 import type { StorageView } from "./kept-speed";
 import { focusQuietly, toggleFullScreen } from "./page-actions";
 import { SKIP_SECONDS } from "./playback-choices";
+import type { QualityChoice, QualityPort } from "./quality-port";
 
 /** A keydown as the handlers read it. React's KeyboardEvent fits it. */
 export type BarKeyEvent = BarKeyPress & { preventDefault(): void; stopPropagation(): void };
@@ -72,7 +76,11 @@ export type BarHandlers = {
   readonly onCaptionsButton: () => void;
   /** A choice in the captions menu: a track's language, or null for Off. */
   readonly onCaptions: (language: string | null) => void;
-  /** The keys of a menu's button and its menu, together, for either menu. */
+  /** The quality button: reads the sizes again and opens its menu with them, or closes it (P4). */
+  readonly onQualityButton: () => void;
+  /** A choice in the quality menu: Auto, or a size by its height. */
+  readonly onQuality: (choice: QualityChoice) => void;
+  /** The keys of a menu's button and its menu, together, for any of the menus. */
   readonly onMenuKey: (event: BarKeyEvent) => void;
   /** The picture-in-picture button (Q3). */
   readonly onPictureInPicture: () => void;
@@ -119,6 +127,8 @@ export type BarHandlerInput = {
   readonly frame: { readonly current: HTMLElement | null };
   /** The languages of the video's caption tracks, in the menu's order, for C. */
   readonly languages: readonly string[];
+  /** The quality port on the player's link (qualityPortOf), reached as a handler runs. */
+  readonly quality: () => QualityPort;
 };
 
 /** The step the seek bar's own keys move by, in skips: back for ArrowLeft and ArrowDown, forward for ArrowRight and ArrowUp. */
@@ -177,8 +187,8 @@ function keyAction(input: BarHandlerInput, moves: Moves, action: BarAction): voi
   }
 }
 
-/** The two menus' buttons, picks and keys (P3, P6), after the ARIA menu button pattern. */
-function menuHandlers({ media, facts, dispatch, view, menus }: BarHandlerInput, moves: Moves) {
+/** The menus' buttons, picks and keys (P3, P4, P6), after the ARIA menu button pattern. */
+function menuHandlers({ media, facts, dispatch, view, menus, quality }: BarHandlerInput, moves: Moves) {
   const toggle = (menu: BarMenu) => (): void => dispatch({ type: "menu", menu: facts.menu === menu ? null : menu });
   return {
     onSpeedButton: toggle("speed"),
@@ -189,6 +199,20 @@ function menuHandlers({ media, facts, dispatch, view, menus }: BarHandlerInput, 
     onCaptionsButton: toggle("captions"),
     onCaptions: (language: string | null) => {
       moves.showLanguage(language);
+      moves.closeMenu();
+    },
+    // The fresh reading comes before the menu opens, so the menu opens with the sizes the screen
+    // can show now: the port's listener hears the same reading, which then changes nothing.
+    onQualityButton: () => {
+      if (facts.menu === "quality") {
+        dispatch({ type: "menu", menu: null });
+        return;
+      }
+      dispatch({ type: "quality", reading: quality().refresh() });
+      dispatch({ type: "menu", menu: "quality" });
+    },
+    onQuality: (choice: QualityChoice) => {
+      quality().choose(choice);
       moves.closeMenu();
     },
     onMenuKey: (event: BarKeyEvent) => {

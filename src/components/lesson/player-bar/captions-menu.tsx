@@ -29,7 +29,7 @@ function buttonLook(open: boolean, on: boolean): string {
 
 /** The captions button and, while it is open, its menu (P6); nothing for a video without captions. */
 export function captionsMenu(
-  { captions, menu }: BarFacts,
+  { captions, menu, compact }: BarFacts,
   { onCaptionsButton, onCaptions, onMenuKey }: BarHandlers,
   refs: MenuRefs,
   tracks: readonly CaptionChoice[],
@@ -37,8 +37,8 @@ export function captionsMenu(
   if (tracks.length === 0) return null;
   const open = menu === "captions";
   const choices = [
-    menuItem({ key: OFF_KEY, label: PLAYER_BAR_WORDS.captionsOff, checked: captions === null, onPick: () => onCaptions(null) }),
-    ...tracks.map(({ language, label }) => menuItem({ key: language, label, checked: captions === language, onPick: () => onCaptions(language) })),
+    menuItem({ key: OFF_KEY, label: PLAYER_BAR_WORDS.captionsOff, checked: captions === null, onPick: () => onCaptions(null) }, compact),
+    ...tracks.map(({ language, label }) => menuItem({ key: language, label, checked: captions === language, onPick: () => onCaptions(language) }, compact)),
   ];
   return (
     <div ref={refs.anchor} onKeyDown={onMenuKey} className={ANCHOR}>
@@ -53,7 +53,7 @@ export function captionsMenu(
       >
         <Captions className={ICON} aria-hidden="true" />
       </button>
-      {open ? openMenu(PLAYER_BAR_WORDS.captions, choices, refs.menu) : null}
+      {open ? openMenu(PLAYER_BAR_WORDS.captions, choices, refs.menu, compact) : null}
     </div>
   );
 }

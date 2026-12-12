@@ -61,6 +61,9 @@ describe("the player's state machine", () => {
       eager: false,
       // Added on purpose for the owner's mock of 11 Dec, option B (P8): whether the whole player is in full screen.
       fullScreen: false,
+      // Added on purpose for the board's review of step 2: whether the learner's bar is the compact
+      // one, by the frame's width, unknown until the frame is first measured (player-effects-width.test.ts).
+      compact: null,
     });
   });
 

@@ -70,36 +70,56 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   any production build for now, such a lesson says videos aren't available right now. No
   database change.
 - **Our own control bar for lecture video** (learners, only while `MEDIA_PIPELINE` is on, and in no
-  production build for now): a lesson's uploaded or recorded video now has our own control bar
-  under the picture in place of the browser's controls; the tutor's caption editor and editing
-  preview keep the browser's controls. The bar has play and pause, back and forward 10 seconds, a
-  seek bar, the time (3:12 / 41:05, and 0:00 before the first play), mute and volume, captions, a
-  speed menu from 0.75x to 3x, picture in picture and full screen. Before the first play our own
-  Play button sits over the poster, with no loading ring. The captions menu lists Off and each of
-  the video's caption languages; captions start off, as before, and the choice stays while the
-  player renews its link. Picture in picture shows only where the browser offers it (Chrome, Edge
-  and Safari; Firefox shows its own), and not on a phone held upright. Full screen now puts the
-  whole player in full screen, so the bar, the loading and error messages and the notes show there
-  too: the bar sits over the picture and hides 3 seconds after the mouse stops while the video
-  plays, but never while it is paused, a menu is open or keyboard focus is in the bar, and on a
-  phone or tablet a tap while it is hidden only brings it back, without pausing the video. When
-  the tutor replaces or edits the video, a learner in full screen stays there and the note shows
-  over the picture (an iPhone's own full-screen player still closes for a replaced video). On an
-  iPhone, full screen opens the phone's own player. The speed a learner
-  picks carries on to the next lesson in the same browser; on iPhones below iOS 17.1 the speeds
-  stop at 2x. While the player has focus, Space or K plays and pauses, also just after a click on
-  one of the bar's buttons (Space presses a button only when the keyboard put the focus on it);
-  J and L or the left and right arrows go back and forward 10 seconds; the > and < keys change
-  the speed; M mutes, C turns captions on or off and F switches full screen; a key held with Ctrl,
-  Alt or Cmd is left to the app. The keys keep working after our Play over the poster is pressed,
-  also with K or Space, and after the bar hides in full screen. Every control shows keyboard focus
-  as a white ring, which stands out on any university's colours; the seek bar is easier to hit on
-  a touch screen; and while the seek bar has the focus, the time a screen reader hears from it
-  changes only when the video jumps, starts or stops, not every second, while a screen reader that
-  reaches it without moving the focus there, as VoiceOver on an iPhone does, hears the current
-  time. On a phone held upright the bar is compact, with the times under the seek bar and no
-  volume or picture-in-picture button. No database change: the speed is kept in the browser's
-  local storage, under `requisor-player-speed`.
+  production build for now): a lesson's uploaded or recorded video now has our own control bar under
+  the picture in place of the browser's controls; the tutor's caption editor and editing preview
+  keep the browser's controls. The bar has play and pause, back and forward 10 seconds, a seek bar,
+  the time (3:12 / 41:05, and 0:00 before the first play), mute and volume, captions, a speed menu
+  from 0.75x to 3x, picture in picture and full screen. Before the first play our own Play button
+  sits over the poster, with no loading ring. The captions menu lists Off and each of the video's
+  caption languages; captions start off, as before, and the choice stays while the player renews its
+  link. Picture in picture shows only where the browser offers it (Chrome, Edge and Safari; Firefox
+  shows its own), and not on the compact bar. Full screen now puts the whole player in full screen,
+  so the bar, the loading and error messages and the notes show there too: the bar sits over the
+  picture and hides 3 seconds after the mouse stops while the video plays, but never while it is
+  paused, a menu is open or keyboard focus is in the bar, and on a phone or tablet a tap while it is
+  hidden only brings it back, without pausing the video. When the tutor replaces or edits the video,
+  a learner in full screen stays there and the note shows over the picture (an iPhone's own
+  full-screen player still closes for a replaced video). On an iPhone, full screen opens the phone's
+  own player. The speed a learner picks carries on to the next lesson in the same browser; on
+  iPhones below iOS 17.1 the speeds stop at 2x. While the player has focus, Space or K plays and
+  pauses, also just after a click on one of the bar's buttons (Space presses a button only when the
+  keyboard put the focus on it); J and L or the left and right arrows go back and forward 10
+  seconds; the > and < keys change the speed; M mutes, C turns captions on or off and F switches
+  full screen; a key held with Ctrl, Alt or Cmd is left to the app. The keys keep working after our
+  Play over the poster is pressed, also with K or Space, and after the bar hides in full screen.
+  Every control shows keyboard focus as a white ring, which stands out on any university's colours;
+  the seek bar is easier to hit on a touch screen; and while the seek bar has the focus, the time a
+  screen reader hears from it changes only when the video jumps, starts or stops, not every second,
+  while a screen reader that reaches it without moving the focus there, as VoiceOver on an iPhone
+  does, hears the current time. When the player is too narrow for the full row of buttons, as on a
+  phone, an iPad held upright, a phone held sideways or a narrow or zoomed-in window, the bar is
+  compact, with the times under the seek bar and no volume or picture-in-picture button, so no
+  button is cut off at the player's edge. The player's own width decides, in the page and in full
+  screen: about 656 px at the usual text size, more with the app's Larger text or a larger browser
+  font, which make the buttons bigger, and a little more in full screen, where the bar sits further
+  in from the sides. The page under the player doesn't move as the bar's room is set, and if the
+  keyboard was on a button the compact bar leaves out, as when leaving full screen, it moves to the
+  video, so Space and the player's keys keep working. No database change: the speed is kept in the
+  browser's local storage, under `requisor-player-speed`.
+- **Quality menu for lecture video** (learners, only while `MEDIA_PIPELINE` is on, and in no
+  production build for now): our control bar has a quality button after the speed. It shows what
+  Auto is playing, as "Auto (720p)", or the size the learner picked, as "720p"; before the video
+  starts it reads "Auto", and on the compact bar it reads just "Auto" while its menu still says what
+  Auto plays. The button shows once the video's list of sizes has loaded, a moment after the page
+  opens. Its menu lists Auto, then the sizes the video is made in that the screen can show, highest
+  first: a 1366x768 laptop gets 720p and 360p, and a 1080p screen, also at 125% scaling, gets 1080p
+  too. The menu checks the screen again each time it opens, so moving the window to a bigger screen
+  adds 1080p. Auto picks by the connection and never above what the screen can show. A size the
+  learner picks plays within seconds without stopping the video, and stays while the player renews
+  its link, until they pick Auto again; each new video starts on Auto, and the choice is never
+  stored. The menu works as the speed and captions menus do, with the mouse, touch or keyboard; no
+  key opens it. A video with only one size has no quality button, and neither has video on iPhones
+  older than iOS 17.1, which Safari plays itself. No database change.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
   Record. Choosing or dropping a video file checks its type, size and length in the browser,
