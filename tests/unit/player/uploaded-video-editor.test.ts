@@ -255,7 +255,8 @@ describe("UploadedVideo in the caption editor", () => {
     });
     // Changed on purpose for option B's full screen (P8): the bar also hears whether the whole player is in it, and gets the frame.
     // Changed on purpose again for the board's review of step 2: and whether it is the compact one, the wide one until the frame's width is read.
-    expect(covered).toStrictEqual(states.map(([, isCovered]) => ({ covered: isCovered, fullScreen: false, compact: false, frame: { current: null } })));
+    // Changed on purpose for FBQ-MID: its look of three, the wide one until then, and whether the phone bar wraps.
+    expect(covered).toStrictEqual(states.map(([, isCovered]) => ({ covered: isCovered, fullScreen: false, look: "wide", wrap: false, frame: { current: null } })));
   });
 
   it("the editor's player gets no bar, and its frame keeps no room for one; a learner's frame keeps the bar's room", () => {

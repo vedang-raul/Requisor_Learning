@@ -14,6 +14,7 @@ import type { CaptionChoice } from "@/components/lesson/player-bar/captions-menu
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import { speedChoices } from "@/lib/player/bar-speeds";
 import { barFacts, barReducer, initialBarState, type BarReading, type BarState, type BarUpdate } from "@/lib/player/bar-state";
+import type { BarLook } from "@/lib/player/bar-width";
 import { offeredHeights } from "@/lib/player/hls-quality";
 import { PLAYBACK_SPEEDS, screenPixels, type ScreenView } from "@/lib/player/playback-choices";
 import type { QualityChoice } from "@/lib/player/quality-port";
@@ -55,14 +56,16 @@ const HANDLER_NAMES: readonly (keyof BarHandlers)[] = [
 ];
 const menuRefs = () => ({ anchor: { current: null }, button: { current: null }, menu: { current: null } });
 
-type DrawnAs = { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[]; readonly compact?: boolean };
+type DrawnAs = { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[]; readonly look?: BarLook };
 
 // Changed on purpose for the board's review of step 2: barFacts is told whether the bar is the compact
 // one, as the container reads the player's width, where an update from the window's media query told the state.
-function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS, compact = false }: DrawnAs = {}): PlayerBoxProps {
+// Changed on purpose for board row FBQ-MID's view round: it is told the bar's look of three, the wide
+// one unless told; P7 a's compact bar is the phone look (M1's middle bar: player-bar-middle-view.test.ts).
+function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS, look = "wide" }: DrawnAs = {}): PlayerBoxProps {
   const handlers = Object.fromEntries(HANDLER_NAMES.map((name) => [name, jest.fn()])) as unknown as BarHandlers;
   const refs = { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() };
-  return { facts: barFacts(state, false, fullScreen, compact), handlers, refs, tracks, children: VIDEO };
+  return { facts: barFacts(state, false, fullScreen, look), handlers, refs, tracks, children: VIDEO };
 }
 const markupOf = (props: PlayerBoxProps): string => renderToStaticMarkup(createElement(Fragment, null, playerBox(props)));
 
@@ -149,7 +152,7 @@ describe("P7: on a phone held upright", () => {
   // alone, so it listed Mute as shown while its wrapper was hidden, and would leave out a button
   // hidden by its own class. Now every button in the markup counts, and nothing in it is hidden.
   it("a: the compact bar's button reads just Auto, named Quality: Auto, and stays in the row between the speed and full screen", () => {
-    const html = markupOf(propsFor(played(heard), { compact: true }));
+    const html = markupOf(propsFor(played(heard), { look: "phone" }));
     const button = named(html, "Quality: Auto");
     expect([textOf(button.inner), attr(button.attrs, "aria-expanded")]).toEqual(["Auto", "false"]);
     expect(barButtonsIn(html)).toEqual(["Pause", "Back 10 seconds", "Forward 10 seconds", "Captions", "Speed: 1x", "Quality: Auto", "Full screen"]);
@@ -157,7 +160,7 @@ describe("P7: on a phone held upright", () => {
   });
 
   it("a: its menu still says Auto (1080p), and offers 1080p, 720p and 360p", () => {
-    const html = markupOf(propsFor(played(heard, OPEN), { compact: true }));
+    const html = markupOf(propsFor(played(heard, OPEN), { look: "phone" }));
     expect(menuItemsIn(html).map(({ name }) => name)).toEqual(["Auto (1080p)", "1080p", "720p", "360p"]);
     expect(attr(named(html, "Quality: Auto").attrs, "aria-expanded")).toBe("true");
   });
@@ -166,7 +169,7 @@ describe("P7: on a phone held upright", () => {
   // Changed on purpose for the board's review of step 2: the compact bar leaves out mute and picture
   // in picture, where CSS hid them before, so the row is P7 b's exactly.
   it("b: where the phone's own player plays the video, there is no quality button, and the speeds stop at 2x", () => {
-    const html = markupOf(propsFor(playedWith(speedChoices(true), { type: "menu", menu: "speed" }), { compact: true }));
+    const html = markupOf(propsFor(playedWith(speedChoices(true), { type: "menu", menu: "speed" }), { look: "phone" }));
     expect(html).not.toContain("Quality");
     expect(barButtonsIn(html)).toEqual(["Pause", "Back 10 seconds", "Forward 10 seconds", "Captions", "Speed: 1x", "Full screen"]);
     expect(menuItemsIn(html).map(({ name }) => name)).toEqual(["0.75x", "1x", "1.25x", "1.5x", "2x"]);

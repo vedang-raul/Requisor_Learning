@@ -11,10 +11,14 @@
 // 24). Since E2f-1, an eager player, the editor's preview, loads its first session at once, paused
 // at 0, through a carry from EAGER_CARRY. Since the owner's mock of 11 Dec (option B, P8), it keeps
 // whether the whole player is in full screen, as the page reports it, and since the board's review
-// of its step 2, whether the learner's control bar is the compact one, as the frame's width says
-// (compactBar, bar-width.ts), so the container keeps under the picture the room that bar takes.
+// of its step 2, whether the learner's control bar is the compact one, as the frame's width says,
+// so the container keeps under the picture the room that bar takes. Since board row FBQ-MID (the
+// owner's approved mock of 11 Dec, od-mocks-fbqmid-1211) it keeps which of the bar's three looks the
+// frame's width gives, and whether the phone bar's buttons wrap onto a second row (barLayout,
+// bar-width.ts), in place of the compact flag.
 // It runs in the browser, Safari 15 included (package.json's browserslist): no lookbehind, no regex
 // v flag, and none of .at, findLast, toSorted, Object.hasOwn or isWellFormed.
+import type { BarLook } from "./bar-width";
 import type { Carry, Playback, PlayerReport } from "./hls-controller";
 import { posterUrl } from "./page-actions";
 import { errorForStatus, type PlayerError } from "./playback-errors";
@@ -111,12 +115,14 @@ export type PlayerState = {
    */
   readonly fullScreen: boolean;
   /**
-   * Whether the learner's control bar is the compact one, P7 a's look, as the frame's width last
-   * said (compactBar, bar-width.ts): the player is narrower than the wide row needs. Null until the
+   * Which of its three looks the learner's control bar takes, as the frame's width last said
+   * (barLayout, bar-width.ts): P2's wide bar, M1's middle bar or P7 a's phone bar. Null until the
    * frame's width is first read, which comes before the first session and the player with it; until
    * then the room under the picture is the window's guess (barRoom), and the bar would be the wide one.
    */
-  readonly compact: boolean | null;
+  readonly look: BarLook | null;
+  /** Whether the phone bar's buttons wrap onto a second row, where its row at its longest would be cut (M5 c); never on another look. */
+  readonly wrap: boolean;
 };
 
 /**
@@ -127,7 +133,7 @@ export type PlayerState = {
  * media object for the lesson; retry is Try again, caught the error boundary's catch, and dismiss
  * the note's Dismiss. fullScreen is the page's news that the whole player went into full screen or
  * came out of it, by the bar's button, F, Escape or the browser's own exit (option B, P8), and
- * compact the frame's width's news of whether the learner's bar is the compact one.
+ * look the frame's width's news of the learner's bar's look and whether the phone bar wraps.
  */
 export type PlayerAction =
   | { readonly type: "session"; readonly id: number; readonly result: SessionResult; readonly at: ClockReading }
@@ -135,7 +141,7 @@ export type PlayerAction =
   | { readonly type: "tick"; readonly at: ClockReading }
   | { readonly type: "slow" | "rereadTimeout" | "mediaChanged" | "retry" | "caught" | "dismiss" }
   | { readonly type: "fullScreen"; readonly on: boolean }
-  | { readonly type: "compact"; readonly compact: boolean };
+  | { readonly type: "look"; readonly look: BarLook; readonly wrap: boolean };
 
 /** What the container renders for a state. */
 export type PlayerView = {
@@ -398,7 +404,8 @@ export function initialPlayerState(start: PlayerStart = NOT_EAGER): PlayerState 
     mountKey: 0,
     eager: start.eager === true,
     fullScreen: false,
-    compact: null,
+    look: null,
+    wrap: false,
   };
 }
 
@@ -425,8 +432,9 @@ export function playerReducer(state: PlayerState, action: PlayerAction): PlayerS
       return update(state, { updatedNote: false, editedNote: false });
     case "fullScreen":
       return update(state, { fullScreen: action.on });
-    case "compact":
-      return update(state, { compact: action.compact });
+    case "look":
+      // The wrap is the phone bar's alone: the middle and wide bars keep one row.
+      return update(state, { look: action.look, wrap: action.look === "phone" && action.wrap });
   }
 }
 

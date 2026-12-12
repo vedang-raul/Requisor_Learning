@@ -7,6 +7,7 @@
 // sizes come from lecture-v1's own ladder (fixtures/lecture-renditions.ts) through the port's
 // mapping, offeredHeights. Nothing here touches an element, the port or React.
 import { barFacts, barReducer, initialBarState, type BarReading, type BarState, type BarUpdate } from "@/lib/player/bar-state";
+import type { BarLook } from "@/lib/player/bar-width";
 import { offeredHeights } from "@/lib/player/hls-quality";
 import { PLAYBACK_SPEEDS, screenPixels, type ScreenView } from "@/lib/player/playback-choices";
 import { NO_QUALITY, type QualityChoice, type QualityReading } from "@/lib/player/quality-port";
@@ -30,9 +31,11 @@ const played = (...updates: readonly BarUpdate[]): BarState => [
   ...updates,
 ].reduce(barReducer, initialBarState());
 
+// Changed on purpose for board row FBQ-MID's view round: barFacts is told the bar's look of three,
+// where it was told compact or not; P7 a's compact bar is the phone look.
 /** The quality button as a screen reader and the eye meet it, and the menu's items as the eye reads them, on the wide bar unless told. */
-const drawn = (state: BarState, compact = false) => {
-  const shown = barFacts(state, false, false, compact).quality;
+const drawn = (state: BarState, look: BarLook = "wide") => {
+  const shown = barFacts(state, false, false, look).quality;
   return shown === null ? null : { name: shown.name, text: shown.text, items: shown.items.map(({ label, checked }) => (checked ? `[x] ${label}` : label)) };
 };
 
@@ -40,10 +43,11 @@ describe("the quality button in the bar's state", () => {
   // P1's notes: only the list of sizes is loaded before the first play, and before even that the
   // port has none, so there is no button yet: a one-size video, which has none, can't be told apart.
   // Changed on purpose for the board's review of step 2: the state keeps no compact flag of its own,
-  // since the container reads the player's width; barFacts draws the wide bar unless told.
+  // since the container reads the player's width; barFacts draws the wide bar unless told. Changed
+  // on purpose for FBQ-MID's view round: nor does it keep the look, which barFacts is told.
   it("starts with no sizes, Auto chosen, the wide bar and no quality button", () => {
     const facts = barFacts(initialBarState(), false);
-    expect([initialBarState().quality, "compact" in initialBarState(), facts.compact, facts.quality]).toEqual([NO_QUALITY, false, false, null]);
+    expect([initialBarState().quality, "look" in initialBarState(), facts.look, facts.quality]).toEqual([NO_QUALITY, false, "wide", null]);
   });
 
   it("P4: draws Auto (720p), then 720p and 360p, from the port's reading on a 1366 x 768 laptop", () => {
@@ -57,8 +61,8 @@ describe("the quality button in the bar's state", () => {
   // player's width, where a reducer update from the window's media query told the state before.
   it("P7 a: on the compact bar of a phone held upright, the button reads just Auto, and its menu Auto (1080p)", () => {
     const phone = played(quality(offeredOn(PHONE), "auto", 1080));
-    expect(barFacts(phone, false, false, true).compact).toBe(true);
-    expect(drawn(phone, true)).toEqual({ name: "Quality: Auto", text: "Auto", items: ["[x] Auto (1080p)", "1080p", "720p", "360p"] });
+    expect(barFacts(phone, false, false, "phone").look).toBe("phone");
+    expect(drawn(phone, "phone")).toEqual({ name: "Quality: Auto", text: "Auto", items: ["[x] Auto (1080p)", "1080p", "720p", "360p"] });
     expect(drawn(phone)?.text).toBe("Auto (1080p)");
   });
 
@@ -108,7 +112,7 @@ describe("what the bar keeps of the port's reading", () => {
     expect(barReducer(state, quality([720, 360], "auto", 360)).quality.playing).toBe(360);
     // Changed on purpose for the board's review of step 2: no compact update reaches the state any more;
     // the very same state draws the compact bar's words or the wide bar's, as barFacts is told.
-    expect([drawn(state, true)?.text, drawn(state)?.text]).toEqual(["Auto", "Auto (720p)"]);
+    expect([drawn(state, "phone")?.text, drawn(state)?.text]).toEqual(["Auto", "Auto (720p)"]);
   });
 });
 

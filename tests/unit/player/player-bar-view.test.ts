@@ -187,9 +187,10 @@ describe("P2: playing", () => {
     const bar = /<div class="([^"]*on-dark[^"]*)">/.exec(html)?.[1] ?? "";
     // Changed on purpose for the board's review of step 2: the bar's height and the frame's room follow
     // facts.compact, the player's width, not Tailwind's sm breakpoint; before the frame's width is read,
-    // the room is the window's guess. Here the bar is the wide one, 64 px.
-    expect(bar.split(" ")).toEqual(expect.arrayContaining(["absolute", "top-full", "bg-zinc-950", "text-white", barHeight(false)]));
-    expect([barRoom(false), barRoom(true), barRoom(null)]).toEqual(["pb-16", "pb-[76px]", "pb-[76px] sm:pb-16"]);
+    // the room is the window's guess. Here the bar is the wide one, 64 px. Changed on purpose for
+    // FBQ-MID: the height and the room are given for each look and the phone bar's wrap.
+    expect(bar.split(" ")).toEqual(expect.arrayContaining(["absolute", "top-full", "bg-zinc-950", "text-white", barHeight("wide", false)]));
+    expect([barRoom("wide", false), barRoom("phone", false), barRoom(null, false)]).toEqual(["pb-16", "pb-[76px]", "pb-[76px] sm:pb-16"]);
     expect(html).not.toMatch(/#[0-9a-fA-F]{3,6}\b/);
     // The focus ring's pin, which read the theme's primary colour here, moved to the next test, changed on purpose to white.
   });

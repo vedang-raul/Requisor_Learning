@@ -13,7 +13,7 @@ import type { BarFacts } from "@/lib/player/bar-state";
 import type { SessionCaption } from "@/lib/player/playback-session";
 import { PLAYER_BAR_WORDS } from "@/lib/player/player-words";
 import { CAPTIONS_ON, ICON, ICON_BUTTON, OPEN } from "./bar-look";
-import { ANCHOR, menuItem, openMenu, type MenuRefs } from "./menu-parts";
+import { menuAnchor, menuItem, openMenu, type MenuRefs } from "./menu-parts";
 
 /** A caption track as the menu lists it: its language, which names it, and its label, which the learner reads. */
 export type CaptionChoice = Pick<SessionCaption, "language" | "label">;
@@ -29,7 +29,7 @@ function buttonLook(open: boolean, on: boolean): string {
 
 /** The captions button and, while it is open, its menu (P6); nothing for a video without captions. */
 export function captionsMenu(
-  { captions, menu, compact }: BarFacts,
+  { captions, menu, look, wrap }: BarFacts,
   { onCaptionsButton, onCaptions, onMenuKey }: BarHandlers,
   refs: MenuRefs,
   tracks: readonly CaptionChoice[],
@@ -37,11 +37,11 @@ export function captionsMenu(
   if (tracks.length === 0) return null;
   const open = menu === "captions";
   const choices = [
-    menuItem({ key: OFF_KEY, label: PLAYER_BAR_WORDS.captionsOff, checked: captions === null, onPick: () => onCaptions(null) }, compact),
-    ...tracks.map(({ language, label }) => menuItem({ key: language, label, checked: captions === language, onPick: () => onCaptions(language) }, compact)),
+    menuItem({ key: OFF_KEY, label: PLAYER_BAR_WORDS.captionsOff, checked: captions === null, onPick: () => onCaptions(null) }, look),
+    ...tracks.map(({ language, label }) => menuItem({ key: language, label, checked: captions === language, onPick: () => onCaptions(language) }, look)),
   ];
   return (
-    <div ref={refs.anchor} onKeyDown={onMenuKey} className={ANCHOR}>
+    <div ref={refs.anchor} onKeyDown={onMenuKey} className={menuAnchor(wrap)}>
       <button
         ref={refs.button}
         type="button"
@@ -53,7 +53,7 @@ export function captionsMenu(
       >
         <Captions className={ICON} aria-hidden="true" />
       </button>
-      {open ? openMenu(PLAYER_BAR_WORDS.captions, choices, refs.menu, compact) : null}
+      {open ? openMenu(PLAYER_BAR_WORDS.captions, choices, refs.menu, look, wrap) : null}
     </div>
   );
 }

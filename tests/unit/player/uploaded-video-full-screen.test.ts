@@ -261,15 +261,16 @@ describe("UploadedVideo in the whole player's full screen (P8)", () => {
 
   // Changed on purpose for the board's review of step 2: the bar also hears whether it is the compact
   // one, by the frame's width, the wide one until that is read (uploaded-video-width.test.ts).
+  // Changed on purpose for FBQ-MID: its look of three, the wide one until then, and the phone bar's wrap.
   it("tells the bar whether the whole player is in full screen, and hands it the frame to put there", () => {
     mount(idle());
     const page = renderOnce().tree;
     const frameRef = refOf(childrenAre(page as AnyElement, ["div", VideoNote])[0]);
-    expect(playerOf(page).bar).toStrictEqual({ covered: false, fullScreen: false, compact: false, frame: frameRef });
+    expect(playerOf(page).bar).toStrictEqual({ covered: false, fullScreen: false, look: "wide", wrap: false, frame: frameRef });
     expect(playerOf(page).bar?.frame).toBe(frameRef);
     mockDispatch({ type: "fullScreen", on: true });
     const full = renderOnce().tree;
-    expect(playerOf(full).bar).toStrictEqual({ covered: false, fullScreen: true, compact: false, frame: frameRef });
+    expect(playerOf(full).bar).toStrictEqual({ covered: false, fullScreen: true, look: "wide", wrap: false, frame: frameRef });
     expect(playerOf(full).bar?.frame).toBe(frameRef);
   });
 

@@ -12,18 +12,18 @@ import { speedLabel } from "@/lib/player/bar-speeds";
 import type { BarFacts } from "@/lib/player/bar-state";
 import { PLAYER_BAR_WORDS } from "@/lib/player/player-words";
 import { BUTTON, OPEN } from "./bar-look";
-import { ANCHOR, menuItem, openMenu, type MenuRefs } from "./menu-parts";
+import { menuAnchor, menuItem, openMenu, type MenuRefs } from "./menu-parts";
 
 export type { MenuRefs };
 
 /** The speed button and, while it is open, its menu (P3). */
-export function speedMenu({ speed, speeds, menu, compact }: BarFacts, { onSpeedButton, onSpeed, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement {
+export function speedMenu({ speed, speeds, menu, look, wrap }: BarFacts, { onSpeedButton, onSpeed, onMenuKey }: BarHandlers, refs: MenuRefs): ReactElement {
   const open = menu === "speed";
   const label = speedLabel(speed);
   const choices = speeds.map((choice) =>
-    menuItem({ key: String(choice), label: speedLabel(choice), checked: choice === speed, onPick: () => onSpeed(choice) }, compact));
+    menuItem({ key: String(choice), label: speedLabel(choice), checked: choice === speed, onPick: () => onSpeed(choice) }, look));
   return (
-    <div ref={refs.anchor} onKeyDown={onMenuKey} className={ANCHOR}>
+    <div ref={refs.anchor} onKeyDown={onMenuKey} className={menuAnchor(wrap)}>
       <button
         ref={refs.button}
         type="button"
@@ -35,7 +35,7 @@ export function speedMenu({ speed, speeds, menu, compact }: BarFacts, { onSpeedB
       >
         {label}
       </button>
-      {open ? openMenu(PLAYER_BAR_WORDS.speed, choices, refs.menu, compact) : null}
+      {open ? openMenu(PLAYER_BAR_WORDS.speed, choices, refs.menu, look, wrap) : null}
     </div>
   );
 }

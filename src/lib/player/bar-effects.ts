@@ -17,12 +17,15 @@
 // new one (P4, P5). Whether the bar is the compact one (P7 a) is not watched here: since the
 // board's review of step 2 the container reads the player's own width and tells the bar
 // (bar-width.ts). Since the verify of that fix, as the bar turns compact, a focus that fell to the
-// page with Mute, the volume or picture in picture goes to the video (D16). Nothing here logs.
+// page with Mute, the volume or picture in picture goes to the video (D16), and since board row
+// FBQ-MID, with the bar's three looks, at every change of look that takes a control away (noteLook).
+// Nothing here logs.
 import { showingCaptions, TRACK_EVENTS, type CaptionTracks } from "./bar-captions";
 import { focusChosen, type MenuElement } from "./bar-menu";
 import { BAR_EVENTS, pictureInPictureOffered, readBar, type BarMedia, type PictureDocument, type PictureVideo } from "./bar-media";
 import { speedChoices } from "./bar-speeds";
 import type { BarUpdate } from "./bar-state";
+import { controlsLeaving, type BarLook } from "./bar-width";
 import { setSpeed, type Playback, type PlayerLink } from "./hls-controller";
 import { readKeptSpeed, type StorageView } from "./kept-speed";
 import { focusQuietly } from "./page-actions";
@@ -149,26 +152,34 @@ export function notePlayback({ playback, link, dispatch, boxHadFocus = false, ..
   return NOTHING;
 }
 
-export type CompactNoteInput = Pick<BarFocusPlaces, "doc" | "media"> & {
-  /** Whether the bar is the compact one, P7 a's look, as this render draws it. */
-  readonly compact: boolean;
+export type LookNoteInput = Pick<BarFocusPlaces, "doc" | "media"> & {
+  /** The bar's look, as this render draws it (bar-width.ts). */
+  readonly look: BarLook;
+  /** The look the bar last drew, kept between renders as useRef keeps it; this notes the new one there. */
+  readonly drawn: { current: BarLook };
   readonly dispatch: BarDispatch;
   /** Whether the player box had the focus, as its focus events last said before this render (the bar's focusInBox). */
   readonly boxHadFocus?: boolean;
 };
 
 /**
- * As the bar turns compact, Mute, the volume slider and picture in picture leave it (P7 a), as when
- * a mid-size player leaves full screen, where it was the whole screen, a window narrows or a tablet
- * turns. The page drops a focus on one of them to its body, where Space scrolls the lesson and the
- * player's keys stop, the drop D16 guards against. React hears no blur while it commits, so the
- * box's note still says it had the focus: then the video takes it, without scrolling, and the bar,
- * which heard no blur either, is told the focus left it, or in full screen it would stay over the
- * picture, as a new playback does (notePlayback). A focus anywhere else stays where it is, and the
- * wide bar takes nothing away that can hold it.
+ * Notes the bar's new look, for the next change, and moves a focus the change left nowhere. A change
+ * that takes a control away (controlsLeaving: picture in picture from the wide bar to the middle one,
+ * Mute and the volume slider from the middle bar to the phone one, all three from the wide bar to the
+ * phone one), as when a mid-size player leaves full screen, where it was the whole screen, a window
+ * narrows or a tablet turns, drops a focus on that control to the page's body, where Space scrolls
+ * the lesson and the player's keys stop: the drop D16 guards against. React hears no blur while it
+ * commits, so the box's note still says it had the focus: then the video takes it, without
+ * scrolling, and the bar, which heard no blur either, is told the focus left it, or in full screen it
+ * would stay over the picture, as a new playback does (notePlayback). A focus anywhere else stays
+ * where it is; a wider look, or the same one, as at the bar's first run, takes nothing away that can
+ * hold it. The phone bar's wrap moves its buttons and takes none away (M5 c): it is no change of
+ * look, and the focus stays on its control.
  */
-export function noteCompact({ compact, boxHadFocus = false, dispatch, ...places }: CompactNoteInput): Cleanup {
-  if (compact && boxHadFocus && fellToPage(places.doc)) {
+export function noteLook({ look, drawn, boxHadFocus = false, dispatch, ...places }: LookNoteInput): Cleanup {
+  const taken = controlsLeaving(drawn.current, look);
+  drawn.current = look;
+  if (taken.length > 0 && boxHadFocus && fellToPage(places.doc)) {
     focusQuietly(places.media);
     dispatch({ type: "focus", inside: false });
   }

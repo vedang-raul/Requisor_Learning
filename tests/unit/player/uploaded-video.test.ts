@@ -456,7 +456,7 @@ describe("UploadedVideo", () => {
   it("passes the poster with ?v=, the lesson title, the session's captions and the learner's bar, uncovered and in the page while idle", () => {
     const state = run(initialPlayerState(), answer(1, okAt(OPENED, { captions: CAPTIONS })), report({ kind: "ready" }));
     mount(state);
-    const bar = { covered: false, fullScreen: false, compact: false, frame: { current: null } }; // Changed on purpose for P8 (full screen, the frame), and for the compact bar by the frame's width.
+    const bar = { covered: false, fullScreen: false, look: "wide", wrap: false, frame: { current: null } }; // Changed on purpose for P8, the compact bar, and FBQ-MID's looks.
     expect(playerOf(renderOnce().tree)).toStrictEqual({ playback: state.playback, link: expect.any(Object), poster: POSTER_NOW, title: TITLE, captions: CAPTIONS, bar });
     // Without a poster, none: the video shows black until it plays.
     mount(run(initialPlayerState(), answer(1, okAt(OPENED, { poster: null }))));

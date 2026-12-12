@@ -78,8 +78,8 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   sits over the poster, with no loading ring. The captions menu lists Off and each of the video's
   caption languages; captions start off, as before, and the choice stays while the player renews its
   link. Picture in picture shows only where the browser offers it (Chrome, Edge and Safari; Firefox
-  shows its own), and not on the compact bar. Full screen now puts the whole player in full screen,
-  so the bar, the loading and error messages and the notes show there too: the bar sits over the
+  shows its own), and only on the full bar. Full screen now puts the whole player in full screen, so
+  the bar, the loading and error messages and the notes show there too: the bar sits over the
   picture and hides 3 seconds after the mouse stops while the video plays, but never while it is
   paused, a menu is open or keyboard focus is in the bar, and on a phone or tablet a tap while it is
   hidden only brings it back, without pausing the video. When the tutor replaces or edits the video,
@@ -96,30 +96,37 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   the seek bar is easier to hit on a touch screen; and while the seek bar has the focus, the time a
   screen reader hears from it changes only when the video jumps, starts or stops, not every second,
   while a screen reader that reaches it without moving the focus there, as VoiceOver on an iPhone
-  does, hears the current time. When the player is too narrow for the full row of buttons, as on a
-  phone, an iPad held upright, a phone held sideways or a narrow or zoomed-in window, the bar is
-  compact, with the times under the seek bar and no volume or picture-in-picture button, so no
-  button is cut off at the player's edge. The player's own width decides, in the page and in full
-  screen: about 656 px at the usual text size, more with the app's Larger text or a larger browser
-  font, which make the buttons bigger, and a little more in full screen, where the bar sits further
-  in from the sides. The page under the player doesn't move as the bar's room is set, and if the
-  keyboard was on a button the compact bar leaves out, as when leaving full screen, it moves to the
-  video, so Space and the player's keys keep working. No database change: the speed is kept in the
+  does, hears the current time. The bar takes one of three looks by the player's own width, in the
+  page and in full screen, so no button is cut off at the player's edge. From about 656 px at the
+  usual text size it has the full row. From about 568 px, as in a 1280 px laptop window with the
+  course contents beside the video or on a larger phone held sideways, a middle bar keeps Mute and
+  the volume slider but has no picture-in-picture button, and its quality button reads just "Auto"
+  (or the size picked, as "720p"). Narrower players, as on a phone or an iPad held upright, get the
+  phone bar, with the times under the seek bar and no volume or picture-in-picture button. Where
+  even its row would be cut, in a 320 px window or on a phone narrower than 425 px with the app's
+  Larger text, its captions, speed, quality and full-screen buttons move to a second row, whose
+  menus open at that row's right end so none is cut off, and the bar grows by that row. Each width
+  is larger with the app's Larger text or a larger browser font, which make the buttons bigger, and
+  a little larger in full screen, where the bar sits further in from the sides. The player reads its
+  exact width from the start, so the page under the player doesn't move and the bar doesn't change
+  look just after the page draws. If the keyboard was on a button a narrower bar leaves out, as when
+  leaving full screen, it moves to the video, so Space and the player's keys keep working; when the
+  buttons move to a second row, it stays on its button. No database change: the speed is kept in the
   browser's local storage, under `requisor-player-speed`.
 - **Quality menu for lecture video** (learners, only while `MEDIA_PIPELINE` is on, and in no
   production build for now): our control bar has a quality button after the speed. It shows what
   Auto is playing, as "Auto (720p)", or the size the learner picked, as "720p"; before the video
-  starts it reads "Auto", and on the compact bar it reads just "Auto" while its menu still says what
-  Auto plays. The button shows once the video's list of sizes has loaded, a moment after the page
-  opens. Its menu lists Auto, then the sizes the video is made in that the screen can show, highest
-  first: a 1366x768 laptop gets 720p and 360p, and a 1080p screen, also at 125% scaling, gets 1080p
-  too. The menu checks the screen again each time it opens, so moving the window to a bigger screen
-  adds 1080p. Auto picks by the connection and never above what the screen can show. A size the
-  learner picks plays within seconds without stopping the video, and stays while the player renews
-  its link, until they pick Auto again; each new video starts on Auto, and the choice is never
-  stored. The menu works as the speed and captions menus do, with the mouse, touch or keyboard; no
-  key opens it. A video with only one size has no quality button, and neither has video on iPhones
-  older than iOS 17.1, which Safari plays itself. No database change.
+  starts it reads "Auto", and on the middle and phone bars it reads just "Auto" (or the size picked)
+  while its menu still says what Auto plays. The button shows once the video's list of sizes has
+  loaded, a moment after the page opens. Its menu lists Auto, then the sizes the video is made in
+  that the screen can show, highest first: a 1366x768 laptop gets 720p and 360p, and a 1080p screen,
+  also at 125% scaling, gets 1080p too. The menu checks the screen again each time it opens, so
+  moving the window to a bigger screen adds 1080p. Auto picks by the connection and never above what
+  the screen can show. A size the learner picks plays within seconds without stopping the video, and
+  stays while the player renews its link, until they pick Auto again; each new video starts on Auto,
+  and the choice is never stored. The menu works as the speed and captions menus do, with the mouse,
+  touch or keyboard; no key opens it. A video with only one size has no quality button, and neither
+  has video on iPhones older than iOS 17.1, which Safari plays itself. No database change.
 - **Uploading lecture video** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): step 2 of the lesson wizard has an Upload video tab, between YouTube link and
   Record. Choosing or dropping a video file checks its type, size and length in the browser,

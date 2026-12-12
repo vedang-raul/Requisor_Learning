@@ -13,6 +13,7 @@ import { playerBox, type PlayerBoxProps } from "@/components/lesson/player-bar/b
 import type { CaptionChoice } from "@/components/lesson/player-bar/captions-menu";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import { barFacts, barReducer, initialBarState, type BarReading, type BarState, type BarUpdate } from "@/lib/player/bar-state";
+import type { BarLook } from "@/lib/player/bar-width";
 import { BAR_HIDE_AFTER_MS } from "@/lib/player/bar-visibility";
 import { PLAYBACK_SPEEDS } from "@/lib/player/playback-choices";
 
@@ -42,14 +43,15 @@ const HANDLER_NAMES: readonly (keyof BarHandlers)[] = [
 ];
 const menuRefs = () => ({ anchor: { current: null }, button: { current: null }, menu: { current: null } });
 
-type DrawnAs = { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[]; readonly compact?: boolean };
+type DrawnAs = { readonly fullScreen?: boolean; readonly tracks?: readonly CaptionChoice[]; readonly look?: BarLook };
 
-function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS, compact = false }: DrawnAs = {}): PlayerBoxProps {
+function propsFor(state: BarState, { fullScreen = false, tracks = TRACKS, look = "wide" }: DrawnAs = {}): PlayerBoxProps {
   const handlers = Object.fromEntries(HANDLER_NAMES.map((name) => [name, jest.fn()])) as unknown as BarHandlers;
   // Changed on purpose for step 2: the quality menu has its own refs too.
   const refs = { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() };
   // Changed on purpose for the board's review of step 2: the facts say whether the bar is the compact one, the wide one unless told.
-  return { facts: barFacts(state, false, fullScreen, compact), handlers, refs, tracks, children: VIDEO };
+  // Changed on purpose for board row FBQ-MID's view round: they say the bar's look of three, the wide one unless told; P7's compact bar is the phone look.
+  return { facts: barFacts(state, false, fullScreen, look), handlers, refs, tracks, children: VIDEO };
 }
 const markupOf = (props: PlayerBoxProps): string => renderToStaticMarkup(createElement(Fragment, null, playerBox(props)));
 
@@ -161,7 +163,7 @@ describe("Q3: picture in picture", () => {
 // parts before. So the times under the seek bar are drawn on it alone, and the volume and picture in
 // picture are left out of it, not hidden, as P7 a draws it: no Mute either.
 describe("P7: on a phone held upright", () => {
-  const html = markupOf(propsFor(played(P6, true), { compact: true }));
+  const html = markupOf(propsFor(played(P6, true), { look: "phone" }));
 
   it("is the compact bar: the times under the seek bar, and no volume or picture in picture", () => {
     const times = divWith(html, "justify-between");

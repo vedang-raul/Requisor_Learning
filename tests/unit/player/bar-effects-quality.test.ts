@@ -9,7 +9,7 @@ import config from "../../../tailwind.config";
 import { barRoom } from "@/components/lesson/player-bar/bar-room";
 import * as barEffects from "@/lib/player/bar-effects";
 import type { BarUpdate } from "@/lib/player/bar-state";
-import { compactBar } from "@/lib/player/bar-width";
+import { barLayout } from "@/lib/player/bar-width";
 import { makeQualityHub, NO_QUALITY, type QualitySource } from "@/lib/player/quality-port";
 
 const { watchQuality } = barEffects;
@@ -55,23 +55,31 @@ describe("watching the quality port", () => {
 describe("whether the bar is compact", () => {
   // Changed on purpose for the verify of the board's fix: noteCompact joins bar-effects. It is D16's
   // focus rule as the bar turns compact, as the container says, not a watch of the width or a query.
+  // Changed on purpose for FBQ-MID: noteLook takes its place, the same rule for every change of look.
   it("is not the bar's to watch: watchQuality hands it the port's readings alone, and bar-effects has no media query", () => {
     const dispatched: BarUpdate[] = [];
     const cleanup = watchQuality({ port: makeQualityHub(), dispatch: (change) => { dispatched.push(change); } });
     cleanup();
     expect(dispatched.map(({ type }) => type)).toEqual(["quality"]);
-    expect(Object.keys(barEffects).filter((name) => /query|compact/i.test(name))).toEqual(["noteCompact"]);
+    expect(Object.keys(barEffects).filter((name) => /query|compact|look/i.test(name))).toEqual(["noteLook"]);
   });
 
   // Before the frame's width is first read, the room under the picture is the window's guess at
-  // Tailwind's sm breakpoint (bar-room.ts): below it every player is compact, at most 605 px wide
-  // in a 639 px window, so the guess is right there and nothing jumps on a phone.
+  // Tailwind's sm breakpoint (bar-room.ts): 76 px below it, 64 px from it. Changed on purpose for
+  // FBQ-MID: below it the phone bar is no longer every player's. Players from 568 px, in windows of
+  // 602 to 639 px, get the middle bar, 64 px high, and players under 318 px, in windows under 352 px,
+  // the wrapped phone bar, 116 px; the guess is 12 px and 40 px off there. The first read is a layout
+  // effect's, rendered before the browser paints, so the guess shows only where no width can be read:
+  // a server's render, or a frame hidden with display: none.
   it("leaves the room's first guess at Tailwind's sm breakpoint, which the app's Tailwind config leaves as Tailwind has it", () => {
     const tailwindTheme = jest.requireActual<{ readonly screens: Readonly<Record<string, string>> }>("tailwindcss/defaultTheme");
-    expect([tailwindTheme.screens.sm, barRoom(null)]).toEqual(["640px", "pb-[76px] sm:pb-16"]);
+    expect([tailwindTheme.screens.sm, barRoom(null, false)]).toEqual(["640px", "pb-[76px] sm:pb-16"]);
     const theme = (config.theme ?? {}) as Readonly<Record<string, unknown>> & { readonly extend?: Readonly<Record<string, unknown>> };
     expect([theme.screens, theme.extend?.screens]).toEqual([undefined, undefined]);
     // Changed on purpose for the verify of the board's fix: compactBar takes the root's font size and full screen.
-    expect(compactBar(639 - 2 * 16 - 2, 16, false)).toBe(true);
+    // Changed on purpose for FBQ-MID: barLayout gives the look, and the windows below sm where the guess is off.
+    const atDefault = { rootPx: 16, largerText: false, fullScreen: false };
+    expect([351, 352, 601, 602, 639].map((window) => barLayout(window - 2 * 16 - 2, atDefault)))
+      .toStrictEqual([{ look: "phone", wrap: true }, { look: "phone", wrap: false }, { look: "phone", wrap: false }, { look: "middle", wrap: false }, { look: "middle", wrap: false }]);
   });
 });

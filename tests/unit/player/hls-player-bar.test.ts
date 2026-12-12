@@ -33,8 +33,9 @@ const CAPTIONS: readonly SessionCaption[] = [
 ];
 // Changed on purpose for the next step (P8): the bar also hears whether the whole player is in full screen, and gets the frame to put there.
 // Changed on purpose for the board's review of step 2: and whether it is the compact one, by the player's width.
+// Changed on purpose for FBQ-MID: its look of three, and whether the phone bar's buttons wrap.
 const FRAME_REF = { current: null };
-const BAR = { covered: false, fullScreen: false, compact: false, frame: FRAME_REF };
+const BAR: NonNullable<Props["bar"]> = { covered: false, fullScreen: false, look: "wide", wrap: false, frame: FRAME_REF };
 const LEARNER: Props = { playback: PLAYBACK, link: LINK, poster: POSTER, title: "Week 1: Welcome", captions: [], bar: BAR };
 const VIDEO_CLASS = "aspect-video w-full bg-black [&amp;:fullscreen]:visible [&amp;:-webkit-full-screen]:visible";
 // P8: in the whole player's full screen the video fills the player box, and the browser letterboxes the picture in it.
@@ -105,11 +106,15 @@ describe("HlsPlayer on a learner's page", () => {
   });
 
   // The board's review of step 2: the container reads the player's width from its frame, and the
-  // bar is the compact one, P7 a's look, while the player is too narrow for the wide row.
-  it("hands the bar whether it is the compact one, as the container read it from the player's width, and the bar draws that look", () => {
-    expect([probe(LEARNER).props.compact, probe({ ...LEARNER, bar: { ...BAR, compact: true } }).props.compact]).toEqual([false, true]);
-    const [wide, compact] = [false, true].map((narrow) => render({ ...LEARNER, bar: { ...BAR, compact: narrow } }));
-    expect([wide.includes('aria-label="Volume"'), compact.includes('aria-label="Volume"')]).toEqual([true, false]);
+  // bar is the compact one, P7 a's look, while the player is too narrow for the wide row. Changed on
+  // purpose for FBQ-MID: the bar is handed its look of three and whether the phone bar wraps, which it
+  // draws; the middle look and the wrap are drawn by the view round, so only the phone and wide looks
+  // are drawn here.
+  it("hands the bar its look and whether it wraps, as the container read them from the player's width, and the bar draws the phone and wide looks", () => {
+    const told = [BAR, { ...BAR, look: "middle" as const }, { ...BAR, look: "phone" as const, wrap: true }].map((bar) => probe({ ...LEARNER, bar }).props);
+    expect(told.map(({ look, wrap }) => [look, wrap])).toEqual([["wide", false], ["middle", false], ["phone", true]]);
+    const [wide, phone] = (["wide", "phone"] as const).map((look) => render({ ...LEARNER, bar: { ...BAR, look } }));
+    expect([wide.includes('aria-label="Volume"'), phone.includes('aria-label="Volume"')]).toEqual([true, false]);
   });
 
   it("in the whole player's full screen the video fills the player box, the picture letterboxed in it (P8)", () => {

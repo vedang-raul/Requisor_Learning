@@ -5,13 +5,17 @@
 // screen reader, iPhone's VoiceOver included, and touch work them as any slider; the seek bar's
 // arrows are its handler's, which moves 10 s as J and L do. On the compact bar, P7 a's look, the
 // times sit under the seek bar and the volume is left out: on a phone its own buttons set it (P7).
-// Since the board's review of step 2, facts.compact says which bar it is, from the player's own
-// width. Plain functions, no hooks, so the tests render them as they are. No "use client": only
-// the bar's client component renders them, and they take function props.
+// Since the board's review of step 2, the facts say which bar it is, from the player's own width,
+// and since board row FBQ-MID which of three looks: the middle bar (M1) keeps Mute and the volume
+// slider, and the clock in the row, as the wide bar does, and only the phone bar has the times under
+// the seek bar. Which looks draw Mute and the volume is lookDraws's (bar-width.ts), as the focus rule
+// reads it (noteLook). Plain functions, no hooks, so the tests render them as they are. No "use
+// client": only the bar's client component renders them, and they take function props.
 import type { ReactElement } from "react";
 import { Volume2, VolumeX } from "lucide-react";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import type { BarFacts } from "@/lib/player/bar-state";
+import { lookDraws } from "@/lib/player/bar-width";
 import { PLAYER_BAR_WORDS } from "@/lib/player/player-words";
 import { FOCUS_RING, ICON, ICON_BUTTON } from "./bar-look";
 
@@ -39,7 +43,7 @@ const VOLUME_BOX = "relative ml-0.5 mr-2 h-4 w-14";
 const VOLUME_INPUT = `absolute inset-0 h-4 w-full ${RANGE} [&::-webkit-slider-runnable-track]:h-4`
   + " [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-transparent"
   + " [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:bg-transparent";
-// P7: the position and the length under the seek bar, on the compact bar.
+// P7: the position and the length under the seek bar, on the phone bar.
 const PHONE_TIMES = "-mt-0.5 mx-1 flex justify-between text-[11px] font-medium leading-[14px] tabular-nums text-zinc-200";
 
 /**
@@ -80,9 +84,9 @@ export function seekBar({ seek }: BarFacts, { onSeek, onSeekKey, onSeekFocus, on
   );
 }
 
-/** P7: the position and the length under the seek bar, on the compact bar alone; "0:00" and nothing before the first play. */
-export function phoneTimes({ position, length, compact }: BarFacts): ReactElement | null {
-  if (!compact) return null;
+/** P7: the position and the length under the seek bar, on the phone bar alone; "0:00" and nothing before the first play. */
+export function phoneTimes({ position, length, look }: BarFacts): ReactElement | null {
+  if (look !== "phone") return null;
   return (
     <div className={PHONE_TIMES}>
       <span>{position}</span>
@@ -91,9 +95,9 @@ export function phoneTimes({ position, length, compact }: BarFacts): ReactElemen
   );
 }
 
-/** Mute, pressed while muted, and the volume slider (P2), left out of the compact bar (P7 a). */
-export function volumeControl({ muted, volume, compact }: BarFacts, { onMute, onVolume }: BarHandlers): ReactElement | null {
-  if (compact) return null;
+/** Mute, pressed while muted, and the volume slider (P2), together where the look draws them (lookDraws): on the wide and middle bars, not the phone bar (P7 a). */
+export function volumeControl({ muted, volume, look }: BarFacts, { onMute, onVolume }: BarHandlers): ReactElement | null {
+  if (!lookDraws(look, "volume")) return null;
   const Icon = muted ? VolumeX : Volume2;
   return (
     <span className={VOLUME}>

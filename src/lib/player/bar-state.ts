@@ -18,11 +18,15 @@
 // (qualityFacts, bar-quality.ts). The quality menu opens only while its button is there, and closes
 // when the button goes. Since the board's review of step 2, barFacts is told whether the bar is the
 // compact one, P7 a's look, as it is told about full screen: the container reads the player's own
-// width (bar-width.ts), so the state keeps no flag of its own. It runs in the browser, Safari 15
-// included (package.json's browserslist): none of .at, findLast or Object.hasOwn.
+// width (bar-width.ts), so the state keeps no flag of its own. Since board row FBQ-MID (the owner's
+// approved mock of 11 Dec, od-mocks-fbqmid-1211) it is told the bar's look of three, P2's wide bar,
+// M1's middle bar or P7 a's phone bar, and whether the phone bar's buttons wrap onto a second row
+// (M5 c). It runs in the browser, Safari 15 included (package.json's browserslist): none of .at,
+// findLast or Object.hasOwn.
 import { qualityFacts, type QualityFacts } from "./bar-quality";
 import { clockTime, spokenPosition, timeReadout } from "./bar-time";
 import { fullScreenBarShown } from "./bar-visibility";
+import type { BarLook } from "./bar-width";
 import type { Playback } from "./hls-controller";
 import { PLAYBACK_SPEEDS } from "./playback-choices";
 import { isHeight, NO_QUALITY, type QualityReading } from "./quality-port";
@@ -95,8 +99,8 @@ export type BarState = {
    * Whether the focus is in the player box, as its focus events last said. React hears no event
    * while it commits, so when a commit takes away the control that had the focus (the captions
    * button, for a new version without captions; Mute, the volume or picture in picture, as the bar
-   * turns compact) this still says the box had it, while the page reports the body: the new
-   * playback's note, or the compact bar's, then puts it on the video (D16, notePlayback, noteCompact).
+   * takes a narrower look) this still says the box had it, while the page reports the body: the new
+   * playback's note, or the new look's, then puts it on the video (D16, notePlayback, noteLook).
    */
   readonly focusInBox: boolean;
   /**
@@ -155,9 +159,9 @@ export type BarFacts = {
   readonly seek: SeekFacts | null;
   /** The clock in the row: "3:12 / 41:05", "0:00" before the first play. */
   readonly time: string;
-  /** On the compact bar, as on a phone held upright, the position under the seek bar (P7). */
+  /** On the phone bar, as on a phone held upright, the position under the seek bar (P7). */
   readonly position: string;
-  /** On the compact bar, as on a phone held upright, the length under the seek bar, or "" while unknown (P7). */
+  /** On the phone bar, as on a phone held upright, the length under the seek bar, or "" while unknown (P7). */
   readonly length: string;
   readonly muted: boolean;
   /** The volume slider's value, 0 to 100, and 0 while muted. */
@@ -183,11 +187,14 @@ export type BarFacts = {
   /** The quality button and its menu (P4, P5, P7 a), or null for none: fewer than two sizes, or Safari's own player (P7 b). */
   readonly quality: QualityFacts | null;
   /**
-   * Whether the bar is the compact one, P7 a's look, as barFacts is told from the player's width: the
-   * times under the seek bar, no volume and no picture in picture, the menus right on their buttons,
-   * and the quality button reading just "Auto"; else the wide one, P2's.
+   * The bar's look, as barFacts is told from the player's width (bar-width.ts): P2's wide bar; M1's
+   * middle bar, P2's row without picture in picture, its quality button reading just "Auto" or the
+   * size picked (Q1, Q3); or P7 a's phone bar, with the times under the seek bar, no volume and no
+   * picture in picture, the menus right on their buttons, and the quality button's short words too.
    */
-  readonly compact: boolean;
+  readonly look: BarLook;
+  /** Whether the phone bar's buttons wrap onto a second row, where its row would be cut (M5 c): only the phone bar's do. */
+  readonly wrap: boolean;
 };
 
 /** The element as the bar takes it before it has read one: paused at 0, its own defaults. */
@@ -272,10 +279,10 @@ function plainQuality({ heights, choice, playing }: QualityReading): QualityRead
 const sameQuality = (a: QualityReading, b: QualityReading): boolean => a.choice === b.choice && a.playing === b.playing
   && a.heights.length === b.heights.length && a.heights.every((height, index) => height === b.heights[index]);
 
-/** The quality button and its menu the state draws on the bar given, compact or wide, or null for none. */
-const qualityOf = ({ quality }: BarState, compact: boolean): QualityFacts | null => qualityFacts({ ...quality, compact });
+/** The quality button and its menu the state draws, its words short (the middle and phone bars, Q3) or whole (the wide bar), or null for none. */
+const qualityOf = ({ quality }: BarState, short: boolean): QualityFacts | null => qualityFacts({ ...quality, compact: short });
 
-/** Whether the state draws a quality button: the compact bar changes its words, never whether it is there. */
+/** Whether the state draws a quality button: the bar's look changes its words, never whether it is there. */
 const hasQualityButton = (state: BarState): boolean => qualityOf(state, false) !== null;
 
 /**
@@ -360,12 +367,13 @@ const barShownOf = (state: BarState, fullScreen: boolean): boolean => !fullScree
 
 /**
  * What the bar draws for the state, whether the container's loading or error look covers the
- * picture, which hides our Play, whether the whole player is in full screen (P8), and whether the
- * bar is the compact one, as the container read the player's width (P7 a's look). Until the first
- * play the time reads 0:00 and the seek bar is off (P1); after it, the position shown is the held
- * one during a renewal, and the length the element's own, or the last it gave.
+ * picture, which hides our Play, whether the whole player is in full screen (P8), and the bar's look
+ * and whether the phone bar's buttons wrap, as the container read the player's width (bar-width.ts):
+ * the wide bar on one row unless told, and no other look's buttons wrap. Until the first play the
+ * time reads 0:00 and the seek bar is off (P1); after it, the position shown is the held one during
+ * a renewal, and the length the element's own, or the last it gave.
  */
-export function barFacts(state: BarState, covered: boolean, fullScreen = false, compact = false): BarFacts {
+export function barFacts(state: BarState, covered: boolean, fullScreen = false, look: BarLook = "wide", wrap = false): BarFacts {
   const { reading, started, speeds, menu } = state;
   const at = shownAt(state);
   const span = isLength(reading.duration) ? reading.duration : state.length;
@@ -391,7 +399,8 @@ export function barFacts(state: BarState, covered: boolean, fullScreen = false, 
     fullScreen,
     barShown: barShownOf(state, fullScreen),
     keyboardInBar: state.focusInside,
-    quality: qualityOf(state, compact),
-    compact,
+    quality: qualityOf(state, look !== "wide"),
+    look,
+    wrap: look === "phone" && wrap,
   };
 }

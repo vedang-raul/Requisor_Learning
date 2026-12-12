@@ -3,24 +3,28 @@
 // what Auto plays now, "Auto (720p)", or the size the learner picked, "720p", and is named
 // "Quality: " and what it shows; before Auto plays anything (P1), and on the compact bar, which has
 // room for no more (P7 a's look: a phone held upright, or any player too narrow for the wide row),
-// it reads just "Auto". Its menu, under the heading "Quality", lists Auto, then the sizes the
-// screen is offered, highest first, by height, the one in use checked; the menu has room for what
-// Auto plays, so it says "Auto (1080p)" on a phone too. A video with fewer than two sizes has no
-// button, and nor has one Safari's own player plays (P7 b), whose controller offers no sizes
-// (quality-port.ts). Every label comes from PLAYER_BAR_WORDS. The sizes come in as plain heights,
-// from the port, never as hls.js's levels. Nothing here touches the element, the page, hls.js or
-// React. It runs in the browser, Safari 15 included: no .at or findLast.
+// it reads just "Auto", as since board row FBQ-MID it does on M1's middle bar (Q3). Its menu, under
+// the heading "Quality", lists Auto, then the sizes the screen is offered, highest first, by height,
+// the one in use checked; the menu has room for what Auto plays, so it says "Auto (1080p)" on a
+// phone too. A video with fewer than two sizes has no button, and nor has one Safari's own player
+// plays (P7 b), whose controller offers no sizes (quality-port.ts). Every label comes from
+// PLAYER_BAR_WORDS. The sizes come in as plain heights, from the port, never as hls.js's levels.
+// Nothing here touches the element, the page, hls.js or React. It runs in the browser, Safari 15
+// included: no .at or findLast.
 import { PLAYER_BAR_WORDS } from "./player-words";
 import { isHeight, type QualityChoice } from "./quality-port";
 
-/** What the button and the menu are drawn from: the port's reading, and whether the bar is compact. */
+/** What the button and the menu are drawn from: the port's reading, and whether the button's words are short. */
 export type QualityMenuInput = {
   /** The sizes the screen is offered, by height, in any order. */
   readonly heights: readonly number[];
   readonly choice: QualityChoice;
   /** The height hls.js plays now, or null before it plays anything. */
   readonly playing: number | null;
-  /** Whether the bar is the compact one, P7 a's look, as the container read the player's width (bar-width.ts). */
+  /**
+   * Whether the button reads short: on P7 a's phone bar and, since board row FBQ-MID, on M1's middle
+   * bar (Q3), the looks the container reads from the player's width (bar-width.ts); not on the wide bar.
+   */
   readonly compact: boolean;
 };
 
@@ -36,7 +40,7 @@ const AUTO_KEY = "auto";
 const autoLabel = (choice: QualityChoice, playing: number | null): string =>
   (choice === "auto" && playing !== null ? PLAYER_BAR_WORDS.autoPlaying(PLAYER_BAR_WORDS.size(playing)) : PLAYER_BAR_WORDS.auto);
 
-/** The button's text: the size picked, or Auto as the menu lists it, but just "Auto" on the compact bar. */
+/** The button's text: the size picked, or Auto as the menu lists it, but just "Auto" where its words are short (the middle and phone bars). */
 function buttonText(choice: QualityChoice, playing: number | null, compact: boolean): string {
   if (choice !== "auto") return PLAYER_BAR_WORDS.size(choice);
   return compact ? PLAYER_BAR_WORDS.auto : autoLabel(choice, playing);

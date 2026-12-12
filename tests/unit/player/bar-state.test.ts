@@ -29,13 +29,16 @@ describe("the bar's state", () => {
   // purpose for step 2 (P1, P4): they gain the quality button, none until the port offers sizes
   // (bar-state-quality.test.ts). Changed on purpose for the board's review of step 2: they say
   // whether the bar is the compact one, as barFacts is told from the player's width, the wide one
-  // unless told (player-bar-compact-view.test.ts).
+  // unless told (player-bar-compact-view.test.ts). Changed on purpose for board row FBQ-MID's view
+  // round: the bar has three looks and the phone bar's wrap (bar-width.ts), so the facts say the
+  // look and the wrap, the wide bar on one row unless told, in place of compact or not
+  // (player-bar-looks-view.test.ts).
   it("starts as P1 draws it, before the element is read: our Play over the poster, 0:00, the seek bar off", () => {
     expect(barFacts(initialBarState(), false)).toStrictEqual({
       bigPlay: true, playing: false, started: false, at: 0, span: Number.NaN, seek: null, time: "0:00", position: "0:00", length: "",
       muted: false, volume: 100, speed: 1, speeds: PLAYBACK_SPEEDS, menu: null,
       captions: null, chosen: null, pictureInPicture: "none", fullScreen: false, barShown: true, keyboardInBar: false, quality: null,
-      compact: false,
+      look: "wide", wrap: false,
     });
   });
 

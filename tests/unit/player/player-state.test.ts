@@ -63,7 +63,10 @@ describe("the player's state machine", () => {
       fullScreen: false,
       // Added on purpose for the board's review of step 2: whether the learner's bar is the compact
       // one, by the frame's width, unknown until the frame is first measured (player-effects-width.test.ts).
-      compact: null,
+      // Changed on purpose for FBQ-MID: the bar has three looks (M1), so the state keeps which one, null
+      // until the frame is first measured, and whether the phone bar's buttons wrap onto a second row (M5 c).
+      look: null,
+      wrap: false,
     });
   });
 
@@ -739,6 +742,22 @@ describe("the player's state machine", () => {
       expect(dismissed).toEqual({ ...replaced, updatedNote: false });
       expect(viewOf(dismissed).note).toBeNull();
       expect(playerReducer(dismissed, { type: "dismiss" })).toBe(dismissed);
+    });
+
+    // FBQ-MID: the frame's width says which look the learner's bar takes, and whether the phone bar
+    // wraps (barLayout, bar-width.ts). The same news gives back the very same state, so React skips the
+    // render while the player grows or shrinks within one look; the wrap is the phone bar's alone.
+    it("keeps the bar's look and whether the phone bar wraps, as the frame's width last said", () => {
+      const phone = playerReducer(idle(), { type: "look", look: "phone", wrap: true });
+      expect([phone.look, phone.wrap]).toEqual(["phone", true]);
+      expect(playerReducer(phone, { type: "look", look: "phone", wrap: true })).toBe(phone);
+      const unwrapped = playerReducer(phone, { type: "look", look: "phone", wrap: false });
+      expect([unwrapped.look, unwrapped.wrap]).toEqual(["phone", false]);
+      const middle = playerReducer(phone, { type: "look", look: "middle", wrap: false });
+      expect(middle).toEqual({ ...phone, look: "middle", wrap: false });
+      // A wrap told with another look is no wrap: the middle and wide bars keep one row.
+      expect([playerReducer(phone, { type: "look", look: "wide", wrap: true }).wrap, playerReducer(idle(), { type: "look", look: "middle", wrap: true }).wrap])
+        .toEqual([false, false]);
     });
   });
 });

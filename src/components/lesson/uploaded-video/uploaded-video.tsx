@@ -20,7 +20,10 @@
 // under the picture the room that very bar takes. Since the verify of that fix it is a layout
 // effect, run again at each change of full screen, so its first read is rendered before the browser
 // paints and the lesson under the player never moves: it hands over the page's document and window,
-// whose root font size and full screen decide with the width.
+// whose root font size and full screen decide with the width. Since board row FBQ-MID (the owner's
+// approved mock of 11 Dec, od-mocks-fbqmid-1211) the width gives one of the bar's three looks, the
+// wide, the middle or the phone bar, and whether the phone bar's buttons wrap onto a second row; the
+// container keeps both, tells the bar, and keeps the room of that very bar (bar-room.ts).
 import { useEffect, useLayoutEffect, useReducer, useRef } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
 import { barRoom } from "@/components/lesson/player-bar/bar-room";
@@ -81,11 +84,11 @@ const FULL_SCREEN_BOX = "relative h-full w-full";
 
 /**
  * The frame's look: the whole screen in full screen; else the editor's, or a learner's with the room
- * of the bar the player's width draws, compact or wide, or the window's guess before it is read.
+ * given, of the bar the player's width draws, or the window's guess before it is read (barRoom).
  */
-function frameLook(fullScreen: boolean, editor: boolean, compact: boolean | null): string {
+function frameLook(fullScreen: boolean, editor: boolean, room: string): string {
   if (fullScreen) return FULL_SCREEN_FRAME;
-  return editor ? FRAME : `${FRAME} ${barRoom(compact)}`;
+  return editor ? FRAME : `${FRAME} ${room}`;
 }
 
 /** The box around the video: invisible during an error (D5), and filling the screen in full screen. */
@@ -111,7 +114,7 @@ const NO_PAGE: Pick<EventTarget, "dispatchEvent"> = Object.freeze({ dispatchEven
 
 export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, editor }: UploadedVideoProps) {
   const [state, dispatch] = useReducer(playerReducer, undefined, initialPlayerState);
-  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback, fullScreen, compact } = state;
+  const { request, clock, phase, rereadOf, fullscreenExits, mountKey, playback, fullScreen, look, wrap } = state;
   const view = viewOf(state);
   const frame = useRef<HTMLDivElement>(null);
   // The refusal startReread last handled, kept across renders, so a re-run never re-reads twice (D12).
@@ -171,7 +174,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
   // player's full screen the note sits in the frame, over the picture, and none shows under it (P8).
   return (
     <div>
-      <div ref={frame} tabIndex={-1} className={frameLook(fullScreen, editor !== undefined, compact)}>
+      <div ref={frame} tabIndex={-1} className={frameLook(fullScreen, editor !== undefined, barRoom(look, wrap))}>
         <div className={fullScreen ? FULL_SCREEN_BOX : BOX}>
           <div className={wrapperLook(view.videoHidden, fullScreen)}>
             {view.showPlayer ? (
@@ -183,7 +186,7 @@ export function UploadedVideo({ lessonId, title, media, onEnded, onRefused, edit
                     poster={view.poster}
                     title={title}
                     captions={view.captions}
-                    bar={{ covered: view.overlay.kind !== "none", fullScreen, compact: compact === true, frame }}
+                    bar={{ covered: view.overlay.kind !== "none", fullScreen, look: look ?? "wide", wrap, frame }}
                   />
                 ) : (
                   <LazyHlsPlayer playback={playback} link={link.current} poster={view.poster} title={title} captions={view.captions} preview={editor.preview} videoHandle={editor.handle} />

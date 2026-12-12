@@ -103,7 +103,7 @@ export type PlayerBarWords = {
   readonly quality: string;
   /** P2, P4 and P5: the quality button's name, with the text it shows, as "Quality: Auto (720p)". */
   readonly qualityButton: (quality: string) => string;
-  /** P1: the quality button before the video starts, and P7 a: the button on the compact bar, as on a phone held upright. */
+  /** P1: the quality button before the video starts; P7 a: the button on the phone bar, as on a phone held upright; and M1: on the middle bar (FBQ-MID, Q3). */
   readonly auto: string;
   /** P2, P4 and P5: Auto with the size it plays now, on the button and in the menu, as "Auto (720p)". */
   readonly autoPlaying: (size: string) => string;

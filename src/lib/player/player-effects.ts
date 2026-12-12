@@ -11,8 +11,12 @@
 // standingMedia reads the link for the editor, which reads and moves the playhead. Since the board's
 // review of option B's step 2 (the owner's mock of 11 Dec), watchPlayerWidth reads the frame's width,
 // which says whether the learner's control bar is the compact one (bar-width.ts), and since the
-// verify of that fix the root's font size and whether the frame is in full screen with it.
-import { compactBar } from "./bar-width";
+// verify of that fix the root's font size and whether the frame is in full screen with it. Since
+// board row FBQ-MID (the owner's approved mock of 11 Dec, od-mocks-fbqmid-1211) it tells the bar's
+// look of three and the phone bar's wrap, reads whether the app's Larger text is on with each width,
+// reads the frame's first width to the fraction (board row FBQ-L4), and never throws where a style
+// can't be computed (the staged diff's security review, LOW).
+import { barLayout } from "./bar-width";
 import type { PlayerLink } from "./hls-controller";
 import { requestLessonReread } from "./lesson-reread";
 import { focusQuietly, isFullScreen, leaveFullscreen, type FullScreenDocument } from "./page-actions";
@@ -106,7 +110,7 @@ export type FullScreenWatchInput = {
   readonly dispatch: PlayerDispatch;
 };
 
-/** What watchPlayerWidth reads of a ResizeObserver's entry: the width of the box it observes, without its border. */
+/** What watchPlayerWidth reads of a ResizeObserver's entry: the width of the box it observes, its content box, without its border or padding. */
 export type WidthEntry = { readonly contentRect: { readonly width: number } };
 
 /** The parts of a ResizeObserver watchPlayerWidth uses. */
@@ -115,20 +119,25 @@ export type WidthObserver = { observe(target: Element): void; disconnect(): void
 /** A ResizeObserver class: the window's fits it. */
 export type WidthObserverClass = new (callback: (entries: readonly WidthEntry[]) => void) => WidthObserver;
 
-/** The page's document as the width rule reads it: its root element, and the element in full screen. The page's document fits it. */
+/** The page's document as the width rule reads it: its root element, with its classes, and the element in full screen. The page's document fits it. */
 export type WidthDocument = FullScreenDocument & { readonly documentElement: Element };
 
-/** The window as the width rule reads it: the computed font size of the page's root element. The page's window fits it. */
-export type WidthView = { readonly getComputedStyle: (element: Element) => Pick<CSSStyleDeclaration, "fontSize"> };
+/**
+ * The window as the width rule reads it: the computed font size of the page's root element, and the
+ * frame's sides, its border and padding, for its first width. The page's window fits it.
+ */
+export type WidthView = {
+  readonly getComputedStyle: (element: Element) => Pick<CSSStyleDeclaration, "fontSize" | "borderLeftWidth" | "borderRightWidth" | "paddingLeft" | "paddingRight">;
+};
 
 export type PlayerWidthInput = {
   /** The player's frame, the whole player in the page and in full screen, or null before React has attached it. */
   readonly frame: Element | null;
   /** The window's ResizeObserver, read only as the effect runs; without one, as on a server, nothing is read. */
   readonly Observer: WidthObserverClass | undefined;
-  /** The page's document: its root's font size, which the bar's rem sizes follow, and whether the frame is in full screen. */
+  /** The page's document: its root, whose font size the bar's rem sizes follow and whose class says Larger text is on, and whether the frame is in full screen. */
   readonly doc: WidthDocument;
-  /** The page's window, which computes the root's font size. */
+  /** The page's window, which computes the root's font size and the frame's sides. */
   readonly view: WidthView;
   readonly dispatch: PlayerDispatch;
 };
@@ -293,33 +302,80 @@ export function watchFullScreen({ doc, frame, dispatch }: FullScreenWatchInput):
   return () => FULL_SCREEN_EVENTS.forEach((type) => doc.removeEventListener(type, onChange));
 }
 
-/** The root element's font size in CSS pixels, as the page computes it now: NaN where it can't be read, which compactBar takes as 16 px. */
-const rootFontPx = (doc: WidthDocument, view: WidthView): number => Number.parseFloat(view.getComputedStyle(doc.documentElement).fontSize);
+/**
+ * The class AccessibilityProvider puts on the page's root element while the app's Larger text is on
+ * (accessibilityClasses, preferences.ts), which globals.css's rules read: the bar's 13 px words are
+ * 0.875 rem then. A browser's own bigger default grows the root but leaves them at 13 px.
+ */
+export const LARGER_TEXT_CLASS = "a11y-large-text";
 
 /**
- * Tells the reducer whether the learner's control bar is the compact one, P7 a's look, from the
- * frame's width: at once, and then from a ResizeObserver on each change of it, until the cleanup
- * (the board's review of option B's step 2). The frame's box without its border is the player box's
- * width to the pixel, in the page and in full screen, where the frame is the screen: the frame has
- * no side padding, so its clientWidth reads it now, to the whole pixel, and the observer's entries
- * to the fraction. With each width it reads the root's font size, which the bar's rem sizes and,
- * under Larger text, its words follow, and whether the frame is the element in full screen, where
- * the bar's sides are wider (compactBar). So the bar's look, and the room the frame keeps for it
- * under the picture, follow the player, never the window's breakpoints. The container runs this in
- * a layout effect, whose news React renders before the browser paints, so the first paint, and the
- * first after each change of full screen, already has the bar and the room the width draws. A width
- * that isn't one, as a frame hidden with display: none reads, tells nothing. The reducer gives back
- * the very same state for news it has, so React skips the render while the player grows or shrinks
- * within one look. Changing the room changes no width, so nothing here feeds back into the
- * observer. A new root font size moves main's rem sides in the page, so the frame reports again.
+ * The root element's font size in CSS pixels, as the page computes it now: NaN where it can't be
+ * read, which barLayout takes as 16 px. The container's layout effect runs this outside the player's
+ * error boundary, so a window that can't compute the style must not throw here.
+ */
+function rootFontPx(doc: WidthDocument, view: WidthView): number {
+  try {
+    return Number.parseFloat(view.getComputedStyle(doc.documentElement).fontSize);
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/** Whether the app's Larger text is on, by the root element's class: off where the class can't be read. */
+function largerTextOn(doc: WidthDocument): boolean {
+  try {
+    return doc.documentElement.classList.contains(LARGER_TEXT_CLASS);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The frame's width as the observer's entries give it (contentRect), its content box, to the
+ * fraction: its border box less its border and padding at each side (board row FBQ-L4). clientWidth
+ * rounds to the whole pixel, so a player within a pixel of a look's start read one look at once and
+ * flipped to the other at the observer's first report, after the first paint. Where the frame's
+ * sides can't be read, clientWidth stands in, to the whole pixel.
+ */
+function firstWidth(frame: Element, view: WidthView): number {
+  try {
+    const { borderLeftWidth, borderRightWidth, paddingLeft, paddingRight } = view.getComputedStyle(frame);
+    const sides = [borderLeftWidth, borderRightWidth, paddingLeft, paddingRight].reduce((sum, side) => sum + Number.parseFloat(side), 0);
+    const width = frame.getBoundingClientRect().width - sides;
+    return Number.isFinite(width) ? width : frame.clientWidth;
+  } catch {
+    return frame.clientWidth;
+  }
+}
+
+/**
+ * Tells the reducer which of its three looks the learner's control bar takes, and whether the phone
+ * bar's buttons wrap (barLayout, bar-width.ts), from the frame's width: at once, and then from a
+ * ResizeObserver on each change of it, until the cleanup (the board's review of option B's step 2;
+ * board row FBQ-MID). The frame's content box is the player box's width, in the page and in full
+ * screen, where the frame is the screen: read now from its border box less its sides, to the
+ * fraction, as the observer's entries give it, so the two agree (FBQ-L4). With each width it reads
+ * the root's font size, which the bar's rem sizes follow, whether the app's Larger text is on, which
+ * the bar's words follow, and whether the frame is the element in full screen, where the bar's sides
+ * are wider. So the bar's look, and the room the frame keeps for it under the picture, follow the
+ * player, never the window's breakpoints. The container runs this in a layout effect, whose news
+ * React renders before the browser paints, so the first paint, and the first after each change of
+ * full screen, already has the bar and the room the width draws. The layout effect runs outside the
+ * player's error boundary, so a style that can't be read throws nothing out of here (the staged
+ * diff's security review). A width that isn't one, as a frame hidden with display: none reads, tells
+ * nothing. The reducer gives back the very same state for news it has, so React skips the render
+ * while the player grows or shrinks within one look. Changing the room changes no width, so nothing
+ * here feeds back into the observer. A new root font size moves main's rem sides in the page, so the
+ * frame reports again, as it does when Larger text is turned on or off.
  */
 export function watchPlayerWidth({ frame, Observer, doc, view, dispatch }: PlayerWidthInput): Cleanup {
   if (frame === null || Observer === undefined) return NOTHING;
   const tell = (width: number): void => {
-    const compact = compactBar(width, rootFontPx(doc, view), isFullScreen(doc, frame));
-    if (compact !== null) dispatch({ type: "compact", compact });
+    const layout = barLayout(width, { rootPx: rootFontPx(doc, view), largerText: largerTextOn(doc), fullScreen: isFullScreen(doc, frame) });
+    if (layout !== null) dispatch({ type: "look", look: layout.look, wrap: layout.wrap });
   };
-  tell(frame.clientWidth);
+  tell(firstWidth(frame, view));
   const observer = new Observer((entries) => entries.forEach(({ contentRect }) => tell(contentRect.width)));
   observer.observe(frame);
   return () => observer.disconnect();

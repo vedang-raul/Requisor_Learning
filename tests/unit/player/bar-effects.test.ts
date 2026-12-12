@@ -5,7 +5,8 @@
 // adds what the element says of the captions it shows (P6) and of picture in picture (Q3). Jest
 // runs in node, so the element, the document and the menu are stand-ins.
 import { NO_READING, type BarUpdate } from "@/lib/player/bar-state";
-import { noteBarShown, noteCompact, notePlayback, watchBarMedia, watchMenu } from "@/lib/player/bar-effects";
+import { noteBarShown, noteLook, notePlayback, watchBarMedia, watchMenu } from "@/lib/player/bar-effects";
+import type { BarLook } from "@/lib/player/bar-width";
 import { BAR_EVENTS } from "@/lib/player/bar-media";
 import { speedChoices } from "@/lib/player/bar-speeds";
 import { setSpeed, type Playback } from "@/lib/player/hls-controller";
@@ -242,35 +243,70 @@ describe("noting each playback", () => {
 // screen, a window narrows or a tablet turns. A focus on one falls to the page's body with it, where
 // Space scrolls the lesson and the player's keys stop. React hears no blur while it commits, so the
 // box's note (focusInBox) still says it had the focus, and the bar's that the keyboard's focus is in it.
-describe("noting the compact bar", () => {
+// Changed on purpose for FBQ-MID: the bar has three looks (M1), so noteLook takes noteCompact's place
+// with the same rule for every change of look that takes a control away: picture in picture from the
+// wide bar to the middle one, Mute and the volume from the middle bar to the phone one, all three from
+// the wide bar to the phone one. It notes the look it is told, for the next change, as noteBarShown
+// notes the bar shown. The phone bar's wrap moves its buttons but takes none away (M5 c): it is no
+// change of look, so the focus stays on its control.
+describe("noting the bar's look", () => {
   const body = { name: "the page's body" };
   const pageWith = (activeElement: unknown) => ({ activeElement: activeElement as Element | null, body: body as unknown as HTMLElement });
+  const drawnAs = (look: BarLook): { current: BarLook } => ({ current: look });
 
-  it("puts a focus that fell to the page with the control that had it on the video, tells the bar the focus left it, and needs no cleanup", () => {
+  it("puts a focus that fell to the page with the control that had it on the video, tells the bar the focus left it, notes the new look, and needs no cleanup", () => {
     const video = new BarVideo();
     const dispatched: BarUpdate[] = [];
-    const cleanup = noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch: (change) => { dispatched.push(change); } });
+    const drawn = drawnAs("wide");
+    const cleanup = noteLook({ look: "phone", drawn, boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch: (change) => { dispatched.push(change); } });
     expect(video.focused).toEqual([{ options: { preventScroll: true }, afterPlays: 0 }]);
     expect(dispatched).toEqual([{ type: "focus", inside: false }]);
+    expect(drawn.current).toBe("phone");
     expect(cleanup()).toBeUndefined();
     // A focus that fell to nothing has fallen to the page too.
-    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(null), media: video.element, dispatch: jest.fn() });
+    noteLook({ look: "phone", drawn: drawnAs("wide"), boxHadFocus: true, doc: pageWith(null), media: video.element, dispatch: jest.fn() });
     expect(video.focused).toHaveLength(2);
   });
 
-  it("leaves the focus where it is otherwise: the box hadn't it, it is on a control that stays or elsewhere, the bar turns wide, or there is no document", () => {
+  it("does so for each change of look that takes a control away: wide to middle, wide to phone, middle to phone", () => {
+    const changes: ReadonlyArray<readonly [from: BarLook, to: BarLook]> = [["wide", "middle"], ["wide", "phone"], ["middle", "phone"]];
+    const moved = changes.map(([from, to]) => {
+      const video = new BarVideo();
+      const dispatch = jest.fn();
+      noteLook({ look: to, drawn: drawnAs(from), boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch });
+      return [video.focused.length, dispatch.mock.calls];
+    });
+    expect(moved).toEqual(changes.map(() => [1, [[{ type: "focus", inside: false }]]]));
+  });
+
+  it("leaves the focus where it is otherwise: the box hadn't it, it is on a control that stays or elsewhere, the bar widens or keeps its look, or there is no document", () => {
     const video = new BarVideo();
     const dispatch = jest.fn();
-    noteCompact({ compact: true, boxHadFocus: false, doc: pageWith(body), media: video.element, dispatch });
-    noteCompact({ compact: true, doc: pageWith(body), media: video.element, dispatch });
-    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith({ name: "the full-screen button, which stays" }), media: video.element, dispatch });
-    noteCompact({ compact: true, boxHadFocus: true, doc: pageWith({ name: "the lesson text" }), media: video.element, dispatch });
-    // The wide bar takes nothing away that can hold the focus.
-    noteCompact({ compact: false, boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch });
-    [null, undefined].forEach((doc) => noteCompact({ compact: true, boxHadFocus: true, doc, media: video.element, dispatch }));
+    noteLook({ look: "phone", drawn: drawnAs("wide"), boxHadFocus: false, doc: pageWith(body), media: video.element, dispatch });
+    noteLook({ look: "phone", drawn: drawnAs("wide"), doc: pageWith(body), media: video.element, dispatch });
+    noteLook({ look: "phone", drawn: drawnAs("wide"), boxHadFocus: true, doc: pageWith({ name: "the full-screen button, which stays" }), media: video.element, dispatch });
+    noteLook({ look: "middle", drawn: drawnAs("wide"), boxHadFocus: true, doc: pageWith({ name: "the lesson text" }), media: video.element, dispatch });
+    // A wider look takes nothing away that can hold the focus, and the same look, as at the bar's
+    // first run or Strict Mode's second, takes nothing either: a focus on the page there is the learner's.
+    const keeping: ReadonlyArray<readonly [from: BarLook, to: BarLook]> = [
+      ["middle", "wide"], ["phone", "middle"], ["phone", "wide"], ["wide", "wide"], ["middle", "middle"], ["phone", "phone"],
+    ];
+    keeping.forEach(([from, to]) => noteLook({ look: to, drawn: drawnAs(from), boxHadFocus: true, doc: pageWith(body), media: video.element, dispatch }));
+    [null, undefined].forEach((doc) => noteLook({ look: "phone", drawn: drawnAs("wide"), boxHadFocus: true, doc, media: video.element, dispatch }));
     expect([video.focused, dispatch.mock.calls]).toEqual([[], []]);
     // Without the video, as before React has it, nothing throws.
-    expect(() => noteCompact({ compact: true, boxHadFocus: true, doc: pageWith(body), media: null, dispatch })).not.toThrow();
+    expect(() => noteLook({ look: "phone", drawn: drawnAs("wide"), boxHadFocus: true, doc: pageWith(body), media: null, dispatch })).not.toThrow();
+  });
+
+  // M5 c: the phone bar's buttons wrap onto a second row and back without leaving it, so the wrap is
+  // no change of look: the focus stays on the control that has it, which the view keeps in place.
+  it("moves nothing for the phone bar's wrap, which keeps every control: the focus stays on its control", () => {
+    const video = new BarVideo();
+    const dispatch = jest.fn();
+    const captions = { name: "the captions button, which moves to the second row" };
+    const drawn = drawnAs("phone");
+    noteLook({ look: "phone", drawn, boxHadFocus: true, doc: pageWith(captions), media: video.element, dispatch });
+    expect([video.focused, dispatch.mock.calls, drawn.current]).toEqual([[], [], "phone"]);
   });
 });
 

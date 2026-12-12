@@ -7,7 +7,11 @@
 // read, the room is the window's guess, as before. Since the verify of that fix, the width is read
 // in a layout effect, whose news React renders before the browser paints, so in practice the guess
 // is never painted where it is wrong, and again at each change of full screen, with the root's font
-// size and whether the frame is in full screen. uploaded-video.test.ts pins the page's look and
+// size and whether the frame is in full screen. Board row FBQ-MID (the owner's approved mock of 11
+// Dec, od-mocks-fbqmid-1211) gives the bar three looks, the phone bar's a second row where its row
+// doesn't fit, and the container keeps which, tells the bar, and keeps the room of that very bar; the
+// width's first read is the frame's border box less its border, to the fraction (FBQ-L4).
+// uploaded-video.test.ts pins the page's look and
 // is at its 800 lines, so this file writes its setup out again, the same way: Jest runs in node,
 // with no DOM, and a server render runs no effect, so useReducer, useEffect, useLayoutEffect and
 // useRef are stand-ins that keep the refs and the state between renders, and note which effects are
@@ -17,6 +21,7 @@ import * as React from "react";
 import { isValidElement, type ComponentProps, type DependencyList, type EffectCallback, type ReactElement, type ReactNode } from "react";
 import { LazyHlsPlayer } from "@/components/lesson/lazy-hls-player";
 import { barHeight } from "@/components/lesson/player-bar/bar-room";
+import type { BarLook } from "@/lib/player/bar-width";
 import { UploadedVideo } from "@/components/lesson/uploaded-video/uploaded-video";
 import { VideoNote } from "@/components/lesson/uploaded-video/video-note";
 import type { LessonMedia } from "@/lib/courses/lesson-video-mask";
@@ -85,7 +90,8 @@ const FRAME = "overflow-hidden rounded-2xl border border-zinc-200 bg-black shado
 const FULL_SCREEN_FRAME = "h-full w-full overflow-hidden bg-black";
 const watched = jest.mocked(watchPlayerWidth);
 
-const compactIs = (compact: boolean): PlayerAction => ({ type: "compact", compact });
+// Changed on purpose for FBQ-MID: the frame's width tells the bar's look and whether the phone bar wraps, in place of compact.
+const lookIs = (look: BarLook, wrap = false): PlayerAction => ({ type: "look", look, wrap });
 
 function mount(state: PlayerState): void {
   Object.assign(mockHooks, freshHooks(state));
@@ -115,6 +121,9 @@ const frameOf = (tree: ReactNode): AnyElement => {
 const refOf = (element: AnyElement): Ref => (element as unknown as { readonly ref: Ref }).ref;
 const playerOf = (tree: ReactNode): PlayerProps => elementsIn(tree).filter(({ type }) => type === LazyHlsPlayer)[0].props as unknown as PlayerProps;
 
+/** A stand-in frame whose player box is the width given: its border box, to the fraction, has the 1 px border at each side, and clientWidth rounds. */
+const standInFrame = (width: number) => ({ nodeName: "DIV", clientWidth: Math.round(width), getBoundingClientRect: () => ({ width: width + 2 }) });
+
 /** A stand-in ResizeObserver class, whose observers the test makes report the width given. */
 function fakeObserver() {
   const reporters: Array<(width: number) => void> = [];
@@ -130,13 +139,14 @@ type StandInPage = { readonly win: object; readonly doc: object };
 
 /**
  * Runs the effects with a window holding the ResizeObserver given, whose computed styles say the
- * root's font size is 16 px, and a stand-in document with no element in full screen, then takes
- * them away again.
+ * root's font size is 16 px and the frame's border 1 px at each side, and a stand-in document with no
+ * element in full screen and Larger text off, then takes them away again.
  */
 function withPage<T>(ResizeObserver: unknown, act: (page: StandInPage) => T): T {
   const saved = (["window", "document"] as const).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
-  const win = { setTimeout: jest.fn(), clearTimeout: jest.fn(), ResizeObserver, getComputedStyle: () => ({ fontSize: "16px" }) };
-  const doc = { addEventListener: jest.fn(), removeEventListener: jest.fn(), fullscreenElement: null, documentElement: { nodeName: "HTML" } };
+  const style = { fontSize: "16px", borderLeftWidth: "1px", borderRightWidth: "1px", paddingLeft: "0px", paddingRight: "0px" };
+  const win = { setTimeout: jest.fn(), clearTimeout: jest.fn(), ResizeObserver, getComputedStyle: () => style };
+  const doc = { addEventListener: jest.fn(), removeEventListener: jest.fn(), fullscreenElement: null, documentElement: { nodeName: "HTML", classList: { contains: () => false } } };
   Object.defineProperties(globalThis, { window: { configurable: true, value: win }, document: { configurable: true, value: doc } });
   try {
     return act({ win, doc });
@@ -157,7 +167,7 @@ describe("UploadedVideo and its player's width", () => {
   it("watches the frame's width in a layout effect run again at each change of full screen, with the frame, the window's ResizeObserver, the page and its dispatch", () => {
     mount(idle());
     const { tree, effects } = renderOnce();
-    const frame = { nodeName: "DIV", clientWidth: 0 };
+    const frame = standInFrame(0);
     refOf(frameOf(tree)).current = frame;
     const { ResizeObserver, observed, report } = fakeObserver();
     // Run one at a time, to see which effect calls it, and what that effect hands back to React.
@@ -178,11 +188,13 @@ describe("UploadedVideo and its player's width", () => {
     expect(watched.mock.calls[0][0].doc).toBe(page.doc);
     expect(watched.mock.calls[0][0].view).toBe(page.win);
     expect(observed).toEqual([frame]);
-    // The frame's width reaches the reducer: an iPad held upright's player, then P2's laptop's.
-    report(488);
-    expect(mockHooks.state?.compact).toBe(true);
-    report(663);
-    expect(mockHooks.state?.compact).toBe(false);
+    // The frame's width reaches the reducer: an iPad held upright's player, M3's phone held sideways,
+    // P2's laptop's, then a 320 px window's. Changed on purpose for FBQ-MID: the look and the wrap.
+    const told = [488, 593, 663, 286].map((width) => {
+      report(width);
+      return [mockHooks.state?.look, mockHooks.state?.wrap];
+    });
+    expect(told).toEqual([["phone", false], ["middle", false], ["wide", false], ["phone", true]]);
   });
 
   // The verify of the board's fix: the observer's first report came a frame after a passive effect, so
@@ -191,61 +203,87 @@ describe("UploadedVideo and its player's width", () => {
   it("reads the frame's width as its layout effect runs, so the first paint has the room that width's bar takes, and again in and out of full screen", () => {
     mount(idle());
     const { tree, effects } = renderOnce();
-    const frame = { nodeName: "DIV", clientWidth: 498 };
-    refOf(frameOf(tree)).current = frame;
+    const frameRef = refOf(frameOf(tree));
+    frameRef.current = standInFrame(498);
     const { ResizeObserver } = fakeObserver();
     withPage(ResizeObserver, () => effects.filter(({ layout }) => layout === true).forEach(({ effect }) => effect()));
-    // An 820 px iPad held upright: compact at once, with no report from the observer yet.
-    expect(mockHooks.state?.compact).toBe(true);
+    // An 820 px iPad held upright: the phone bar at once, with no report from the observer yet (Q4).
+    expect([mockHooks.state?.look, mockHooks.state?.wrap]).toEqual(["phone", false]);
     expect(frameOf(renderOnce().tree).props.className).toBe(`${FRAME} pb-[76px]`);
     // Into full screen the deps change, so React runs it again, and the frame is read again there.
     mockDispatch({ type: "fullScreen", on: true });
     const inFull = renderOnce().effects.filter(({ layout }) => layout === true);
     expect(inFull.map(({ deps }) => deps)).toEqual([[true]]);
-    frame.clientWidth = 1180;
+    frameRef.current = standInFrame(1180);
     withPage(ResizeObserver, () => inFull.forEach(({ effect }) => effect()));
-    expect(mockHooks.state?.compact).toBe(false);
+    expect(mockHooks.state?.look).toBe("wide");
   });
 
+  // FBQ-L4: the first read is the frame's border box less its border, to the fraction, as the
+  // observer's entries give the width, so a 655.6 px player, whose clientWidth reads 656, the wide
+  // bar's start, gets the middle bar's room at once and keeps it at the observer's first report.
+  it("reads the first width to the fraction, so a player within a pixel of the wide bar's start keeps the middle bar's room", () => {
+    mount(idle());
+    const { tree, effects } = renderOnce();
+    refOf(frameOf(tree)).current = standInFrame(655.6);
+    const { ResizeObserver, report } = fakeObserver();
+    withPage(ResizeObserver, () => effects.filter(({ layout }) => layout === true).forEach(({ effect }) => effect()));
+    const first = mockHooks.state;
+    expect([first?.look, frameOf(renderOnce().tree).props.className]).toEqual(["middle", `${FRAME} pb-16`]);
+    report(655.6);
+    expect(mockHooks.state).toBe(first);
+  });
+
+  // Changed on purpose for FBQ-MID: the middle bar keeps the wide bar's 64 px, and the wrapped phone
+  // bar a row more, its height following the text (bar-room.test.ts).
   it("keeps the window's guess for the bar's room until the frame's width is read, then the room of the bar that width draws", () => {
     mount(idle());
     expect(frameOf(renderOnce().tree).props.className).toBe(`${FRAME} pb-[76px] sm:pb-16`);
-    mockDispatch(compactIs(true));
-    expect(frameOf(renderOnce().tree).props.className).toBe(`${FRAME} pb-[76px]`);
-    mockDispatch(compactIs(false));
-    expect(frameOf(renderOnce().tree).props.className).toBe(`${FRAME} pb-16`);
+    const rooms = [lookIs("phone"), lookIs("middle"), lookIs("wide"), lookIs("phone", true)].map((action) => {
+      mockDispatch(action);
+      return frameOf(renderOnce().tree).props.className;
+    });
+    expect(rooms).toEqual([`${FRAME} pb-[76px]`, `${FRAME} pb-16`, `${FRAME} pb-16`, `${FRAME} pb-[calc(6.375rem+14px)]`]);
   });
 
   // The room is the bar's height to the pixel, so the bar neither covers the frame's edge nor leaves a gap under it.
-  it("keeps under the picture exactly the height of the bar it tells, compact or wide", () => {
-    const rooms = [true, false].map((compact) => {
-      mount(playerReducer(idle(), compactIs(compact)));
+  // Changed on purpose for FBQ-MID: for each of the three looks, and the phone bar wrapped.
+  it("keeps under the picture exactly the height of the bar it tells, for each look and the wrap", () => {
+    const layouts: ReadonlyArray<readonly [look: BarLook, wrap: boolean]> = [["wide", false], ["middle", false], ["phone", false], ["phone", true]];
+    const rooms = layouts.map(([look, wrap]) => {
+      mount(playerReducer(idle(), lookIs(look, wrap)));
       const { tree } = renderOnce();
       const room = String(frameOf(tree).props.className).split(" ").filter((cls) => cls.startsWith("pb-"));
-      return [room, playerOf(tree).bar?.compact, barHeight(compact)];
+      const told = playerOf(tree).bar;
+      return [room, told?.look, told?.wrap, barHeight(look, wrap)];
     });
-    expect(rooms).toEqual([[["pb-[76px]"], true, "h-[76px]"], [["pb-16"], false, "h-16"]]);
+    expect(rooms).toEqual([
+      [["pb-16"], "wide", false, "h-16"], [["pb-16"], "middle", false, "h-16"], [["pb-[76px]"], "phone", false, "h-[76px]"],
+      [["pb-[calc(6.375rem+14px)]"], "phone", true, "h-[calc(6.375rem+14px)]"],
+    ]);
   });
 
   // The bar is drawn from its first render with what the frame said: in practice the frame's width
   // is read before the first session comes, and with it the player.
-  it("tells the bar whether it is compact: the wide bar until the frame's width says otherwise", () => {
+  // Changed on purpose for FBQ-MID: the bar is told its look and whether the phone bar wraps.
+  it("tells the bar its look and whether it wraps: the wide bar until the frame's width says otherwise", () => {
     mount(idle());
     const frameRef = refOf(frameOf(renderOnce().tree));
-    const told = [null, true, false].map((compact) => {
-      if (compact !== null) mockDispatch(compactIs(compact));
+    const told = [null, lookIs("phone", true), lookIs("phone"), lookIs("middle"), lookIs("wide")].map((action) => {
+      if (action !== null) mockDispatch(action);
       return playerOf(renderOnce().tree).bar;
     });
-    expect(told).toStrictEqual([false, true, false].map((compact) => ({ covered: false, fullScreen: false, compact, frame: frameRef })));
+    const layouts: ReadonlyArray<readonly [look: BarLook, wrap: boolean]> = [["wide", false], ["phone", true], ["phone", false], ["middle", false], ["wide", false]];
+    expect(told).toStrictEqual(layouts.map(([look, wrap]) => ({ covered: false, fullScreen: false, look, wrap, frame: frameRef })));
   });
 
   it("keeps no room in the whole player's full screen, whatever the width, nor in the editor's frame, which has no bar", () => {
-    mount(playerReducer(playerReducer(idle(), compactIs(true)), { type: "fullScreen", on: true }));
+    mount(playerReducer(playerReducer(idle(), lookIs("phone", true)), { type: "fullScreen", on: true }));
     const full = renderOnce().tree;
-    expect([frameOf(full).props.className, playerOf(full).bar?.compact]).toEqual([FULL_SCREEN_FRAME, true]);
+    expect([frameOf(full).props.className, playerOf(full).bar?.look, playerOf(full).bar?.wrap]).toEqual([FULL_SCREEN_FRAME, "phone", true]);
     // The note sits over the picture there, inside the frame (P8).
     expect(elementsIn(frameOf(full)).some(({ type }) => type === VideoNote)).toBe(true);
-    mount(playerReducer(idle(), compactIs(true)));
+    mount(playerReducer(idle(), lookIs("phone", true)));
     const editor = renderOnce({ ...PROPS, editor: { handle: { current: null }, preview: null } }).tree;
     expect([frameOf(editor).props.className, "bar" in playerOf(editor)]).toEqual([FRAME, false]);
   });

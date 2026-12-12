@@ -34,7 +34,7 @@ import {
 // Every action type, once each: tsc fails here when PlayerAction gains or loses one.
 const ACTION_TYPES = Object.keys({
   session: true, player: true, tick: true, slow: true, rereadTimeout: true, mediaChanged: true, retry: true, caught: true, dismiss: true,
-  fullScreen: true, compact: true,
+  fullScreen: true, look: true,
 } satisfies Record<PlayerAction["type"], true>) as readonly PlayerAction["type"][];
 
 // Every report kind, once each: tsc fails here when PlayerReport gains or loses one.
@@ -173,9 +173,12 @@ describe("the player's state machine", () => {
       // listed there. A new type that carries data fails tsc on { type } until it joins these four.
       // The page's full screen (option B of the owner's mock of 11 Dec, P8) is sampled both ways, and
       // so, since the board's review of step 2, is whether the frame's width makes the bar compact.
+      // Changed on purpose for FBQ-MID: each of the bar's three looks, and the phone bar wrapped.
       const others = ACTION_TYPES.flatMap((type): PlayerAction[] => {
         if (type === "session" || type === "player" || type === "tick") return [];
-        if (type === "compact") return [{ type, compact: true }, { type, compact: false }];
+        if (type === "look") {
+          return [{ type, look: "wide", wrap: false }, { type, look: "middle", wrap: false }, { type, look: "phone", wrap: false }, { type, look: "phone", wrap: true }];
+        }
         return type === "fullScreen" ? [{ type, on: true }, { type, on: false }] : [{ type }];
       });
       const current = state.playback;

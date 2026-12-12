@@ -3,15 +3,17 @@
 // player's keys (Q4), the video, our Play over the poster before the first play (P1), and the bar
 // under the picture (P2): the seek bar, then play or pause, back 10 s, forward 10 s, mute and the
 // volume, and the time, then captions (P6), the speed (P3), since step 2 the quality (P4, P5, P7),
-// picture in picture (Q3) and full screen (P8); or, while facts.compact says the player is too
-// narrow for that row, P7 a's compact bar, with the times under the seek bar and no volume, clock or
-// picture in picture in the row (bar-width.ts). In the page the bar sits just below the box, in the
-// room the frame keeps for it (bar-room.ts), so it never covers the slides or the captions, and the
-// container's loading and error looks cover the picture alone. In the whole player's full screen
-// the box fills the screen and the bar sits over the picture's bottom, on a fade to black, hiding
-// while the video plays (Q6), with the pointer. Its marks are white, and it carries the on-dark
-// marker, so the high-contrast rules keep its greys light (globals.css). Plain functions, no hooks,
-// so the tests render them as they are; no "use client": only the bar's client component renders them.
+// picture in picture (Q3) and full screen (P8); or, while the player is too narrow for that row, by
+// the look the facts say (bar-width.ts, board row FBQ-MID): M1's middle bar, P2's row without picture
+// in picture, or P7 a's phone bar, with the times under the seek bar and no volume, clock or picture
+// in picture in the row, whose buttons wrap onto a second row where even that row would be cut
+// (M5 c). In the page the bar sits just below the box, in the room the frame keeps for it
+// (bar-room.ts), so it never covers the slides or the captions, and the container's loading and
+// error looks cover the picture alone. In the whole player's full screen the box fills the screen
+// and the bar sits over the picture's bottom, on a fade to black, hiding while the video plays
+// (Q6), with the pointer. Its marks are white, and it carries the on-dark marker, so the
+// high-contrast rules keep its greys light (globals.css). Plain functions, no hooks, so the tests
+// render them as they are; no "use client": only the bar's client component renders them.
 import type { ReactElement, ReactNode, Ref } from "react";
 import { Pause, Play, RotateCcw, RotateCw, type LucideIcon } from "lucide-react";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
@@ -54,6 +56,17 @@ const FULL_SCREEN_BAR = "absolute inset-x-0 bottom-0 z-10 flex flex-col bg-gradi
   + " text-white on-dark transition-opacity duration-300";
 const HIDDEN = "pointer-events-none opacity-0";
 const ROW = "flex h-10 items-center gap-0.5";
+// M5 c: the phone bar's buttons on two rows of h-10, h-20 in all, as the bar's height counts them
+// (bar-room.ts), in the one row element, so React keeps each button, and the focus on it, as the bar
+// wraps and unwraps (noteLook runs for no wrap). Play, back and forward keep the first row, and a
+// full-width break sends captions, the speed, the quality and full screen to the second, at its
+// right: full screen too, so the Tab order is the drawn order (Q6). The break is a line of its own,
+// 0 px high, so content-evenly leaves an equal 0.125 rem above the first row, on each side of the
+// break and below the second: each row's 2.25 rem buttons sit in the middle of its 2.5 rem, as
+// items-center puts them in a row of h-10. The row is relative: while it wraps its menus open from
+// its right edge, so none runs past the frame, whichever button it belongs to (menu-parts.tsx).
+const ROW_WRAPPED = "relative flex h-20 flex-wrap content-evenly items-center justify-end gap-x-0.5";
+const ROW_BREAK = "basis-full";
 // P1: the approved player mock's Play over the poster (.bigplay), as a real button. It sits on the
 // picture, so its white focus ring stands 2 px off its white edge, on black.
 const BIG_PLAY = "absolute left-1/2 top-1/2 flex aspect-square w-[clamp(40px,11%,72px)] -translate-x-1/2 -translate-y-1/2 items-center"
@@ -71,9 +84,9 @@ function boxLook({ fullScreen, barShown }: BarFacts): string {
   return barShown ? FULL_SCREEN_BOX : `${FULL_SCREEN_BOX} cursor-none`;
 }
 
-/** The bar: under the picture in the page, as high as the compact or the wide bar is; over it in full screen, hidden while barShown says so (Q6). */
-function barLook({ fullScreen, barShown, compact }: BarFacts): string {
-  if (!fullScreen) return `${BAR} ${barHeight(compact)}`;
+/** The bar: under the picture in the page, as high as its look and its rows make it; over it in full screen, hidden while barShown says so (Q6). */
+function barLook({ fullScreen, barShown, look, wrap }: BarFacts): string {
+  if (!fullScreen) return `${BAR} ${barHeight(look, wrap)}`;
   return barShown ? FULL_SCREEN_BAR : `${FULL_SCREEN_BAR} ${HIDDEN}`;
 }
 
@@ -109,19 +122,23 @@ function skipButton(name: string, Icon: LucideIcon, started: boolean, onSkip: ()
   );
 }
 
-/** The bar (P1 to P8). The focus coming in and leaving keeps it shown in full screen (Q6). */
+/**
+ * The bar (P1 to P8, M1, M5 c). The focus coming in and leaving keeps it shown in full screen (Q6).
+ * Each control keeps its slot in the row whatever the look and the wrap, so React keeps it.
+ */
 function controlBar(facts: BarFacts, handlers: BarHandlers, refs: BarRefs, tracks: readonly CaptionChoice[]): ReactElement {
   return (
     <div className={barLook(facts)} onFocus={handlers.onBarFocus} onBlur={handlers.onBarBlur}>
       {seekBar(facts, handlers)}
       {phoneTimes(facts)}
-      <div className={ROW}>
+      <div className={facts.wrap ? ROW_WRAPPED : ROW}>
         {playButton(facts, handlers)}
         {skipButton(PLAYER_BAR_WORDS.back, RotateCcw, facts.started, handlers.onBack)}
         {skipButton(PLAYER_BAR_WORDS.forward, RotateCw, facts.started, handlers.onForward)}
         {volumeControl(facts, handlers)}
-        {facts.compact ? null : <span className={TIME}>{facts.time}</span>}
+        {facts.look === "phone" ? null : <span className={TIME}>{facts.time}</span>}
         <span className={GROW} />
+        {facts.wrap ? <span className={ROW_BREAK} /> : null}
         {captionsMenu(facts, handlers, refs.captions, tracks)}
         {speedMenu(facts, handlers, refs.speed)}
         {qualityMenu(facts, handlers, refs.quality)}

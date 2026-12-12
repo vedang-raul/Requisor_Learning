@@ -4,9 +4,12 @@
 // quality button reading just "Auto". Since the board's review of step 2 the bar draws it from
 // facts.compact, which the container reads from the player's own width (bar-width.ts), where the
 // window's sm breakpoint chose it in CSS before: so the look follows the flag whatever the window,
-// and no class of the bar's carries a breakpoint variant. Each bar is drawn from the real state
-// through barFacts; playerBox is a plain function, so the tests render what it returns to markup,
-// as a server would.
+// and no class of the bar's carries a breakpoint variant. Since board row FBQ-MID's view round the
+// facts say the bar's look of three, wide, middle or phone, and whether the phone bar's buttons
+// wrap, in place of compact or not: P7 a's compact bar is the phone look, drawn here as before
+// (M1's middle look is player-bar-middle-view.test.ts's, M5 c's wrap player-bar-wrap-view.test.ts's).
+// Each bar is drawn from the real state through barFacts; playerBox is a plain function, so the
+// tests render what it returns to markup, as a server would.
 import * as React from "react";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -15,6 +18,7 @@ import { playerBox, type PlayerBoxProps } from "@/components/lesson/player-bar/b
 import type { CaptionChoice } from "@/components/lesson/player-bar/captions-menu";
 import type { BarHandlers } from "@/lib/player/bar-handlers";
 import { barFacts, barReducer, initialBarState, type BarMenu, type BarReading, type BarState, type BarUpdate } from "@/lib/player/bar-state";
+import type { BarLook } from "@/lib/player/bar-width";
 import { PLAYBACK_SPEEDS } from "@/lib/player/playback-choices";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
@@ -36,9 +40,10 @@ const played = (menu: BarMenu | null = null): BarState => [
 const handlers = new Proxy({}, { get: () => jest.fn() }) as unknown as BarHandlers;
 const menuRefs = () => ({ anchor: { current: null }, button: { current: null }, menu: { current: null } });
 
-function markupOf(state: BarState, { compact, fullScreen = false }: { readonly compact: boolean; readonly fullScreen?: boolean }): string {
+// Changed on purpose for FBQ-MID's view round: the bar is drawn in a look of three, and wrapped or not, where it was compact or not.
+function markupOf(state: BarState, { look, wrap = false, fullScreen = false }: { readonly look: BarLook; readonly wrap?: boolean; readonly fullScreen?: boolean }): string {
   const props: PlayerBoxProps = {
-    facts: barFacts(state, false, fullScreen, compact), handlers, refs: { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() },
+    facts: barFacts(state, false, fullScreen, look, wrap), handlers, refs: { box: { current: null }, speed: menuRefs(), captions: menuRefs(), quality: menuRefs() },
     tracks: TRACKS, children: VIDEO,
   };
   return renderToStaticMarkup(createElement(Fragment, null, playerBox(props)));
@@ -60,8 +65,9 @@ const menuOf = (html: string): readonly string[] => classesOf(tagsIn(html, "div"
 /** The div holding the times under the seek bar: the one whose class lays two times out at its ends. */
 const phoneTimesIn = (html: string): readonly string[] => tagsIn(html, "div").filter((attrs) => classesOf(attrs).includes("justify-between"));
 
-describe("the compact bar, P7 a's look, while facts.compact says so", () => {
-  const html = markupOf(played(), { compact: true });
+// Changed on purpose for FBQ-MID's view round: P7 a's look is the phone look, as facts.look says.
+describe("the compact bar, P7 a's look, while facts.look says the phone bar", () => {
+  const html = markupOf(played(), { look: "phone" });
 
   it("puts the times under the seek bar, before the row, and none in the row", () => {
     expect(phoneTimesIn(html)).toHaveLength(1);
@@ -75,26 +81,29 @@ describe("the compact bar, P7 a's look, while facts.compact says so", () => {
     expect(html).not.toMatch(/aria-label="(Mute|Volume|Picture in picture)"/);
   });
 
+  // Changed on purpose for FBQ-MID: the bar's height and room are given for each look and the wrap;
+  // the phone bar's row fits here, so 76 px, as before.
   it("is 76 px high under the picture, the room the container keeps for it", () => {
-    expect(barOf(html)).toContain(barHeight(true));
-    expect(barHeight(true)).toBe("h-[76px]");
-    expect(barRoom(true)).toBe("pb-[76px]");
+    expect(barOf(html)).toContain(barHeight("phone", false));
+    expect(barHeight("phone", false)).toBe("h-[76px]");
+    expect(barRoom("phone", false)).toBe("pb-[76px]");
   });
 
   it("opens each menu right on its button, with closer rows, so all six speeds fit over a 16:9 picture", () => {
     for (const menu of ["speed", "captions", "quality"] as const) {
-      const open = markupOf(played(menu), { compact: true });
+      const open = markupOf(played(menu), { look: "phone" });
       expect(menuOf(open)).toEqual(expect.arrayContaining(["absolute", "bottom-full", "right-0"]));
       expect(menuOf(open).some((cls) => cls.startsWith("bottom-[calc"))).toBe(false);
       expect(itemsIn(open).every(({ attrs }) => classesOf(attrs).includes("py-1") && !classesOf(attrs).includes("py-1.5"))).toBe(true);
     }
     // The quality menu still says what Auto plays.
-    expect(itemsIn(markupOf(played("quality"), { compact: true })).map(({ name }) => name)).toEqual(["Auto (720p)", "720p", "360p"]);
+    expect(itemsIn(markupOf(played("quality"), { look: "phone" })).map(({ name }) => name)).toEqual(["Auto (720p)", "720p", "360p"]);
   });
 });
 
-describe("the wide bar, P2's look, while facts.compact says not", () => {
-  const html = markupOf(played(), { compact: false });
+// Changed on purpose for FBQ-MID's view round: P2's look is the wide look, as facts.look says.
+describe("the wide bar, P2's look, while facts.look says the wide bar", () => {
+  const html = markupOf(played(), { look: "wide" });
 
   it("puts the clock in the row, after the volume, and no times under the seek bar", () => {
     expect(phoneTimesIn(html)).toEqual([]);
@@ -108,15 +117,16 @@ describe("the wide bar, P2's look, while facts.compact says not", () => {
     expect(html).toContain('aria-label="Volume"');
   });
 
+  // Changed on purpose for FBQ-MID: the bar's height and room are given for each look and the wrap.
   it("is 64 px high under the picture, the room the container keeps for it", () => {
-    expect(barOf(html)).toContain(barHeight(false));
-    expect(barOf(html)).not.toContain(barHeight(true));
-    expect([barHeight(false), barRoom(false)]).toEqual(["h-16", "pb-16"]);
+    expect(barOf(html)).toContain(barHeight("wide", false));
+    expect(barOf(html)).not.toContain(barHeight("phone", false));
+    expect([barHeight("wide", false), barRoom("wide", false)]).toEqual(["h-16", "pb-16"]);
   });
 
   it("opens each menu 26 px above its button, with roomier rows", () => {
     for (const menu of ["speed", "captions", "quality"] as const) {
-      const open = markupOf(played(menu), { compact: false });
+      const open = markupOf(played(menu), { look: "wide" });
       expect(menuOf(open)).toEqual(expect.arrayContaining(["absolute", "bottom-[calc(100%+26px)]", "right-0"]));
       expect(menuOf(open)).not.toContain("bottom-full");
       expect(itemsIn(open).every(({ attrs }) => classesOf(attrs).includes("py-1.5") && !classesOf(attrs).includes("py-1"))).toBe(true);
@@ -124,11 +134,14 @@ describe("the wide bar, P2's look, while facts.compact says not", () => {
   });
 });
 
-describe("the flag alone decides", () => {
+// Changed on purpose for FBQ-MID's view round: the look, one of three, and the wrap decide, where the flag did.
+describe("the look alone decides", () => {
   // The window's breakpoints chose the look in CSS before, whatever the player's width: an iPad held
   // upright, 810 px across, got the wide row in a 488 px player. No class of the bar's names one now.
-  it("no class of the bar's carries a breakpoint variant, compact or wide, menu open or not", () => {
-    const drawings = [true, false].flatMap((compact) => [null, "speed", "captions", "quality"].map((menu) => markupOf(played(menu as BarMenu | null), { compact })));
+  // Extended for FBQ-MID: in the middle look and on the wrapped phone bar too.
+  it("no class of the bar's carries a breakpoint variant, in any look, wrapped or not, menu open or not", () => {
+    const looks: ReadonlyArray<readonly [BarLook, boolean]> = [["phone", false], ["phone", true], ["middle", false], ["wide", false]];
+    const drawings = looks.flatMap(([look, wrap]) => [null, "speed", "captions", "quality"].map((menu) => markupOf(played(menu as BarMenu | null), { look, wrap })));
     const variants = drawings.flatMap((html) => [...html.matchAll(/class="([^"]*)"/g)].flatMap(([, classes]) => classes.split(" ")))
       .filter((cls) => /^(sm|md|lg|xl|2xl|max-\w+|min-\[[^\]]*\]):/.test(cls));
     expect(variants).toEqual([]);
@@ -136,16 +149,17 @@ describe("the flag alone decides", () => {
 
   // P8 and P7's notes: Android phones keep our bar in full screen, where the player is the screen.
   it("in full screen too: compact over the picture with the times under the seek bar, wide with the clock in the row, neither with a fixed height", () => {
-    const [compact, wide] = [true, false].map((narrow) => markupOf(played(), { compact: narrow, fullScreen: true }));
+    const [compact, wide] = (["phone", "wide"] as const).map((look) => markupOf(played(), { look, fullScreen: true }));
     expect([phoneTimesIn(compact).length, phoneTimesIn(wide).length]).toEqual([1, 0]);
     expect([barButtonsIn(compact).slice(-2), barButtonsIn(wide).slice(-2)]).toEqual([["Quality: Auto", "Exit full screen"], ["Picture in picture", "Exit full screen"]]);
     expect([barOf(compact), barOf(wide)].map((classes) => classes.filter((cls) => cls.startsWith("h-")))).toEqual([[], []]);
   });
 
-  it("the same state draws both: only facts.compact differs between them", () => {
+  // Changed on purpose for FBQ-MID's view round: facts.look differs, where facts.compact did.
+  it("the same state draws both: only facts.look differs between them, and the quality button's words with it", () => {
     const state = played();
-    const [compact, wide] = [true, false].map((narrow) => barFacts(state, false, false, narrow));
-    expect({ ...compact, compact: false, quality: wide.quality }).toStrictEqual(wide);
+    const [compact, wide] = (["phone", "wide"] as const).map((look) => barFacts(state, false, false, look));
+    expect({ ...compact, look: "wide", quality: wide.quality }).toStrictEqual(wide);
     expect([compact.quality?.text, wide.quality?.text]).toEqual(["Auto", "Auto (720p)"]);
   });
 });
