@@ -65,6 +65,18 @@ describe("the Upload video tab's frame for a new version of its ready video", ()
     expect(frame({ lesson: showing({}) })).toEqual(U5);
   });
 
+  it("the ready box carries editWaits from the live video, only as true, in each of its three frames (the TK design's T13)", () => {
+    // A trimmed take's live video while its full-length copy is made: Edit video waits, so the box says so.
+    expect(frame({ lesson: showing({ editWaits: true }) })).toEqual({ ...U5, editWaits: true });
+    expect(frame({ lesson: showing({ newVersion: version(), editWaits: true }) })).toEqual({ ...MAKING, editWaits: true });
+    expect(frame({ lesson: showing({ newVersion: version({ renderStatus: "error" }), editWaits: true }) })).toEqual({ ...FAILED, editWaits: true });
+    expect(liveVideoFrame(live({ editWaits: true }), null, null)).toEqual({ ...U5, editWaits: true });
+    // Without it, the box has no such key at all, as before (D14), so every older pin of a frame stands.
+    for (const shown of [{}, { newVersion: version() }, { newVersion: version({ renderStatus: "error" }) }]) {
+      expect([shown, Object.hasOwn(frame({ lesson: showing(shown) }), "editWaits")]).toEqual([shown, false]);
+    }
+  });
+
   it("a failed version is drawn as Failed only for someone who may edit; anyone else keeps U5", () => {
     for (const renderStatus of ["error", "canceled"] as const) {
       expect([renderStatus, frame({ lesson: showing({ newVersion: version({ renderStatus }) }) })]).toEqual([renderStatus, FAILED]);

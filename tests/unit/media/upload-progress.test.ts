@@ -32,9 +32,13 @@ const MIB = 1024 * 1024;
 const REPORTS: readonly PartRecord[] = [{ partNumber: 1, etag: "etag-1", size: 16 * MIB }, { partNumber: 2, etag: "etag-2", size: 16 * MIB }];
 const WRAPPED = new Uint8Array(45).fill(7);
 const COMPLETED_BY = { userId: OWNER };
+// kept is null for an uncut first version, which every start was until the recorder's trim (the TK design's T6).
 const start = (changes: Partial<Record<keyof ProcessingStart, unknown>> = {}): ProcessingStart => loose<ProcessingStart>({
-  assetId: ASSET, renderId: RENDER, contentKeyWrapped: WRAPPED, lessonId: LESSON, completedBy: COMPLETED_BY, ...changes,
+  assetId: ASSET, renderId: RENDER, contentKeyWrapped: WRAPPED, lessonId: LESSON, completedBy: COMPLETED_BY, kept: null, ...changes,
 });
+/** A take trimmed to 0:04-12:31, and the edit its first version stores: the span, marked as the take's own. */
+const SPAN = { startMs: 4000, endMs: 751_000 };
+const TAKE_EDIT = '{"kept":[{"startMs":4000,"endMs":751000}],"origin":"take"}';
 
 type LockOptions = { readonly moved?: boolean; readonly pending?: boolean };
 
@@ -169,6 +173,24 @@ describe("beginProcessing", () => {
     expect(ran(client, AUDIT)).toBe(false);
   });
 
+  // The TK design's T6 and D3: a trimmed take's first version is an edit render of its one kept span, marked as the
+  // take's own, so the copy rule ("the oldest complete transcode") never takes it for the full-length copy.
+  it.each<readonly [string, unknown, AssetStatus]>([
+    ["a completed upload", COMPLETED_BY, "uploading"],
+    ["a resumed upload", null, "uploaded"],
+  ])("makes %s's first version from a trimmed take an edit render of its span, marked as the take's", async (_label, completedBy, status) => {
+    const client = lockWorld(status);
+    expect(await beginProcessing(start({ completedBy, kept: SPAN }))).toEqual({ ok: true });
+    expect(callWith(client, INSERT_RENDER).params).toEqual([RENDER, ASSET, "edit", TAKE_EDIT, "queued", Buffer.from(WRAPPED)]);
+    expect(statementsOf(client).slice(-2)).toEqual([expect.stringContaining(INSERT_RENDER), "COMMIT"]);
+  });
+
+  it("makes an uncut first version, kept null, a transcode with no edit, as before", async () => {
+    const client = lockWorld("uploaded");
+    expect(await beginProcessing(start({ completedBy: null, kept: null }))).toEqual({ ok: true });
+    expect(callWith(client, INSERT_RENDER).params).toEqual([RENDER, ASSET, "transcode", null, "queued", Buffer.from(WRAPPED)]);
+  });
+
   it.each<readonly [string, string, AssetStatus | null, unknown]>([
     ["a completed upload", "it deleting", "deleting", COMPLETED_BY],
     ["a completed upload", "it rejected", "rejected", COMPLETED_BY],
@@ -219,6 +241,11 @@ describe("beginProcessing", () => {
     ["a missing lesson id", { lessonId: undefined }, "start.lessonId"],
     ["a completer that is no object", { completedBy: 7 }, "start.completedBy"],
     ["a completer with a bad user id", { completedBy: { userId: 0 } }, "start.completedBy.userId"],
+    // The route sends only a span takeKeptSpan gave it, or null, so anything else is a bug.
+    ["no kept at all", { kept: undefined }, "start.kept"],
+    ["kept as a list of spans", { kept: [SPAN] }, "start.kept"],
+    ["a kept span whose end comes before its start", { kept: { startMs: 4000, endMs: 3000 } }, "start.kept"],
+    ["a kept span with another key", { kept: { ...SPAN, origin: "take" } }, "start.kept"],
   ])("refuses %s before it connects", async (_label, changes, field) => {
     const input = changes === null ? loose<ProcessingStart>(null) : start(changes as Partial<Record<keyof ProcessingStart, unknown>>);
     expect(isRefusalOf(await rejectionOf(() => beginProcessing(input)), field)).toBe(true);

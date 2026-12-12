@@ -73,8 +73,12 @@ export type TakeCard =
   | { readonly kind: "over_cap"; readonly lines: readonly string[] };
 
 export type TakeFrame =
-  /** R1: the lesson's find, and busy while a press is out or, once found, until a read since Stop answers (C-R7). */
-  | { readonly kind: "choose"; readonly find: LessonFind; readonly busy: boolean }
+  /**
+   * R1: the lesson's find, and busy while a press is out or, once found, until a read since Stop answers (C-R7);
+   * pressing while a press is out alone, which the take's trim waits for (board row TK, D16), since the press read the
+   * trim as it started.
+   */
+  | { readonly kind: "choose"; readonly find: LessonFind; readonly busy: boolean; readonly pressing: boolean }
   /** R2's first card: another upload for the lesson waits; its Use this take replaces it. */
   | { readonly kind: "conflict"; readonly otherAssetId: string }
   /** R2's third card: U6 f's lines; its Try again repeats the press. */
@@ -195,7 +199,7 @@ export function takeFrame({ card, upload, find, starting, fresh, linkTitle, less
   const title = find.kind === "found" ? find.status.lesson.title : linkTitle;
   if (upload?.state === "sending") return { kind: "uploading", upload, title };
   if (takeUploaded({ upload, lesson, held })) return { kind: "uploaded", title };
-  if (upload === null || upload.failure === null) return { kind: "choose", find, busy: starting || (find.kind === "found" && !fresh) };
+  if (upload === null || upload.failure === null) return { kind: "choose", find, busy: starting || (find.kind === "found" && !fresh), pressing: starting };
   const { failure } = upload;
   if (failure.kind === "refused" && failure.reason === "replaced") return { kind: "replaced" };
   // Retry would only repeat what the server did, or meet replaced, once a read since shows it moved on (3.2d1's decision 10).

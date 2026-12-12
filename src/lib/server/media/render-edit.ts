@@ -56,8 +56,10 @@ export type EditResult =
 
 /**
  * At most this many new versions of one video in any 24 hours (editor.html:456 and :497): the
- * asset's edit renders, however each ended. The first processing and its retries are transcodes and
- * have the retry's count, RENDERS_PER_DAY in render-retry.ts.
+ * asset's edit renders, however each ended. The first processing and its retries have the retry's
+ * count, RENDERS_PER_DAY in render-retry.ts, and none of them counts here: a transcode is no edit,
+ * and a trimmed take's first version, an edit render marked origin "take", is left out by name
+ * (the TK design's T8).
  */
 export const VERSIONS_PER_DAY = 10;
 
@@ -65,9 +67,11 @@ type LockedAsset = { readonly status: AssetStatus; readonly sourceKey: string; r
 type Row = Readonly<Record<string, unknown>>;
 
 const LOCK_ASSET_SQL = "SELECT status, source_key, current_render_id FROM media_assets WHERE id = $1 FOR UPDATE";
-// The first version's length: the duration_ms of the asset's oldest complete transcode, which is
-// the original's up to the clip's end. The asset's own duration_ms won't do, since each edit that
-// goes live overwrites it. This holds while every first version is uncut, which E2 must revisit.
+// The original's length: the duration_ms of the asset's oldest complete transcode, which is the
+// original's up to the clip's end. That is a file's or a whole take's first version, or for a take
+// the recorder trimmed its full-length copy (copy-render.ts), since that take's first version is an
+// edit; until the copy completes there is none, and the route's bound at the cap stands. The asset's
+// own duration_ms won't do, since each edit that goes live overwrites it.
 const FIRST_LENGTH_SQL = `SELECT duration_ms FROM media_renders WHERE asset_id = $1 AND kind = 'transcode' AND status = 'complete'
   ORDER BY created_at, id LIMIT 1`;
 // The asset's newest render, as media_renders_asset_idx serves it, and whether it is the one learners play.

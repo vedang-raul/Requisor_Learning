@@ -5,11 +5,13 @@
 // copy by one rule, each pinned to render-edit.ts's text by a test; the routes and the pauses wave
 // read the copy and the live version's kept parts through here.
 //
-// The copy is the asset's oldest complete transcode, its first version: every first version is an uncut
-// transcode, and nothing deletes a superseded render, so that render's lowest rendition is the
-// original from start to end. render-edit.ts reads the first version's length by the same rule, so
-// the editor's length and the edit's bound are one number. A take cut before upload (frame E1's
-// wave) will need another rule, here, in render-edit.ts and in full-length-copy.ts together.
+// The copy is the asset's oldest complete transcode. For a file, or a take sent whole, that is its first
+// version, an uncut transcode, and nothing deletes a superseded render, so that render's lowest rendition
+// is the original from start to end. A take the recorder trimmed before upload goes live on an edit
+// render instead (the TK design), so it has no transcode until the lesson status read queues its
+// full-length copy (copy-render.ts): the whole take, with only the 360p rung and the M4A, which go-live
+// stores without showing it to learners. So the one rule finds the copy either way. render-edit.ts reads
+// the copy's length by the same rule, so the editor's length and the edit's bound are one number.
 //
 // Only the copy's lowest rendition leaves the module (the app plan's decision 22): the sweep is to
 // keep only that one of a superseded copy. Like lesson-media.ts, it opens no transaction and loads

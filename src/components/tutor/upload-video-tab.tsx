@@ -16,13 +16,14 @@
 // 3.2d4 adds U5's Remove and the card that stands in for U5 until the save (removing-video-card.tsx).
 // 5.1g adds a slot at the foot of U5's box for the Captions area, which the wizard mounts. E2e adds U5's Edit
 // video, and draws U5's box while a new version of the video is made (E3) and after one failed or went live (E4).
-// The block E3 and E4 draw in the box is exported for the Record tab's ready recording, which draws it too.
+// The block E3 and E4 draw in the box is exported for the Record tab's ready recording, which draws it too. The TK
+// design's T13: while a take trimmed in the recorder waits for its full-length copy, Edit video is off, with a line.
 import { useId, useRef, type ChangeEvent, type DragEvent, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, Circle, Film, Loader2, Play, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import type { KeptContent } from "@/lib/courses/lesson-video";
-import { editVideoButton, versionDoneCard, versionProgress } from "@/components/tutor/upload-version-views";
+import { editVideoButton, editWaitsLine, versionDoneCard, versionProgress } from "@/components/tutor/upload-version-views";
 import type { ChosenVideo } from "@/lib/uploads/choose-video";
 import type { LiveVideoFrame, UploadTabFrame, StepState } from "@/lib/uploads/upload-tab-frame";
 import { processingSteps } from "@/lib/uploads/upload-tab-frame";
@@ -370,7 +371,9 @@ export function versionBlock(frame: VideoBoxFrame, props: VersionBlockProps): Re
  * replaces the live video once ready; both wait while a version is made (editor.html:548). Then Remove, which
  * acts at the save, after the wizard's question, and stays on while a version is made (editor.html:535); after
  * the file block, the line asking for the save that switches a text or code lesson. Last in the box comes the
- * Captions area the wizard hands in (5.1g), which draws its own top border, or nothing. No Preview yet.
+ * Captions area the wizard hands in (5.1g), which draws its own top border, or nothing. No Preview yet. While a take
+ * trimmed in the recorder waits for its full-length copy (editWaits, T13), Edit video is off and the owner's line
+ * follows the buttons, only where Edit video is drawn; Replace video and Remove stay on.
  */
 function readyView(frame: VideoBoxFrame, props: UploadVideoTabProps, picker: Picker): ReactNode {
   const { assetId, fileName, durationMs, canEdit } = frame;
@@ -378,6 +381,7 @@ function readyView(frame: VideoBoxFrame, props: UploadVideoTabProps, picker: Pic
   const making = frame.kind === "versionMaking";
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
   const waits = making || props.busy || props.discarding;
+  const editWaits = frame.editWaits === true;
   const chip = making ? primaryChip(VERSION_MAKING.chip) : <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>;
   return (
     <div className={BOX}>
@@ -390,7 +394,7 @@ function readyView(frame: VideoBoxFrame, props: UploadVideoTabProps, picker: Pic
           {fileHead(fileName, chip, frame.kind === "versionMaking" ? makingLengthLine(durationMs, frame.keptMs) : length)}
           {versionBlock(frame, props)}
           <div className="mt-3 flex flex-wrap gap-2">
-            {canEdit && onEditVideo !== undefined && editVideoButton(waits, () => onEditVideo(assetId))}
+            {canEdit && onEditVideo !== undefined && editVideoButton(waits || editWaits, () => onEditVideo(assetId))}
             <Button type="button" size="sm" variant="outline" disabled={waits} onClick={() => picker.replaceVideo(null)}>
               {VIDEO_BUTTONS.replace}
             </Button>
@@ -398,6 +402,7 @@ function readyView(frame: VideoBoxFrame, props: UploadVideoTabProps, picker: Pic
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{VIDEO_BUTTONS.remove}
             </Button>
           </div>
+          {canEdit && onEditVideo !== undefined && editWaits && editWaitsLine()}
           {!props.lessonPublished && <p className="mt-2 text-xs text-zinc-500">{READY_FRAME.whenPublished}</p>}
         </div>
       </div>

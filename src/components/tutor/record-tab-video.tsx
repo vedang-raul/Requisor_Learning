@@ -11,7 +11,8 @@
 // recorder nor the store behind it. Since the owner's ask of 10 Dec (a trim for recorded video), the ready recording's
 // box is the Upload tab's ready box, as frames E3 and C1 b draw it: Edit video, that tab's own version block (E3, E4),
 // Record again in Replace video's place, Remove, and the Captions area the wizard hands in; with Remove chosen, that
-// tab's own card stands in for the box until the save.
+// tab's own card stands in for the box until the save. Since the TK design's T13, while a take trimmed in the recorder
+// waits for its full-length copy, Edit video is off with the owner's line under the buttons, as on that tab.
 import type { ReactNode } from "react";
 import { Camera, Film, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,8 +20,8 @@ import { removingVideoCard } from "@/components/tutor/removing-video-card";
 import {
   alertCard, fileHead, keptNote, primaryChip, progressBar, stepIcon, versionBlock, BOX, CHIP, STEP_PREFIX, THUMB,
 } from "@/components/tutor/upload-video-tab";
-import { editVideoButton } from "@/components/tutor/upload-version-views";
-import type { RecorderLink } from "@/components/tutor/video-recorder";
+import { editVideoButton, editWaitsLine } from "@/components/tutor/upload-version-views";
+import type { RecorderLink } from "@/components/tutor/record-studio";
 import type { KeptContent } from "@/lib/courses/lesson-video";
 import { takePercent, type RecordTabFrame } from "@/lib/uploads/record-tab-frame";
 import { recordingHead, RECORD_STALE_BODY, RECORDING_FRAME } from "@/lib/uploads/record-tab-words";
@@ -166,13 +167,16 @@ function recordAgainWaiting(): ReactNode {
  * live video carries none, and Record again in Replace video's place. The badge is for the eye, so the thumbnail is
  * hidden and the length line reads it out. Then the Upload tab's own version block; Edit video, for someone who may
  * edit and only once the wizard hands a handler; Record again, which waits with it while a version is made; and
- * Remove, which acts at the save after the wizard's question and stays on meanwhile (:535). After the file block, the
- * line asking for the save that switches a text or code lesson; last, the Captions area the wizard hands in (C1 b).
+ * Remove, which acts at the save after the wizard's question and stays on meanwhile (:535). While the take's full-length
+ * copy is made (editWaits, T13), Edit video is off and the owner's line follows the buttons, only where Edit video is
+ * drawn; Record again and Remove stay on. After the file block, the line asking for the save that switches a text or
+ * code lesson; last, the Captions area the wizard hands in (C1 b).
  */
 function readyView(frame: LiveVideoFrame, props: RecordTabVideoProps): ReactNode {
   const { assetId, durationMs, canEdit } = frame;
   const { onEditVideo } = props;
   const making = frame.kind === "versionMaking";
+  const editWaits = frame.editWaits === true;
   const length = durationMs === null ? "" : fileLine(null, durationMs / 1000);
   const chip = making ? primaryChip(VERSION_MAKING.chip) : <span className={`${CHIP} bg-emerald-50 text-emerald-700`}>{READY_FRAME.chip}</span>;
   return (
@@ -186,12 +190,13 @@ function readyView(frame: LiveVideoFrame, props: RecordTabVideoProps): ReactNode
           {fileHead(RECORDING_FRAME.head, chip, frame.kind === "versionMaking" ? makingLengthLine(durationMs, frame.keptMs) : length)}
           {versionBlock(frame, props)}
           <div className="mt-3 flex flex-wrap gap-2">
-            {canEdit && onEditVideo !== undefined && editVideoButton(making || props.busy || props.discarding, () => onEditVideo(assetId))}
+            {canEdit && onEditVideo !== undefined && editVideoButton(making || editWaits || props.busy || props.discarding, () => onEditVideo(assetId))}
             {making ? recordAgainWaiting() : recordAgain(props.link)}
             <Button type="button" size="sm" variant="ghost" disabled={props.busy || props.discarding} onClick={() => props.onRemoveVideo()}>
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{VIDEO_BUTTONS.remove}
             </Button>
           </div>
+          {canEdit && onEditVideo !== undefined && editWaits && editWaitsLine()}
           {!props.lessonPublished && <p className={LINE}>{READY_FRAME.whenPublished}</p>}
         </div>
       </div>

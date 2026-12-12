@@ -109,7 +109,7 @@ const reasonOf = (body: Fields): string | null => (typeof body.reason === "strin
 
 /**
  * What complete's 200 means. afterUpload answers an upload rejected earlier with its status alone
- * (complete/route.ts:113), so a rejection's reason may be null. Any other answer gives null, which
+ * (complete/route.ts:131), so a rejection's reason may be null. Any other answer gives null, which
  * the uploader reads as unexpected.
  */
 export function completeOutcomeOf(body: unknown): CompleteOutcome | null {

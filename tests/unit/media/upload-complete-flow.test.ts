@@ -140,6 +140,38 @@ describe("POST /api/media/uploads/<assetId>/complete/: an upload that passes", (
     expect(world.state().audit).toHaveLength(1);
   });
 
+  // The TK design's T6: complete's trim rides past the reports, S3 and the sniff to the transaction, whose first version
+  // is then an edit render of the trim's one span, and the job clips the original to it.
+  describe("a recording the recorder trimmed", () => {
+    const size = 3 * MIB;
+    const changes = { source: "recording", container: "webm", sourceKey: keyOf(ASSET, "webm"), sizeBytes: size } as const;
+    const trim = { startMs: 4000, endMs: 751_000 };
+    const takeEdit = { kept: [trim], origin: "take" };
+    type Sent = { readonly settings?: { readonly inputs?: readonly { readonly inputClippings?: unknown }[] } };
+    const clipsOf = (request: CapturedRequest): unknown => (JSON.parse(String(request.body)) as Sent).settings?.inputs?.[0]?.inputClippings;
+
+    it("completes it as any recording, then makes its first version an edit of the span, whose job clips to it", async () => {
+      const replies = [listedReply([[1, size]]), COMPLETED_REPLY, sniffReply("webm"), JOB_CREATED];
+      const { world, s3 } = setUp(recorded(0, "awaiting_upload", changes), replies);
+      expect(await answerOf(await call({ reports: [reportOf(1, size)], trim }))).toEqual([200, NO_STORE, { status: "processing" }]);
+      expect([statusOf(world), world.events]).toEqual(["processing", [...UP_TO_SNIFF, "BEGIN", "COMMIT", CREATE_JOB]]);
+      expect(noAwsInsideTransactions(world.events)).toBe(true);
+      expect(world.state().renders.map(({ kind, edit, status }) => [kind, edit, status])).toEqual([["edit", takeEdit, "submitted"]]);
+      expect(clipsOf(s3.requests[3])).toEqual([{ startTimecode: "00:00:04:00", endTimecode: "00:12:30:29" }]);
+    });
+
+    // Another call took the upload past S3 after the gate read it, so recordReports' lock finds it uploaded and the
+    // route goes on as for an uploaded upload. The fake's row stays as the gate read it, so its move is let through.
+    it("passes the span on when the lock finds the upload already uploaded by another call", async () => {
+      const overrides: Answers = [...lockFinds("uploaded", "uploaded"), [SQL.moveAsset, ([id]) => [{ id }]]];
+      const { world, s3 } = setUp(recorded(0, "awaiting_upload", changes), [JOB_CREATED], { overrides });
+      expect((await bodyOf(await call({ reports: [reportOf(1, size)], trim }))).body).toEqual({ status: "processing" });
+      expect(world.state().renders.map(({ kind, edit }) => [kind, edit])).toEqual([["edit", takeEdit]]);
+      expect([world.events, world.state().audit]).toEqual([["BEGIN", "ROLLBACK", "BEGIN", "COMMIT", CREATE_JOB], []]);
+      expect(clipsOf(s3.requests[0])).toEqual([{ startTimecode: "00:00:04:00", endTimecode: "00:12:30:29" }]);
+    });
+  });
+
   it("goes on to the sniff when an earlier complete's S3 call went through: HeadObject shows the whole upload", async () => {
     const { world } = setUp(recorded(4), [NO_SUCH_UPLOAD_REPLY, headReply(), sniffReply("mp4"), JOB_CREATED]);
     expect((await bodyOf(await call({ reports: [] }))).body).toEqual({ status: "processing" });

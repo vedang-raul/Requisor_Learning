@@ -16,13 +16,19 @@
 // the captions (task 5.1f) is that same answer, null with the list. With captions auto, a read
 // first brings the live video's automatic captions one step on (caption-reconcile.ts, task 5.3b),
 // logged by the error's name when that fails. The caption part says how they stand, and each entry
-// its source.
+// its source. A take the recorder trimmed goes live on an edit with no full-length copy (the TK
+// design's T10): once any reconcile is done, and before the caption step, which hears the copy, a
+// read queues the copy and sends its job (copy-jobs.ts), logged by the error's name when that fails;
+// a later read follows the copy as it follows a new version, and every read says whether Edit video
+// waits for it (editWaits).
+import type { RenderStatus } from "@/lib/media/types";
 import { requireAccess } from "@/lib/server/access";
 import { canManageAsset, canManageLessonMedia } from "@/lib/server/media/authorization";
 import { latestCaptionJob } from "@/lib/server/media/caption-jobs";
 import { listCaptions, type CaptionSource } from "@/lib/server/media/caption-records";
 import { autoCaptionsBody, reconcileCaptions, type AutoCaptionsBody } from "@/lib/server/media/caption-reconcile";
 import { captionBoundMs } from "@/lib/server/media/caption-text";
+import { startCopy } from "@/lib/server/media/copy-jobs";
 import { isLessonId } from "@/lib/server/media/fields";
 import {
   getLessonMediaState, type LessonMediaState, type LiveVideoState, type PendingUploadState,
@@ -101,10 +107,13 @@ type CaptionPart = {
  * The live video as the browser sees it: never the new version's render, its job, the due flags or
  * the original (C42). edited: whether learners see an edit. canEdit: whether this caller may edit
  * the video, the renders route's own check, so a page offers Edit video only to someone that route
- * will not answer 404.
+ * will not answer 404. editWaits: whether Edit video waits for the full-length copy the editor
+ * plays, which a take the recorder trimmed gets only after it goes live (the TK design's T10): the
+ * video is ready on a current render with no complete transcode. It stays true while a copy that
+ * can't be made waits for its next try (the owner's answer 2a); the copy itself is never answered.
  */
 type LiveBody = Pick<LiveVideoState, "status" | "source" | "fileName" | "durationMs" | "assetId" | "newVersion" | "edited">
-  & { readonly canEdit: boolean } & CaptionPart;
+  & { readonly canEdit: boolean; readonly editWaits: boolean } & CaptionPart;
 
 type StatusBody = {
   readonly lesson: LessonMediaState["lesson"];
@@ -135,6 +144,7 @@ async function readStatus(request: Request, params: Params): Promise<Response> {
   if (limited !== null) return limited;
   const state = await currentState(lessonId);
   if (state === null) return refusal(404, NO_SUCH_LESSON);
+  await copyStep(settings, state.live);
   await autoCaptionStep(settings, state.live);
   // One read, about the live video this read answers. Not caught: canManageAsset answers false for
   // a missing, deleted or damaged asset row, so only a database fault can fail it, and that gets the
@@ -168,10 +178,16 @@ function dueTarget({ assetId, renderId, renderStatus: status, jobId, claimable, 
 /** The pending upload's newest render, when due. */
 const dueRender = (pending: PendingUploadState | null): ReconcileTarget | null => (pending === null ? null : dueTarget(pending));
 
-/** The live video's new version, when due (E3); never its current render, nor a render that isn't an edit. */
+/**
+ * The live video's new version, when due (E3), else its full-length copy (the TK design's T10), whose
+ * ingest picks no poster; never its current render. Both are its newest render, so only one is set.
+ */
 function dueLiveRender(live: LiveVideoState | null): ReconcileTarget | null {
-  if (live === null || live.newVersion === null) return null;
-  return dueTarget({ ...live, renderStatus: live.newVersion.renderStatus });
+  if (live === null) return null;
+  if (live.newVersion !== null) return dueTarget({ ...live, renderStatus: live.newVersion.renderStatus });
+  if (live.copyStatus === null) return null;
+  const copy = dueTarget({ ...live, renderStatus: live.copyStatus });
+  return copy === null ? null : { ...copy, copy: true };
 }
 
 // Whether the reconcile changed anything. Any error it throws is logged by its name alone, since
@@ -182,6 +198,25 @@ async function reconciled(target: ReconcileTarget): Promise<boolean> {
   } catch (error) {
     console.error(JSON.stringify({ event: "media_reconcile_failed", route: ROUTE, error: errorNameOf(error) }));
     return false;
+  }
+}
+
+/** A ready live video on a current render with no complete transcode: a trimmed take without its full-length copy. */
+const lacksCopy = (live: LiveVideoState): boolean => live.status === "ready" && live.currentRenderId !== null && !live.hasCopy;
+
+const isMaking = (status: RenderStatus | null): boolean => status === "queued" || status === "submitted";
+
+// A trimmed take's full-length copy (the TK design's T10), once the render reconcile is done, so the read that made
+// the trimmed version live queues it, and before automatic captions, which hear the copy. Only while the video lacks
+// its copy and its newest render, a new version or a copy, is neither queued nor submitted; copy-render.ts asks the
+// rest again under the lesson's and the asset's locks, and refuses while a failed copy waits for its next try. Any
+// error is logged by its name alone, as AWS's text can name buckets, keys and ARNs, and the read goes on.
+async function copyStep(settings: MediaSettings, live: LiveVideoState | null): Promise<void> {
+  if (live === null || !lacksCopy(live) || isMaking(live.newVersion?.renderStatus ?? null) || isMaking(live.copyStatus)) return;
+  try {
+    await startCopy(settings, live.assetId);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "media_copy_failed", route: ROUTE, error: errorNameOf(error) }));
   }
 }
 
@@ -261,7 +296,7 @@ function liveBody(live: LiveVideoState, canEdit: boolean, { captions, captionLen
   return {
     status, source, fileName, durationMs, assetId,
     newVersion: newVersion === null ? null : { renderStatus: newVersion.renderStatus, keptMs: newVersion.keptMs, createdAt: newVersion.createdAt },
-    edited, canEdit, captions, captionLengthMs, canChangeCaptions, autoCaptions,
+    edited, canEdit, editWaits: lacksCopy(live), captions, captionLengthMs, canChangeCaptions, autoCaptions,
   };
 }
 

@@ -162,6 +162,11 @@ describe("the Record tab's frame", () => {
     expect(frame({ lesson: read(statusOf(null, live({ source: "file" }))), renderSince: asked })).toEqual(LAUNCHER);
   });
 
+  it("a ready recording whose full-length copy is still being made carries editWaits, by the Upload tab's own rule (the TK design's T13)", () => {
+    expect(frame({ lesson: read(statusOf(null, live({ editWaits: true }))) })).toEqual({ ...READY, editWaits: true });
+    expect(Object.hasOwn(frame({ lesson: read(statusOf(null, live())) }), "editWaits")).toBe(false);
+  });
+
   it("the take is exactly the one the publish row counts", () => {
     // Over every source, owner, status and expiry: R2's box shows exactly when recordingOnItsWay says so, and the publish
     // row counts each such take as on its way (uploadUnderWay), so the tab never draws a take the row doesn't wait for.

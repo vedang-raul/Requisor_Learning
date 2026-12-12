@@ -32,8 +32,18 @@ export type UploadEnd = "replaced" | "wrong_file" | "rejected" | "expired" | "go
 /** E4's Done: the live video's length now, and before its new version went live, as this tab's provider saw the switch. */
 export type VersionDone = { readonly afterMs: number; readonly beforeMs: number };
 
-/** What a ready live video's box always carries: the video's id, for Edit video and Try again, its name and length, and whether this person may edit it. */
-type LiveBox = { readonly assetId: string; readonly fileName: string | null; readonly durationMs: number | null; readonly canEdit: boolean };
+/**
+ * What a ready live video's box always carries: the video's id, for Edit video and Try again, its name and length, and
+ * whether this person may edit it; and editWaits, only while Edit video waits for a trimmed take's full-length copy
+ * (the TK design's T13).
+ */
+type LiveBox = {
+  readonly assetId: string;
+  readonly fileName: string | null;
+  readonly durationMs: number | null;
+  readonly canEdit: boolean;
+  readonly editWaits?: true;
+};
 
 export type UploadTabFrame =
   /** U6 i: the course is an unsaved AI draft, so uploads are off. */
@@ -215,7 +225,8 @@ function doneOf(durationMs: number | null, lesson: LessonEntry | null): VersionD
  */
 export function liveVideoFrame(live: LiveVideo, lesson: LessonEntry | null, renderSince: number | null): LiveVideoFrame {
   const { assetId, fileName, durationMs, canEdit, newVersion } = live;
-  const box = { assetId, fileName, durationMs, canEdit };
+  // editWaits only as true, so a box with no wait has no such key, as before (D14).
+  const box = { assetId, fileName, durationMs, canEdit, ...(live.editWaits === true ? { editWaits: true as const } : {}) };
   // A version this tab asked for, until a read sent since: E3 at once, timed from the request, as Try again's
   // render shows U4 (3.2d2), so the Failed card's Try again can't be pressed twice. The status is from before
   // the ask, so the new version's length isn't known yet.

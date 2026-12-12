@@ -4,15 +4,20 @@
 // size, and its first 64 bytes must show the declared container. One transaction then takes it to
 // processing with a new render, whose job starts after the COMMIT: no AWS call runs inside a
 // transaction (P15). A call for an upload already past S3 picks up where the last one stopped.
+// A recording's trim (the TK design's T6) is held to its rules right after the gate, before any
+// write or S3 call, and makes that render an edit of the trim's one kept span; a call that finds
+// the upload processing leaves the render it stored as it is.
 import { randomUUID } from "node:crypto";
+import type { KeptSpan } from "@/lib/media/clips";
 import { newContentKey, unwrapContentKey, wrapContentKey } from "@/lib/media/content-keys";
 import { matchesDeclared } from "@/lib/media/sniff";
+import { isWholeTake, takeKeptSpan } from "@/lib/media/take-trim";
 import type { AssetStatus } from "@/lib/media/types";
 import { UploadAbortError, completeUpload, deleteOriginal, sniffContainer, type PartsCheck, type UploadRules } from "@/lib/media/uploads";
 import { s3Sender } from "@/lib/server/media/clients";
-import { startRenderJob, type RenderJobOutcome } from "@/lib/server/media/render-jobs";
+import { startRenderJob, type RenderJobInput, type RenderJobOutcome } from "@/lib/server/media/render-jobs";
 import { latestRender } from "@/lib/server/media/render-records";
-import { RENDER_ERROR_MESSAGES, listStoredParts, transitionAsset } from "@/lib/server/media/repository";
+import { RENDER_ERROR_MESSAGES, listStoredParts, transitionAsset, type AssetRow } from "@/lib/server/media/repository";
 import { NO_STORE, awsFailure, errorNameOf, refusal, routeFailure } from "@/lib/server/media/route-gates";
 import { replacedRefusal, uploadStepGate, type UploadStep } from "@/lib/server/media/upload-gate";
 import { beginProcessing, recordReports, type ProcessingStart, type ProcessingStarted } from "@/lib/server/media/upload-progress";
@@ -28,6 +33,9 @@ const limiter = createRateLimiter(30, 60_000, "media:upload-complete");
 const OPEN: readonly AssetStatus[] = ["awaiting_upload", "uploading"];
 // After these nothing reads the asset's original (C31); null is an asset the lock no longer finds.
 const ENDED: ReadonlySet<AssetStatus | null> = new Set<AssetStatus | null>([null, "deleting", "deleted", "rejected"]);
+// The trim's two 400s, past its shape (upload-reports.ts reads that): neither names a bound or an internal.
+const NOT_A_RECORDING = "Only a recording can be trimmed before it uploads.";
+const TRIM_PAST_CAP = "The trimmed part must fit within the allowed length.";
 
 type Params = Promise<{ assetId: string }>;
 
@@ -45,6 +53,12 @@ const answer = (body: Readonly<Record<string, unknown>>): Response => Response.j
 // owns it, and the status checks report what comes next.
 const jobAnswer = (outcome: RenderJobOutcome): Response =>
   answer(outcome === "failed" ? { status: "failed", error: RENDER_ERROR_MESSAGES.create_job_failed } : { status: "processing" });
+
+// A render's job input: the asset's original, clipped to the render's kept spans when it has them (E1, the TK design's T6).
+function jobInput(asset: AssetRow, renderId: string, contentKey: Uint8Array, kept: readonly KeptSpan[] | null): RenderJobInput {
+  const input = { assetId: asset.id, renderId, sourceKey: asset.sourceKey, contentKey };
+  return kept === null ? input : { ...input, kept };
+}
 
 // C31: S3 completed the upload, but a cancel, a replace or a rejection ended the asset first, so
 // nothing will read the original. It is deleted, best effort: a failed delete is logged by the
@@ -81,34 +95,38 @@ async function processingRefused(step: UploadStep, started: NotStarted, complete
  * One transaction takes the upload to processing with a new render (C32), its content key wrapped
  * for the render's own id (decision 18); the render's job starts after the COMMIT (P15).
  * completedBy is null for an upload already uploaded, which gets no second upload_complete row.
+ * kept is a trimmed take's span: the render stores it as the take's edit, and its job clips to it.
  */
-async function startProcessing(step: UploadStep, completedBy: ProcessingStart["completedBy"]): Promise<Response> {
+async function startProcessing(step: UploadStep, completedBy: ProcessingStart["completedBy"], kept: KeptSpan | null): Promise<Response> {
   const { settings, asset, lessonId } = step;
   const renderId = randomUUID();
   const contentKey = newContentKey();
   const contentKeyWrapped = wrapContentKey(contentKey, settings.wrapSecrets, renderId);
-  const started = await beginProcessing({ assetId: asset.id, renderId, contentKeyWrapped, lessonId, completedBy });
+  const started = await beginProcessing({ assetId: asset.id, renderId, contentKeyWrapped, lessonId, completedBy, kept });
   if (!started.ok) return processingRefused(step, started, completedBy !== null);
-  return jobAnswer(await startRenderJob(settings.media, { assetId: asset.id, renderId, sourceKey: asset.sourceKey, contentKey }, ROUTE));
+  return jobAnswer(await startRenderJob(settings.media, jobInput(asset, renderId, contentKey, kept === null ? null : [kept]), ROUTE));
 }
 
 /**
  * An upload already processing: its queued render's CreateJob is sent again only while MediaConvert
  * would answer with the first job (latestRender's resendable), so a resend never starts a second
- * paid job. Any other render is left to the status checks.
+ * paid job. It clips to what the render stored, a trimmed take's span, never this call's trim (T7).
+ * Any other render is left to the status checks.
  */
 async function resumeProcessing(step: UploadStep): Promise<Response> {
   const { settings, asset } = step;
   const latest = await latestRender(asset.id);
   if (latest === null || !latest.resendable) return answer({ status: "processing" });
   const contentKey = unwrapContentKey(latest.contentKeyWrapped, settings.wrapSecrets, latest.renderId);
-  const input = { assetId: asset.id, renderId: latest.renderId, sourceKey: asset.sourceKey, contentKey };
-  return jobAnswer(await startRenderJob(settings.media, input, ROUTE));
+  return jobAnswer(await startRenderJob(settings.media, jobInput(asset, latest.renderId, contentKey, latest.kept), ROUTE));
 }
 
-/** An upload past S3: uploaded goes on to processing, processing may resend its job, any other status is answered as it is. */
-async function afterUpload(step: UploadStep, status: AssetStatus): Promise<Response> {
-  if (status === "uploaded") return startProcessing(step, null);
+/**
+ * An upload past S3: uploaded goes on to processing with the trim's span, processing may resend its job for the
+ * render it stored, whatever this call's trim, and any other status is answered as it is.
+ */
+async function afterUpload(step: UploadStep, status: AssetStatus, kept: KeptSpan | null): Promise<Response> {
+  if (status === "uploaded") return startProcessing(step, null, kept);
   if (status === "processing") return resumeProcessing(step);
   return answer({ status });
 }
@@ -167,23 +185,39 @@ async function sniffRefusal(step: UploadStep): Promise<Response | null> {
   return rejectUpload(step, "wrong_file_type");
 }
 
-/** An open upload: its last reports under the lock, S3's Complete, the sniff, then processing. */
-async function finishUpload(step: UploadStep): Promise<Response> {
+/** An open upload: its last reports under the lock, S3's Complete, the sniff, then processing with the trim's span. */
+async function finishUpload(step: UploadStep, kept: KeptSpan | null): Promise<Response> {
   const { settings, asset, body, access } = step;
   const { rules, plan, sizeBytes } = planOf(settings.media, asset);
   const reports = reportsOnPlan(body.reports, plan);
   if (reports === null) return refusal(400, "A part report doesn't match the upload's parts.");
   const recorded = await recordReports(asset.id, reports);
   // Another call moved the upload on after the gate read it: answer as for the status it found.
-  if (!recorded.ok) return recorded.status === null ? refusal(404, NO_SUCH_UPLOAD) : afterUpload(step, recorded.status);
+  if (!recorded.ok) return recorded.status === null ? refusal(404, NO_SUCH_UPLOAD) : afterUpload(step, recorded.status, kept);
   const completed = await completeParts(step, rules, sizeBytes);
   if (completed instanceof Response) return completed;
   if (!completed.ok) return rejectUpload(step, completed.reason);
-  return (await sniffRefusal(step)) ?? startProcessing(step, { userId: access.userId });
+  return (await sniffRefusal(step)) ?? startProcessing(step, { userId: access.userId }, kept);
+}
+
+/**
+ * The trim's rules past its shape (the TK design's section 8, item 1), right after the gate, so before recordReports,
+ * S3's Complete or any write: a trim only on a recording, the whole take as no trim, and one span within the cap's two
+ * bounds, which the job built after the COMMIT then can't refuse. The span the first version keeps, null for none, or
+ * the 400 to answer. A file never sends a trim, so even a whole-take one is refused there.
+ */
+function takeSpanOrRefusal(step: UploadStep): KeptSpan | null | Response {
+  const { trim } = step.body;
+  if (trim === null) return null;
+  if (step.asset.source !== "recording") return refusal(400, NOT_A_RECORDING);
+  if (isWholeTake(trim)) return null;
+  return takeKeptSpan(trim, step.settings.media.maxDurationSeconds) ?? refusal(400, TRIM_PAST_CAP);
 }
 
 async function completeStep(request: Request, params: Params): Promise<Response> {
   const gate = await uploadStepGate(request, params, ROUTE, limiter);
   if (gate instanceof Response) return gate;
-  return OPEN.includes(gate.asset.status) ? finishUpload(gate) : afterUpload(gate, gate.asset.status);
+  const kept = takeSpanOrRefusal(gate);
+  if (kept instanceof Response) return kept;
+  return OPEN.includes(gate.asset.status) ? finishUpload(gate, kept) : afterUpload(gate, gate.asset.status, kept);
 }

@@ -16,6 +16,13 @@ const clock = (ms: number): string => formatClock(ms / 1000);
 /** U5's Edit video (upload.html:677), which E3 draws switched off (editor.html:533). */
 export const VERSION_BUTTONS = Object.freeze({ edit: "Edit video" });
 
+/**
+ * Under the buttons while Edit video waits for the full-length copy of a take trimmed in the recorder, on the Record
+ * and Upload video tabs: the owner's answer of 11 Dec (2a) to the state the trim mock left to draw (the TK design's
+ * section 5, items 1 and 2: a copy that can't be made yet shows the same line while the server tries again).
+ */
+export const EDIT_WAITS_LINE = "Getting the whole take ready for editing, usually a few minutes.";
+
 /** E3: its chip (editor.html:523), its step (:527) and the two fixed sentences of its line (:529). */
 export const VERSION_MAKING = Object.freeze({
   chip: "Making a new version",

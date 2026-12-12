@@ -5,7 +5,10 @@
 // told nothing. Each step is handed in, so the recorder keeps its state, and this module names neither a page nor
 // the uploader, as chooseVideo does for a file (choose-video.ts). 3.3c checks the take against the caps first, as the
 // Upload tab checks a file, so a take over one is told U6 c's or U6 b's lines before U6 m asks anything (C-R15).
+// The TK design's T11 puts the take's trim on the start, read at the press; a trim never lets an over-cap take through,
+// as the whole take is uploaded and must be within the cap (D7).
 import { isUuid } from "@/lib/media/keys";
+import type { TakeTrim } from "@/lib/media/take-trim";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
 import { openUploadsLines, tooBigLines, tooLongLines } from "@/lib/uploads/upload-words";
 import { containerOf, fileRefusal, lengthRefusal, type LectureVideoLimits } from "@/lib/uploads/video-file";
@@ -23,6 +26,8 @@ export type TakeDeps = {
   readonly askReplace: (() => Promise<boolean>) | null;
   /** The pending upload this take replaces (S5), or null. */
   readonly replaces: string | null;
+  /** The take's trim from R1, read at the press, or null for a take not trimmed: only a set trim goes on the start. */
+  readonly trim: TakeTrim | null;
   /** Whether the recorder is still open, asked after each wait. */
   readonly isOpen: () => boolean;
   readonly start: (job: StartJob) => Promise<StartResult>;
@@ -71,6 +76,13 @@ function overCap(take: Take, limits: LectureVideoLimits): TakeOutcome | null {
   return length === null ? null : { kind: "over_cap", lines: tooLongLines(length.seconds, limits) };
 }
 
+/**
+ * Whether the press refuses the take by the caps before it asks or starts anything: over the size cap or the length
+ * cap (C-R15), or an empty take, which onstop never makes. R1 opens no trim for such a take (take-trim-state.ts), as a
+ * trim can't rescue it: the whole take uploads and must be within the caps (D7).
+ */
+export const takeOverCap = (take: Take, limits: LectureVideoLimits): boolean => overCap(take, limits) !== null;
+
 /** A press of Use this take, or a card's button that starts again. */
 export async function startTake(take: Take, deps: TakeDeps): Promise<TakeOutcome> {
   // The recorder names every take .mp4 or .webm (video-recorder.tsx's onstop), so this can't miss; if it did, nothing starts.
@@ -83,7 +95,8 @@ export async function startTake(take: Take, deps: TakeDeps): Promise<TakeOutcome
     if (!deps.isOpen()) return CLOSED;
     if (!replace) return KEPT;
   }
-  const result = await deps.start({ lessonId: deps.lessonId, file: take.file, container, source: "recording", replaces: deps.replaces });
+  const job: StartJob = { lessonId: deps.lessonId, file: take.file, container, source: "recording", replaces: deps.replaces };
+  const result = await deps.start(deps.trim === null ? job : { ...job, trim: deps.trim });
   // A start that went through runs on in the provider; a closed recorder is told nothing more.
   if (!deps.isOpen()) return CLOSED;
   return result.ok ? { kind: "started", assetId: result.assetId } : refusedTake(result.refusal);

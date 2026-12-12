@@ -38,8 +38,11 @@ import type { MediaConfig } from "../types";
 // The lecture-v1 job settings (ARCHITECTURE.md 14.2): field for field the A.26 job file in
 // AWS_SETUP.md, which the dev spike validates. Every name and number in the job is A.26's, so a
 // change starts there and in tests/unit/media/fixtures/lecture-v1-expected.ts. An edit render's
-// job differs only in its input clips, which come from its kept spans through clips.ts. The ingest
-// helpers at the end read the job's own names, and the over-cap tolerance is theirs alone.
+// job differs only in its input clips, which come from its kept spans through clips.ts. A video's
+// full-length copy (copy: true, the TK design's D5) keeps the cap clip but writes only the lowest
+// rung and the M4A, with no posters: the editor plays that rung and automatic captions read the
+// M4A. The ingest helpers at the end read the job's own names, and the over-cap tolerance is
+// theirs alone.
 
 /** What one render of one asset needs. */
 export type LectureV1Input = {
@@ -62,6 +65,11 @@ export type LectureV1Input = {
    * Left out, the job clips at the cap as before: a first transcode or its retry.
    */
   readonly kept?: readonly KeptSpan[];
+  /**
+   * True for a video's full-length copy (plan decision 22): the lowest rung alone and the M4A
+   * extract, with no posters, clipped at the cap as a first transcode is. Never with kept.
+   */
+  readonly copy?: true;
 };
 
 /** The keys a lecture-v1 render writes that ingest reads, built as the job's Destinations are (K6c). */
@@ -167,7 +175,7 @@ function inputOf(cfg: MediaConfig, input: unknown): LectureV1Input {
   if (!isObject(input)) {
     throw new TypeError("input must be an object with assetId, renderId, sourceKey, contentKeyHex and maxDurationSeconds");
   }
-  const { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds, kept } = input;
+  const { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds, kept, copy } = input;
   if (!isUuid(assetId)) throw new TypeError(`assetId ${UUID_RULE}`);
   if (!isUuid(renderId)) throw new TypeError(`renderId ${UUID_RULE}`);
   if (!isOriginalOf(cfg, assetId, sourceKey)) {
@@ -178,7 +186,16 @@ function inputOf(cfg: MediaConfig, input: unknown): LectureV1Input {
     throw new TypeError("maxDurationSeconds must be a whole number from 1 to the settings' maxDurationSeconds");
   }
   const job = { assetId, renderId, sourceKey, contentKeyHex, maxDurationSeconds };
+  if (copy !== undefined) return { ...job, copy: copyOf(copy, kept) };
   return kept === undefined ? job : { ...job, kept: keptOf(kept, maxDurationSeconds) };
+}
+
+// A full-length copy is the original up to the cap clip, never an edit render's kept spans, so kept
+// alongside it, even an empty list, is a bug, as any value but true is.
+function copyOf(copy: unknown, kept: unknown): true {
+  if (copy !== true) throw new TypeError("copy must be true or left out");
+  if (kept !== undefined) throw new TypeError("copy must be left out of a job with kept spans");
+  return copy;
 }
 
 // An edit render's kept spans (E1, Decision 4). The route sends only lists that pass these, so a
@@ -276,7 +293,8 @@ function hlsGroup(cfg: MediaConfig, job: LectureV1Input): OutputGroup {
         DestinationSettings: kmsDestination(cfg.kmsKeyArn),
       },
     },
-    Outputs: LADDER.map(hlsRendition),
+    // A copy writes the one rung the editor plays, LECTURE_V1_LOWEST_RENDITION_PLAYLIST's.
+    Outputs: (job.copy === true ? [LOWEST_RUNG] : LADDER).map(hlsRendition),
   };
 }
 
@@ -323,6 +341,17 @@ const sourceInput = (cfg: MediaConfig, job: LectureV1Input): Input => ({
     : [...inputClippingsOf(job.kept)],
 });
 
+// HLS, the M4A extract and the posters, each file group under its base name in the render's folder.
+// A copy has no posters: learners never see it.
+function outputGroups(cfg: MediaConfig, job: LectureV1Input): OutputGroup[] {
+  const { assetId, renderId } = job;
+  const fileIn = (name: string, prefix: string, base: string, output: Output): OutputGroup =>
+    fileGroup(name, s3Uri(cfg.deliveryBucket, `${prefix}${base}`), cfg.kmsKeyArn, output);
+  const groups = [hlsGroup(cfg, job), fileIn("Audio extract", audioPrefix(cfg, assetId, renderId), AUDIO_BASE, audioExtract())];
+  if (job.copy === true) return groups;
+  return [...groups, fileIn("Posters", postersPrefix(cfg, assetId, renderId), POSTER_BASE, posterFrames())];
+}
+
 /**
  * The CreateJob input for one render: A.26 with the settings' role, queue, buckets and KMS key,
  * and this render's ids, content key and cap. The result is deeply frozen.
@@ -331,7 +360,6 @@ export function buildLectureV1Job(cfg: MediaConfig, input: LectureV1Input): Crea
   const settings = settingsOf(cfg);
   const job = inputOf(settings, input);
   const { assetId, renderId } = job;
-  const { deliveryBucket, kmsKeyArn } = settings;
   return deepFreeze<CreateJobCommandInput>({
     Role: settings.mediaConvertRoleArn,
     Queue: settings.mediaConvertQueueArn,
@@ -342,11 +370,7 @@ export function buildLectureV1Job(cfg: MediaConfig, input: LectureV1Input): Crea
     Settings: {
       TimecodeConfig: { Source: "ZEROBASED" },
       Inputs: [sourceInput(settings, job)],
-      OutputGroups: [
-        hlsGroup(settings, job),
-        fileGroup("Audio extract", s3Uri(deliveryBucket, `${audioPrefix(settings, assetId, renderId)}${AUDIO_BASE}`), kmsKeyArn, audioExtract()),
-        fileGroup("Posters", s3Uri(deliveryBucket, `${postersPrefix(settings, assetId, renderId)}${POSTER_BASE}`), kmsKeyArn, posterFrames()),
-      ],
+      OutputGroups: outputGroups(settings, job),
     },
   });
 }

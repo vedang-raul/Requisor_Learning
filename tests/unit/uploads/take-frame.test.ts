@@ -131,9 +131,10 @@ describe("the recorder's take", () => {
     const stoppedAt = T + 60_000;
     const choose = (entry: LessonEntry | null) =>
       frame({ find: lessonFind(LESSON, entry, T, stoppedAt + 3000), fresh: freshSince(entry, stoppedAt) });
-    // The read the lesson was found by predates the take: busy, and no words (C-R7).
+    // The read the lesson was found by predates the take: busy, and no words (C-R7). Since TK's T12, R1 also says whether
+    // a press is out (pressing), changed on purpose: this wait is no press, so the trim still works through it.
     const before = entryAfter([watched, answeredAt(T + 1000, statusOf(null))]);
-    expect(choose(before)).toEqual({ kind: "choose", find: { kind: "found", status: statusOf(null) }, busy: true });
+    expect(choose(before)).toEqual({ kind: "choose", find: { kind: "found", status: statusOf(null) }, busy: true, pressing: false });
     // A read sent at Stop, or after, has answered: on.
     expect(choose(entryAfter([watched, answeredAt(T + 1000, statusOf(null)), answeredAt(stoppedAt, statusOf(null))]))).toMatchObject({ busy: false });
     expect(choose(entryAfter([watched, answeredAt(T + 1000, statusOf(null)), answeredAt(stoppedAt + 1, statusOf(null))]))).toMatchObject({ busy: false });
@@ -169,12 +170,28 @@ describe("the recorder's take", () => {
     expect(ends.map((entry) => frame({ upload: entry }))).toEqual(ends.map(() => ({ kind: "ended", assetId: ASSET, busy: false })));
     expect(frame({ upload: refused("not_found"), starting: true })).toEqual({ kind: "ended", assetId: ASSET, busy: true });
     // 6. Canceled, or no upload: R1 with the lesson's find, busy while a press is out or, once found, until a read since Stop answers.
-    expect(frame({ upload: canceled })).toEqual({ kind: "choose", find: FOUND, busy: false });
-    expect(frame({})).toEqual({ kind: "choose", find: FOUND, busy: false });
+    // pressing (TK's T12) joined each R1 on purpose: false wherever no press is out.
+    expect(frame({ upload: canceled })).toEqual({ kind: "choose", find: FOUND, busy: false, pressing: false });
+    expect(frame({})).toEqual({ kind: "choose", find: FOUND, busy: false, pressing: false });
     expect([frame({ starting: true }), frame({ fresh: false })].map((shown) => shown.kind === "choose" && shown.busy)).toEqual([true, true]);
     // Being found or not found isn't busy: its button is off for that reason instead.
-    expect([FINDING, MISSING].map((find) => frame({ find, fresh: false }))).toEqual([FINDING, MISSING].map((find) => ({ kind: "choose", find, busy: false })));
-    expect(frame({ find: MISSING, starting: true })).toEqual({ kind: "choose", find: MISSING, busy: true });
+    expect([FINDING, MISSING].map((find) => frame({ find, fresh: false }))).toEqual([FINDING, MISSING].map((find) => ({ kind: "choose", find, busy: false, pressing: false })));
+    expect(frame({ find: MISSING, starting: true })).toEqual({ kind: "choose", find: MISSING, busy: true, pressing: true });
+  });
+
+  it("R1 says whether a press is out, which the trim waits for (TK, D16); waiting for a read since Stop is no press", () => {
+    // Pressing is the press alone: its question or its create hasn't answered. The trim then waits, since the press read
+    // the trim as it started, and a change made meanwhile would never reach the upload.
+    const pressingOf = (over: Partial<TakeFrameInput>): readonly unknown[] => {
+      const shown = frame(over);
+      return shown.kind === "choose" ? [shown.busy, shown.pressing] : [shown.kind];
+    };
+    expect([{}, { starting: true }, { fresh: false }, { fresh: false, starting: true }].map(pressingOf)).toEqual([[false, false], [true, true], [true, false], [true, true]]);
+    // Whatever the lesson's find: being found, or not found, with a press out or none.
+    expect([FINDING, MISSING].flatMap((find) => [false, true].map((starting) => pressingOf({ find, starting, fresh: false }))))
+      .toEqual([[false, false], [true, true], [false, false], [true, true]]);
+    // Only R1 says it: a press out over another frame is that frame's busy, as before.
+    expect([frame({ starting: true, upload: refused("not_found") }), frame({ starting: true, upload: upload() })].map((shown) => "pressing" in shown)).toEqual([false, false]);
   });
 
   it("a stop on the connection, the server or a sign-out gives R4 with what the server holds; a locked stop stays the ended card", () => {
@@ -253,7 +270,8 @@ describe("the recorder's take", () => {
     // A sending or canceled upload is R2 or R1 with the take, whatever the flag or the read says.
     const holding = readAt(T, statusOf(pending()));
     expect(frame({ upload: upload(), lesson: holding, held: true })).toEqual({ kind: "uploading", upload: upload(), title: TITLES.title });
-    expect(frame({ upload: upload({ state: "canceled" }), lesson: holding, held: true })).toEqual({ kind: "choose", find: FOUND, busy: false });
+    // pressing (TK's T12) joined R1 on purpose: no press is out here.
+    expect(frame({ upload: upload({ state: "canceled" }), lesson: holding, held: true })).toEqual({ kind: "choose", find: FOUND, busy: false, pressing: false });
     expect([null, upload(), upload({ state: "canceled" })].map((entry) => takeUploaded({ upload: entry, lesson: holding, held: true }))).toEqual([false, false, false]);
     // What a read says of the take's upload: nothing until one sent since its run started has answered.
     const sides: ReadonlyArray<readonly [LessonEntry | null, ReturnType<typeof serverSide>]> = [

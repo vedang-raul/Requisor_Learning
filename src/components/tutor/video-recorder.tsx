@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Camera, CircleDot, Sparkles, Download, ExternalLink, Loader2, MonitorUp, Pause, Play, RotateCcw, Scissors, ScrollText, Square, Wand2, X, Youtube } from "lucide-react";
+import { ArrowLeft, Camera, CircleDot, Sparkles, Download, Loader2, MonitorUp, Pause, Play, RotateCcw, ScrollText, Square, X, Youtube } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { VideoEditStudio } from "@/components/tutor/video-edit-studio";
-import { VideoEditor, type EditorSource } from "@/components/tutor/video-editor";
-import { defaultScriptMinutes, followSpeech, lessonBriefKey, normalizeWord, parseScript, SCRIPT_MINUTES, type LessonBrief } from "@/lib/video/teleprompter";
+import { clock, formatBytes, RECORDER_CHANNEL, type Phase, type Recording, type RecorderMessage } from "@/components/tutor/recorder-shared";
+import { Teleprompter } from "@/components/tutor/recorder-teleprompter";
+import { defaultScriptMinutes, lessonBriefKey, SCRIPT_MINUTES, type LessonBrief } from "@/lib/video/teleprompter";
 import { lessonBrief } from "@/lib/courses/lesson-brief";
 import { cn } from "@/lib/utils";
 import { askConfirm } from "@/components/ui/confirm-dialog";
@@ -15,6 +15,7 @@ import { useSessionHold, watchSessionInput } from "@/lib/session/session-holds";
 import { browserLeaveTarget, useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
 import { firstScreenNote, TakePanel } from "@/components/tutor/take-panel";
+import { useTakeTrim } from "@/components/tutor/take-trim-state";
 import { warnWhile } from "@/lib/uploads/leave-warning";
 import { startTake } from "@/lib/uploads/start-take";
 import {
@@ -36,35 +37,24 @@ import { REPLACE_QUESTION } from "@/lib/uploads/upload-words";
  *
  * An optional teleprompter scrolls the tutor's script near the top of the
  * screen, close to the camera. When recording the screen it can instead float
- * in a small always-on-top window (see Teleprompter below).
+ * in a small always-on-top window (see Teleprompter).
  *
  * The recording is made and kept in the tutor's browser until it is used for
  * the lesson or downloaded. With lecture video off, nothing is uploaded unless
  * they choose the optional tidy-up, which sends it to the editing service (see
  * VideoEditStudio).
+ *
+ * Since 3.3-L10 the Record tab (RecordStudio) is in record-studio.tsx, the
+ * teleprompter in recorder-teleprompter.tsx, and what the three share in
+ * recorder-shared.ts.
  */
 
 type Mode = "camera" | "screen";
-type Phase = "idle" | "starting" | "ready" | "recording" | "paused" | "review";
-type Recording = { file: File; url: string; seconds: number };
-
-/** The recorder tab hands finished recordings back to the lesson wizard's tab over this channel. */
-const RECORDER_CHANNEL = "requisor-recorder";
-type RecorderMessage = { rid: string; file: File; seconds: number };
 
 /** MP4 where the browser can record it (plays everywhere); WebM otherwise. YouTube accepts both. */
 const MIME_CANDIDATES = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
 /** The recording is held in memory until it is downloaded, so nudge long sessions to wrap up. */
 const LONG_RECORDING_SECONDS = 30 * 60;
-
-function clock(seconds: number) {
-  const s = Math.max(0, Math.round(seconds));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h ? `${h}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`;
-}
-function formatBytes(bytes: number) {
-  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
-}
 
 function describeError(error: unknown, mode: Mode): string {
   const name = error instanceof DOMException ? error.name : "";
@@ -92,291 +82,6 @@ async function playable(stream: MediaStream): Promise<HTMLVideoElement> {
 
 type DocumentPictureInPicture = { requestWindow(options: { width: number; height: number }): Promise<Window> };
 const PROMPTER_SIZE = { width: 560, height: 320 };
-
-// The pop-out is a separate document without the app's stylesheet, so the teleprompter is styled inline.
-const GREEN = "#4ade80";
-const AMBER = "#fbbf24";
-const promptStyles = {
-  root: { display: "flex", flexDirection: "column", height: "100%", background: "#000", color: "#f5f5f5", fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif" },
-  bar: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, padding: "6px 8px", background: "#111214", borderBottom: "1px solid #232427", fontSize: 12 },
-  button: { border: "1px solid #303236", background: "#1c1d20", color: "#f5f5f5", borderRadius: 6, padding: "4px 9px", fontSize: 12, fontWeight: 500, cursor: "pointer", lineHeight: 1.3 },
-  go: { border: "1px solid " + GREEN, background: GREEN, color: "#052e16", borderRadius: 6, padding: "4px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", lineHeight: 1.3 },
-  stop: { border: "1px solid #dc2626", background: "#dc2626", color: "#fff", borderRadius: 6, padding: "4px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer", lineHeight: 1.3 },
-  speed: { color: "#8b8f98", fontSize: 11, minWidth: 46, textAlign: "center", fontVariantNumeric: "tabular-nums" },
-  status: { display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, fontVariantNumeric: "tabular-nums", marginRight: "auto" },
-} satisfies Record<string, CSSProperties>;
-
-/** How far down the script area the words being spoken are kept. */
-const FOCUS_LINE = 0.3;
-/** Words just ahead of the speaker stay readable; everything further on is blurred out. */
-const READ_AHEAD_WORDS = 12;
-
-type SpeechResults = { length: number; [index: number]: { isFinal: boolean; [index: number]: { transcript: string } } };
-type SpeechRecognizer = {
-  lang: string; continuous: boolean; interimResults: boolean;
-  onresult: ((event: { resultIndex: number; results: SpeechResults }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start(): void; stop(): void; abort(): void;
-};
-function speechRecognizer(): (new () => SpeechRecognizer) | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as { SpeechRecognition?: new () => SpeechRecognizer; webkitSpeechRecognition?: new () => SpeechRecognizer };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
-
-/**
- * The script as lyrics: words light up as the tutor says them, the next few
- * stay readable, and the rest is blurred out. With "Voice" on it listens and
- * follows the tutor's own pace (browser speech recognition); otherwise, or
- * where that isn't available, it moves at the chosen speed. Voice follow
- * starts on only when the page allows it. Clicking a word jumps to it.
- *
- * Shown either over the recorder's preview (compact) or in the pop-out window,
- * where it also carries the recording status and controls. Timed movement runs
- * on its own window's animation frames, because the app's tab is usually in
- * the background while a tutor presents from the pop-out.
- */
-export function Teleprompter({
-  win, script, phase, seconds, voiceFollowByDefault, onStart, onTogglePause, onStop, compact = false,
-}: {
-  win: Window; script: string; phase: Phase; seconds: number; compact?: boolean;
-  /** Whether voice follow starts on. The page decides; the tutor can still switch it with Voice. */
-  voiceFollowByDefault: boolean;
-  onStart: () => void; onTogglePause: () => void; onStop: () => void;
-}) {
-  const boxRef = useRef<HTMLDivElement>(null);
-  const [running, setRunning] = useState(false);
-  const [spoken, setSpokenState] = useState(0);
-  const spokenRef = useRef(0);
-  const [speed, setSpeed] = useState(3); // 1-15, for timed movement
-  const [fontSize, setFontSize] = useState(compact ? 22 : 30);
-  const [mirrored, setMirrored] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [canListen] = useState(() => speechRecognizer() !== null);
-  const [voice, setVoice] = useState(canListen && voiceFollowByDefault);
-  const [voiceNote, setVoiceNote] = useState<string | null>(null);
-
-  const { blocks, words } = useMemo(() => parseScript(script), [script]);
-  const normalized = useMemo(() => words.map(normalizeWord), [words]);
-
-  // Voice tracking keeps two positions: "confirmed" is where the recogniser has
-  // heard the tutor reach; "spoken" (what is lit) may run a few words ahead of
-  // it, because recognition always arrives a beat late.
-  const confirmedRef = useRef(0);
-  const heardTail = useRef<string[]>([]);
-  const jumpedAt = useRef(0);
-
-  function setSpoken(next: number) {
-    const clamped = Math.max(0, Math.min(words.length, next));
-    spokenRef.current = clamped;
-    setSpokenState(clamped);
-  }
-  /** The tutor moved the position themselves (clicked a word, Restart). */
-  function jumpTo(next: number) {
-    setSpoken(next);
-    confirmedRef.current = spokenRef.current;
-    heardTail.current = [];
-    jumpedAt.current = performance.now();
-  }
-
-  // The script moves with the recording: it starts, pauses and resumes together.
-  useEffect(() => { setRunning(phase === "recording"); }, [phase]);
-
-  // Voice: listen and move to wherever the tutor has got to.
-  useEffect(() => {
-    const Recognizer = speechRecognizer();
-    if (!running || !voice || !Recognizer) return;
-    let stopped = false;
-    let recognizer: SpeechRecognizer | null = null;
-    let lastHeardAt = 0;      // when speech last arrived
-    let lastConfirmedAt = 0;  // when the confirmed position last moved
-    let pace = 2.4;           // the tutor's speaking rate, words a second (learned as they go)
-    confirmedRef.current = Math.max(confirmedRef.current, 0);
-
-    const listen = () => {
-      if (stopped) return;
-      const rec = new Recognizer();
-      recognizer = rec;
-      rec.lang = navigator.language || "en-US";
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.onresult = (event) => {
-        const now = performance.now();
-        // Just after a manual jump, what's in the air still belongs to the old place.
-        if (now - jumpedAt.current < 1000) { heardTail.current = []; return; }
-        const interim: string[] = [];
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const heard = event.results[i][0].transcript.split(/\s+/).map(normalizeWord).filter(Boolean);
-          if (event.results[i].isFinal) heardTail.current = [...heardTail.current, ...heard].slice(-6);
-          else interim.push(...heard);
-        }
-        // The recogniser keeps revising its latest guess, so always work from
-        // the newest few words as a whole rather than word by word.
-        const tail = [...heardTail.current, ...interim].slice(-6);
-        if (!tail.length) return;
-        lastHeardAt = now;
-        const next = followSpeech(normalized, confirmedRef.current, tail);
-        if (next > confirmedRef.current) {
-          const elapsed = (now - lastConfirmedAt) / 1000;
-          if (lastConfirmedAt && elapsed > 0.15 && elapsed < 4) {
-            pace = Math.min(4.5, Math.max(1.2, pace * 0.7 + ((next - confirmedRef.current) / elapsed) * 0.3));
-          }
-          lastConfirmedAt = now;
-          confirmedRef.current = next;
-          if (next > spokenRef.current) setSpoken(next);
-        }
-      };
-      rec.onerror = (event) => {
-        if (event.error === "not-allowed" || event.error === "service-not-allowed" || event.error === "audio-capture") {
-          stopped = true;
-          setVoice(false);
-          setVoiceNote("Voice follow isn't available here, so the script moves at the set speed.");
-        }
-      };
-      // The browser ends a session after a pause in speech; pick straight back up while recording.
-      rec.onend = () => { if (!stopped) win.setTimeout(listen, 60); };
-      try { rec.start(); } catch { /* already started */ }
-    };
-    listen();
-
-    // Recognition reports each word a beat after it is said. While the tutor
-    // is clearly still talking, carry on at their pace for a few words past
-    // the last confirmed one, so the lit words keep up with the voice instead
-    // of trailing it. It never runs far ahead, and waits when they stop.
-    const LEAD_WORDS = 4;
-    let frame = 0;
-    const keepUp = () => {
-      const now = performance.now();
-      if (lastConfirmedAt && now - lastHeardAt < 1300) {
-        const lead = Math.min(LEAD_WORDS, Math.floor(((now - lastConfirmedAt) / 1000) * pace));
-        const target = Math.min(words.length, confirmedRef.current + lead);
-        if (target > spokenRef.current) setSpoken(target);
-      }
-      frame = win.requestAnimationFrame(keepUp);
-    };
-    frame = win.requestAnimationFrame(keepUp);
-
-    return () => { stopped = true; win.cancelAnimationFrame(frame); try { recognizer?.abort(); } catch { /* not running */ } };
-    // setSpoken only touches refs and state setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, voice, normalized, win, words.length]);
-
-  // No voice: move on at the chosen speed (speed 3 is a relaxed speaking pace).
-  useEffect(() => {
-    if (!running || (voice && canListen)) return;
-    const wordsPerSecond = 0.6 + speed * 0.4;
-    let frame = 0;
-    let last = 0;
-    let carried = 0;
-    const step = (now: number) => {
-      if (last) {
-        carried += ((now - last) / 1000) * wordsPerSecond;
-        if (carried >= 1) { const whole = Math.floor(carried); carried -= whole; setSpoken(spokenRef.current + whole); }
-      }
-      last = now;
-      frame = win.requestAnimationFrame(step);
-    };
-    frame = win.requestAnimationFrame(step);
-    return () => win.cancelAnimationFrame(frame);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running, voice, canListen, speed, win, words.length]);
-
-  // Keep the word being spoken at the focus line.
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
-    const current = box.querySelector<HTMLElement>('[data-word="' + Math.min(spoken, Math.max(0, words.length - 1)) + '"]');
-    if (!current) return;
-    const top = current.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-    box.scrollTo({ top: Math.max(0, top - box.clientHeight * FOCUS_LINE), behavior: "smooth" });
-  }, [spoken, fontSize, words.length]);
-
-  async function copyText() {
-    try {
-      await win.navigator.clipboard.writeText(script);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch { /* clipboard unavailable: nothing to do */ }
-  }
-
-  /** Said: bright. About to be said: readable. Later: blurred out. */
-  const wordStyle = (index: number): CSSProperties => {
-    const base: CSSProperties = { transition: "opacity 0.45s ease, filter 0.45s ease, color 0.45s ease", cursor: "pointer" };
-    if (index < spoken) return { ...base, opacity: 1, filter: "none", color: "#ffffff" };
-    if (index < spoken + READ_AHEAD_WORDS) return { ...base, opacity: 0.62, filter: "blur(0.4px)", color: "#e5e7eb" };
-    return { ...base, opacity: 0.3, filter: "blur(2.6px)", color: "#d4d4d8" };
-  };
-  /** Headings and notes come into focus together with the words that follow them. */
-  const markStyle = (at: number): CSSProperties =>
-    at <= spoken + READ_AHEAD_WORDS ? { opacity: at < spoken ? 0.55 : 1, filter: "none", transition: "opacity 0.45s ease, filter 0.45s ease" }
-      : { opacity: 0.35, filter: "blur(2px)", transition: "opacity 0.45s ease, filter 0.45s ease" };
-
-  const hasScript = blocks.length > 0;
-  const recordingNow = phase === "recording" || phase === "paused";
-  const small = Math.max(11, Math.round(fontSize * 0.46));
-  const timed = !(voice && canListen);
-  return (
-    <div style={promptStyles.root}>
-      <div style={promptStyles.bar}>
-        {!compact && (
-          <span style={promptStyles.status} role="status">
-            <span style={{ width: 8, height: 8, borderRadius: 999, background: phase === "recording" ? "#ef4444" : phase === "paused" ? "#f59e0b" : "#6b7280" }} />
-            {phase === "recording" ? "Recording" : phase === "paused" ? "Paused" : "Ready"} · {clock(seconds)}
-          </span>
-        )}
-        {!compact && phase === "ready" && <button type="button" style={promptStyles.stop} onClick={onStart}>Start recording</button>}
-        {!compact && recordingNow && <button type="button" style={promptStyles.button} onClick={onTogglePause}>{phase === "paused" ? "Resume" : "Pause"}</button>}
-        {!compact && recordingNow && <button type="button" style={promptStyles.stop} onClick={onStop}>Stop</button>}
-        {hasScript && (
-          <>
-            <button type="button" style={{ ...promptStyles.go, marginLeft: compact ? 0 : 8 }} aria-label={running ? "Pause the script" : "Start the script"} onClick={() => setRunning((on) => !on)}>{running ? "Pause" : "Start"}</button>
-            {canListen && (
-              <button
-                type="button" aria-pressed={!timed} title="Follow my voice: words light up as you say them"
-                style={{ ...promptStyles.button, ...(!timed ? { borderColor: GREEN, color: GREEN } : {}) }}
-                onClick={() => { setVoiceNote(null); setVoice((on) => !on); }}
-              >Voice</button>
-            )}
-            <button type="button" style={{ ...promptStyles.button, opacity: timed ? 1 : 0.4 }} disabled={!timed} aria-label="Slower" onClick={() => setSpeed((v) => Math.max(1, v - 1))}>−</button>
-            <span style={{ ...promptStyles.speed, opacity: timed ? 1 : 0.4 }}>Speed {speed}</span>
-            <button type="button" style={{ ...promptStyles.button, opacity: timed ? 1 : 0.4 }} disabled={!timed} aria-label="Faster" onClick={() => setSpeed((v) => Math.min(15, v + 1))}>+</button>
-            <button type="button" style={promptStyles.button} aria-label="Smaller text" onClick={() => setFontSize((v) => Math.max(14, v - 2))}>A−</button>
-            <button type="button" style={promptStyles.button} aria-label="Larger text" onClick={() => setFontSize((v) => Math.min(64, v + 2))}>A+</button>
-            <button type="button" style={promptStyles.button} onClick={() => jumpTo(0)}>Restart</button>
-            <button type="button" style={{ ...promptStyles.button, ...(mirrored ? { borderColor: GREEN, color: GREEN } : {}) }} aria-pressed={mirrored} onClick={() => setMirrored((on) => !on)}>Mirror</button>
-            <button type="button" style={promptStyles.button} onClick={() => void copyText()}>{copied ? "Copied" : "Copy text"}</button>
-          </>
-        )}
-      </div>
-      {voiceNote && <p role="status" style={{ margin: 0, padding: "4px 10px", fontSize: 11, color: AMBER, background: "#111214" }}>{voiceNote}</p>}
-      <div ref={boxRef} style={{ position: "relative", flex: 1, minHeight: 0, overflowY: "auto", scrollbarWidth: "none", containerType: "size" }}>
-        {hasScript ? (
-          // Space above starts the first line at the focus line; space below lets the last line reach it.
-          <div style={{ maxWidth: 760, margin: "0 auto", padding: "0 24px", paddingTop: FOCUS_LINE * 100 + "cqh", paddingBottom: "100cqh", transform: mirrored ? "scaleX(-1)" : undefined }}>
-            {blocks.map((block, i) => block.kind === "heading" ? (
-              <p key={i} style={{ margin: "18px 0 6px", fontSize: small, fontWeight: 700, color: GREEN, ...markStyle(block.at) }}>
-                {block.text}{block.time && <span style={{ marginLeft: 10, fontWeight: 500, color: "#6b7280", fontVariantNumeric: "tabular-nums" }}>{block.time}</span>}
-              </p>
-            ) : block.kind === "cue" ? (
-              <p key={i} style={{ margin: "10px 0", paddingLeft: 12, borderLeft: "2px solid " + AMBER, fontSize: small, fontStyle: "italic", color: AMBER, ...markStyle(block.at) }}>{block.text}</p>
-            ) : (
-              <p key={i} style={{ margin: "0 0 14px", fontSize, lineHeight: 1.5, fontWeight: 500, letterSpacing: "0.005em" }}>
-                {block.words.map((word, j) => (
-                  <span key={j} data-word={block.at + j} style={wordStyle(block.at + j)} onClick={() => jumpTo(block.at + j)}>{word}{" "}</span>
-                ))}
-              </p>
-            ))}
-          </div>
-        ) : (
-          <p style={{ margin: 0, padding: "16px", fontSize: 13, color: "#8b8f98", textAlign: "center" }}>
-            No script. Add one in the recorder before you start if you want a teleprompter; this window still works as your recording controls.
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export function VideoRecorder({
   lessonTitle, sessionId, lessonId, voiceFollowByDefault,
@@ -418,6 +123,9 @@ export function VideoRecorder({
   const [starting, setStarting] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [briefYoutube, setBriefYoutube] = useState(false);
+  // R1's trim of the take (board row TK): beside the take, keyed by its URL, never inside recording, whose effect below
+  // revokes the URL on any change of it (the TK design's D8). The press reads it from the hook's ref at once (D9).
+  const takeTrim = useTakeTrim(recording, lectureVideo);
   // Set on every mount, as Strict Mode mounts twice in development; a press that answers after the tab closed changes nothing.
   const mountedRef = useRef(false);
   useEffect(() => {
@@ -746,7 +454,7 @@ export function VideoRecorder({
     if (uploads === null || recording === null || lectureVideo === null || starting) return;
     setTakeState(takePressed);
     setStarting(true);
-    const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });
+    const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start, trim: takeTrim?.wire() ?? null });
     if (outcome.kind === "closed") return;
     setStarting(false);
     setTakeState((current) => takeAfter(current, outcome));
@@ -926,7 +634,7 @@ export function VideoRecorder({
           now={now} refusal={takeState.refusal}
           onUse={putTake} onUseInstead={(otherAssetId) => void sendTake(otherAssetId, null)} onKeepOther={() => setTakeState(NO_TAKE)}
           onTryAgain={tryAgain} onBack={backToLesson} onRecordAgain={recordAgain} onClose={closeTab}
-          onRetry={retryTake} onCancelUpload={cancelTake} discarding={discarding} cancelRefusal={takeState.cancelRefusal}
+          onRetry={retryTake} onCancelUpload={cancelTake} discarding={discarding} cancelRefusal={takeState.cancelRefusal} trim={takeTrim}
         />
       )}
 
@@ -955,153 +663,6 @@ export function VideoRecorder({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/** The recorder's link as the launcher writes it: where it goes, and what tells the wizard it was opened. */
-export type RecorderLink = { readonly href: string; readonly onOpen: (() => void) | undefined };
-
-/**
- * The wizard's Record tab: opens the recorder in its own tab, and offers the optional tidy-up for what comes back. With
- * lecture video on, the wizard hands it the lesson's id: the link names the lesson, opening it tells the wizard, and the
- * YouTube steps go, as the take uploads from the recorder's tab (plan task 3.3a). The wizard also hands it a box for the
- * lesson's recording, which it draws in the launcher's place (plan task 3.3b).
- */
-export function RecordStudio({
-  lessonTitle, courseSlug, jobId, onJobChange, onReadyToLink, onVideoPosted, lessonDescription = "", lessonSection = "", lessonMinutes = null, courseTitle = "", aiNote = "",
-  lessonId, savedYoutube, onOpen, box,
-}: {
-  lessonTitle: string;
-  courseSlug: string;
-  /** Step 1 of the wizard, passed on so the recorder can draft a teleprompter script from it. */
-  lessonDescription?: string;
-  lessonSection?: string;
-  lessonMinutes?: number | null;
-  courseTitle?: string;
-  /** The wizard's note for the AI, which starts the recorder's script note. */
-  aiNote?: string;
-  /** A tidy-up job in progress; kept by the wizard so returning to this step resumes it. */
-  jobId: number | null;
-  onJobChange: (id: number | null) => void;
-  onReadyToLink: () => void;
-  onVideoPosted: (videoId: string) => void;
-  /** The wizard's lesson id, with lecture video on and uploads allowed: the recorder uploads its take into it. */
-  lessonId?: string;
-  /** The lesson as saved has a YouTube video, so the recorder asks U6 m before a take replaces it. */
-  savedYoutube?: boolean;
-  /** Called as the recorder opens from its link, so the wizard can save a never-saved lesson as a draft meanwhile. */
-  onOpen?: () => void;
-  /** What to draw in the launcher's place, given the recorder's link. Null or undefined leaves the launcher; anything else takes its place, so false or "" would leave it bare. It runs after a return, so it calls no hooks. */
-  box?: (link: RecorderLink) => ReactNode;
-}) {
-  // Links this tab to the recorder tab it opens.
-  const [sessionId] = useState(() => Math.random().toString(36).slice(2) + Date.now().toString(36));
-  const [received, setReceived] = useState<Recording | null>(null);
-  // null = launcher. Otherwise the tidy-up panel, optionally seeded with a recording.
-  const [tidy, setTidy] = useState<{ file: File | null; seconds: number | null } | null>(jobId ? { file: null, seconds: null } : null);
-  // The editor (trim, cuts, titles) covers the page while it is open.
-  const [editing, setEditing] = useState<EditorSource | null>(null);
-  // Tidy-up needs the editing service; where it isn't available, the buttons for it are left out.
-  const [tidyAvailable, setTidyAvailable] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/tutor/video-edits")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { config?: { configured?: boolean; demo?: boolean } } | null) => { if (!cancelled) setTidyAvailable(Boolean(data?.config?.configured || data?.config?.demo)); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, []);
-  const editor = editing ? <VideoEditor source={editing} onClose={() => setEditing(null)} /> : null;
-
-  useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(RECORDER_CHANNEL);
-    channel.onmessage = (event: MessageEvent<RecorderMessage>) => {
-      const data = event.data;
-      if (!data || data.rid !== sessionId || !(data.file instanceof Blob)) return;
-      setReceived({ file: data.file, url: URL.createObjectURL(data.file), seconds: Number(data.seconds) || 0 });
-    };
-    return () => channel.close();
-  }, [sessionId]);
-  useEffect(() => () => { if (received) URL.revokeObjectURL(received.url); }, [received]);
-
-  // The recorder opens in another tab; leave it the lesson's details (same browser only, nothing is sent anywhere).
-  useEffect(() => {
-    const brief: LessonBrief = { title: lessonTitle.trim(), description: lessonDescription.trim(), courseTitle: courseTitle.trim(), section: lessonSection.trim(), lessonMinutes, notes: aiNote.trim(), savedYoutube: savedYoutube === true };
-    try { window.localStorage.setItem(lessonBriefKey(sessionId), JSON.stringify(brief)); } catch { /* storage unavailable: the recorder falls back to the title */ }
-  }, [sessionId, lessonTitle, lessonDescription, lessonSection, lessonMinutes, courseTitle, aiNote, savedYoutube]);
-  useEffect(() => () => { try { window.localStorage.removeItem(lessonBriefKey(sessionId)); } catch { /* nothing to clear */ } }, [sessionId]);
-
-  // With lecture video on, the link names the lesson, for the recorder to find and upload its take into.
-  const lessonParam = lessonId === undefined ? "" : `&lesson=${encodeURIComponent(lessonId)}`;
-  const recorderHref = `/app/tutor/record/?rid=${sessionId}&title=${encodeURIComponent(lessonTitle.trim().slice(0, 120))}${lessonParam}`;
-
-  if (tidy) {
-    return (
-      <div className="space-y-3">
-        <button type="button" onClick={() => setTidy(null)} className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
-          <ArrowLeft className="h-3.5 w-3.5" />Back to recording
-        </button>
-        <VideoEditStudio
-          lessonTitle={lessonTitle} courseSlug={courseSlug} jobId={jobId} onJobChange={onJobChange}
-          onReadyToLink={onReadyToLink} onVideoPosted={onVideoPosted}
-          presetFile={tidy.file} presetSeconds={tidy.seconds}
-          onEdit={(video) => setEditing({ ...video, title: lessonTitle })}
-        />
-        {editor}
-      </div>
-    );
-  }
-
-  // The lesson's recording, the tab's off state or its card, when the wizard hands a box over: after every hook above.
-  const shown = box === undefined ? null : box({ href: recorderHref, onOpen });
-
-  return (
-    <div className="space-y-3">
-      {shown ?? (
-        <div className="space-y-3 rounded-xl border border-border bg-white p-4">
-          <p className="text-sm text-zinc-600">
-            Record your lesson in a full-screen recorder that opens in a new tab: just you on camera, or your screen with you in a corner bubble.
-            You can add a teleprompter script there too, or have AI draft one from this lesson&apos;s title and description.
-          </p>
-          <a
-            href={recorderHref} target="_blank" rel="opener" onClick={onOpen}
-            className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary/90"
-          >
-            <Camera className="h-4 w-4" />{received ? "Record again" : "Open the recorder"}<ExternalLink className="h-3.5 w-3.5 opacity-80" />
-          </a>
-          {lessonId === undefined && (
-            <>
-              <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-600">
-                <li>Record, then download the video from the recorder.</li>
-                <li>Upload it to your YouTube channel (public or unlisted).</li>
-                <li>Come back here and paste its YouTube link.</li>
-              </ol>
-              <Button type="button" size="sm" variant="outline" onClick={onReadyToLink}><Youtube className="h-4 w-4" />Paste the YouTube link</Button>
-            </>
-          )}
-        </div>
-      )}
-
-      {received && (
-        <div role="status" className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-          <p className="font-semibold">Recording received <span className="font-normal">· {clock(received.seconds)} · {formatBytes(received.file.size)}</span></p>
-          <div className="flex flex-wrap items-center gap-2">
-            <a href={received.url} download={received.file.name} className="focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 text-xs font-medium text-emerald-900 hover:bg-emerald-100"><Download className="h-3.5 w-3.5" />Download</a>
-            {tidyAvailable && <Button type="button" size="sm" variant="outline" onClick={() => setTidy({ file: received.file, seconds: received.seconds })}><Wand2 className="h-3.5 w-3.5" />Tidy it up first (optional)</Button>}
-            <Button type="button" size="sm" variant="outline" onClick={() => setEditing({ file: received.file, title: lessonTitle })}><Scissors className="h-3.5 w-3.5" />Trim &amp; add titles</Button>
-            <span className="w-full text-xs">{tidyAvailable ? "Tidy-up cleans the audio and cuts long pauses. Trim & add titles opens a simple editor; you can do it after tidy-up too." : "Trim & add titles opens a simple editor: trim the ends, cut pauses, add a title card and captions."}</span>
-          </div>
-        </div>
-      )}
-
-      {tidyAvailable && <p className="text-xs text-zinc-500">
-        Already have a video file?{" "}
-        <button type="button" onClick={() => setTidy({ file: null, seconds: null })} className="font-medium text-primary hover:underline">Tidy it up</button>
-        {" "}(cut long pauses, even out the audio) before uploading to YouTube.
-      </p>}
-      {editor}
     </div>
   );
 }

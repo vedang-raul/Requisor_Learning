@@ -160,13 +160,16 @@ function newRenderKey(settings: MediaSettings): { readonly renderId: string; rea
 /**
  * The new render, the transaction, then the render's job once it has committed (P15). The retry's
  * daily count, every render of the asset, answers as the app's limiter does, with the wait until a
- * render is free.
+ * render is free. A trimmed take's failed first version is made again from the span it stored, which
+ * the transaction holds to today's cap, and its job clips to it (the TK design's T7).
  */
 async function startRetry(settings: MediaSettings, access: RequestAccess, assetId: string): Promise<Response> {
   const { renderId, contentKey, contentKeyWrapped } = newRenderKey(settings);
-  const result = await retryRender(assetId, { renderId, contentKeyWrapped, userId: access.userId });
+  const capSeconds = settings.media.maxDurationSeconds;
+  const result = await retryRender(assetId, { renderId, contentKeyWrapped, userId: access.userId, capSeconds });
   if (!result.ok) return result.refused === "quota" ? rateLimitResponse(result.retryAfterMs, { json: true }) : refused(result.refused);
-  return jobAnswer(await startRenderJob(settings.media, { assetId, renderId, sourceKey: result.sourceKey, contentKey }, ROUTE));
+  const job = { assetId, renderId, sourceKey: result.sourceKey, contentKey };
+  return jobAnswer(await startRenderJob(settings.media, result.kept === null ? job : { ...job, kept: [result.kept] }, ROUTE));
 }
 
 /**

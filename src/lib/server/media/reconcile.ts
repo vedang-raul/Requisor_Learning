@@ -1,10 +1,13 @@
 // The render reconcile (build 2.6a; plan task 2.6; pre-flight C36 to C40, K4b, K4d, K6a, K6c and
 // K6d; ARCHITECTURE.md 8.3). Dev gets no job event, so the lesson status read (2.6b) runs this for
-// the pending upload's newest render or the live video's new version (E3). A render queued 10
-// minutes with no job id fails under its claim. A submitted render asks GetJob once per 15-second
-// claim, at most twice a second app-wide. COMPLETE checks the outputs, then completeRender makes
-// the asset ready on it. An output over the cap deletes the outputs; only an asset with no current
-// render also loses its original and is rejected. ERROR and CANCELED fail the render with fixed
+// the pending upload's newest render, the live video's new version (E3), or a trimmed take's
+// full-length copy (the TK design's T10), whose ingest picks no poster, as it writes none. A render
+// queued 10 minutes with no job id fails under its claim. A submitted render asks GetJob once per
+// 15-second claim, at most twice a second app-wide. COMPLETE checks the outputs, then completeRender
+// makes the asset ready on it, or stores the copy, a transcode completing on the ready asset,
+// without moving it (go-live.ts, the TK design's T9). An output over the cap deletes the outputs;
+// only an asset with no current render also loses its original and is rejected, so an over-cap
+// copy fails alone, as an edit does. ERROR and CANCELED fail the render with fixed
 // text. No transaction is open during an AWS call (P15). MEDIA_MAX_DURATION_SECONDS is read at
 // check time, so it must not change while jobs run: lowered, it rejects (and deletes) a new upload
 // over it whose job started under the old cap; raised, it passes a video cut 1 second past that.
@@ -45,6 +48,11 @@ export type ReconcileTarget = {
   readonly queuedTooLong: boolean;
   /** The asset's original, which an output over the cap deletes when it rejects the asset (K4b). */
   readonly sourceKey: string;
+  /**
+   * True for a trimmed take's full-length copy (the TK design's T10): it writes the 360p rung and the M4A alone, so its
+   * ingest picks no poster. Left out for every other render.
+   */
+  readonly copy?: true;
 };
 
 /** changed: the render, and its asset with it, moved on, so the caller reads them again. */
@@ -117,7 +125,9 @@ function checkedTarget(cfg: MediaConfig, value: unknown): ReconcileTarget {
   if (!isFlag(claimable)) throw new TypeError("target.claimable must be true or false");
   if (!isFlag(queuedTooLong)) throw new TypeError("target.queuedTooLong must be true or false");
   if (!isOriginalOf(cfg, assetId, sourceKey)) throw new TypeError("target.sourceKey must be the asset's original under the settings' key prefix");
-  return Object.freeze({ assetId, renderId, status, jobId, claimable, queuedTooLong, sourceKey });
+  if (fields.copy !== undefined && fields.copy !== true) throw new TypeError("target.copy must be true or left out");
+  const render = { assetId, renderId, status, jobId, claimable, queuedTooLong, sourceKey };
+  return Object.freeze(fields.copy === true ? { ...render, copy: true } : render);
 }
 
 /**
@@ -221,6 +231,15 @@ async function awsCall<T>(step: AwsStep, call: () => Promise<T>): Promise<T | ty
   }
 }
 
+// The render's poster: the frame pickPosterKey picks, or for a full-length copy, which writes no
+// posters (lecture-v1's copy, the TK design's T5), none, with nothing listed and nothing logged.
+async function posterOf(cfg: MediaConfig, s3: S3Sender, render: ReconcileTarget, posterPrefix: string): Promise<string | null> {
+  if (render.copy === true) return null;
+  const posterKey = await pickPosterKey(cfg, s3, posterPrefix);
+  if (posterKey === null) log("warn", "media_poster_missing");
+  return posterKey;
+}
+
 // K6c: every key comes from the job's own Destinations (lectureV1Outputs) or from the master's
 // checked URIs, never from GetJob. Renditions are read and checked one at a time, in the master's
 // order, and stored by the bare names the master gives them, as the playlist route asks for them.
@@ -236,8 +255,7 @@ async function readOutputs(cfg: MediaConfig, s3: S3Sender, render: ReconcileTarg
     checkedPlaylist("rendition", () => listSegmentKeys(text, prefix));
     texts = [...texts, [uri, text]];
   }
-  const posterKey = await pickPosterKey(cfg, s3, outputs.posterPrefix);
-  if (posterKey === null) log("warn", "media_poster_missing");
+  const posterKey = await posterOf(cfg, s3, render, outputs.posterPrefix);
   if (!(await deliveryObjectExists(cfg, s3, outputs.audioKey))) log("warn", "media_audio_missing");
   return {
     assetId, renderId, masterPlaylist, mediaPlaylists: Object.fromEntries(texts), renditions: renditions.map(({ uri }) => uri), durationMs, posterKey,

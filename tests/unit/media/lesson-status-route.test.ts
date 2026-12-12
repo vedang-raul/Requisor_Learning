@@ -24,14 +24,18 @@ import { CAPTION_FILE, captionRow } from "./fixtures/captions";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  CAPTIONS, KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, MANAGE_ASSET, NO_PENDING, NO_RENDER, OWNED, STATE, accountKey,
-  allSteps, newVersionRow, paramsFor, reads, routeSteps, stateRow, statusRequest,
+  CAPTIONS, COPY_JOB_CREATED, COPY_SQL, CREATE_JOB, KEPT, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, LIVE_SOURCE_KEY, MANAGE_ASSET, NO_PENDING,
+  NO_RENDER, OWNED, QUEUE_COPY, STATE, accountKey, allSteps, copyAnswers, copyCounts, copyRow, newVersionRow, paramsFor, reads, readsAround,
+  routeSteps, stateRow, statusRequest, trimmedLiveRow, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
-import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, getJobReply, paramsOf, setUp, type ClientOptionsHolder } from "./fixtures/reconcile";
+import {
+  ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, completeJob, getJobReply, outputReplies, paramsOf, setUp, type ClientOptionsHolder, type Run,
+} from "./fixtures/reconcile";
 import { CREATED, LIVE_ASSET, OTHER_RENDER, OWNER, poolQuery, resetPool, type Answers, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
+import { readLessonStatus } from "@/lib/uploads/lesson-status";
 
 const mockClientOptions: ClientOptionsHolder = { current: {} };
 jest.mock("@/lib/media/s3-client", () => {
@@ -189,9 +193,10 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
       expect([response.status, response.headers.get("Cache-Control")]).toEqual([200, NO_STORE]);
       expect(await response.json()).toEqual({
         lesson: { title: "Week 1", courseTitle: "Intro" },
+        // editWaits added on purpose (the TK design's T10): false, as a first version is its own full-length copy.
         live: {
           status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-          edited: false, canEdit: true, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+          edited: false, canEdit: true, editWaits: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
         },
         pending: {
           assetId: ASSET_ID, status: "processing", renderStatus: "submitted", error: null, source: "file", fileName: "lecture.mp4",
@@ -216,9 +221,11 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     const body = JSON.parse(text) as Body;
     expect(Object.keys(body)).toEqual(["lesson", "live", "pending"]);
     expect(Object.keys(body.lesson)).toEqual(["title", "courseTitle"]);
+    // editWaits added on purpose (the TK design's T10): whether Edit video waits for the full-length copy, a boolean
+    // the server works out. The copy's render, its job and its status stay server-only, as the hidden values below show.
     expect(Object.keys(body.live ?? {})).toEqual([
-      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "captions", "captionLengthMs", "canChangeCaptions",
-      "autoCaptions",
+      "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "editWaits", "captions", "captionLengthMs",
+      "canChangeCaptions", "autoCaptions",
     ]);
     expect(Object.keys(Object(body.live?.newVersion))).toEqual(["renderStatus", "keptMs", "createdAt"]);
     expect((body.live?.captions as readonly object[]).map((entry) => Object.keys(entry))).toEqual([
@@ -229,6 +236,8 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
     ]);
     const hiddenKeys = [
       "ownerUserId", "renderId", "jobId", "errorCode", "claimable", "queuedTooLong", "sourceKey", "job_error", '"kept"', "startMs", "endMs",
+      // The copy's server-only fields (the TK design's T10).
+      "hasCopy", "copyStatus",
       // Quoted, as "uploadedBytes" is a pending key the browser does get.
       "fileId", "file_id", "uploaded_by", '"uploadedBy"',
     ];
@@ -347,5 +356,105 @@ describe("GET /api/media/lessons/<lessonId>/: the renders a read leaves alone", 
       expect(routeSteps(run)).toEqual(READ_ONLY);
       expect(run.requests).toEqual([]);
     }
+  });
+});
+
+// The TK design's T10: a take the recorder trimmed goes live on an edit render with no full-length copy. The read
+// that makes it live queues the copy, once the render reconcile is done and before the answer, and every read says
+// whether Edit video waits for it. copy-render.test.ts and copy-jobs.test.ts cover the queue and the job themselves.
+describe("GET /api/media/lessons/<lessonId>/: a trimmed take's full-length copy", () => {
+  /** The trimmed take pending, its first version, an edit, submitted with its claim free; no live video yet. */
+  const pendingTake = (): Row => stateRow({
+    live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, pending_source: "recording", pending_file_name: "take 2.webm",
+  });
+  /** The trimmed take live, with its copy submitted and checked in the last 15 seconds, as a read just after the queue finds it. */
+  const copyMade = (): Row => copyRow({ live_current_render_id: RENDER_ID, live_render_id: OTHER_RENDER_ID, live_render_claimable: false });
+  const copySteps = (run: Run): readonly string[] => routeSteps(run).filter((step) => step.startsWith("COPY_") || step === CREATE_JOB);
+  const ROLLED_BACK = ["BEGIN", "COPY_LESSON", "COPY_ASSET", "COPY_COUNTS", "ROLLBACK"];
+
+  it("queues the copy on the read whose reconcile made the trimmed take live, after it reads again; the next read only reports it", async () => {
+    let attached = false;
+    let queued = false;
+    const run = setUp(mockClientOptions, [completeJob(), ...outputReplies(), COPY_JOB_CREATED], {
+      claims: [true, true],
+      answers: [
+        ...copyAnswers(),
+        [SQL.attach, () => { attached = true; return []; }],
+        [COPY_SQL.insert, () => { queued = true; return []; }],
+        [STATE, () => [queued ? copyMade() : attached ? trimmedLiveRow() : pendingTake()]],
+      ],
+    });
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect((await bodyOf(response)).live).toMatchObject({ assetId: ASSET_ID, durationMs: 747_000, edited: true, editWaits: true, newVersion: null });
+    const steps = routeSteps(run);
+    expect(steps.slice(steps.lastIndexOf("STATE"))).toEqual(["STATE", ...QUEUE_COPY]);
+    // A transcode with no edit, queued, and its render row in the owner's name after go-live's attach row.
+    expect(run.client.calls.find((call) => call.sql.includes(COPY_SQL.insert))?.params.slice(1, 5)).toEqual([ASSET_ID, "transcode", null, "queued"]);
+    const audits = run.client.calls.filter((call) => call.sql.includes(SQL.audit)).map((call) => call.params[1]);
+    expect(audits).toEqual([["attach"], ["render"]]);
+    // The copy's own job: the 360p rung and the M4A, with no posters (T5).
+    const sent = run.requests.at(-1)?.body ?? "";
+    expect([sent.includes('"nameModifier":"_360p"'), sent.includes('"nameModifier":"_720p"'), sent.includes("Posters")]).toEqual([true, false, false]);
+    await get();
+    expect(copySteps(run)).toEqual(["COPY_LESSON", "COPY_ASSET", "COPY_COUNTS", "COPY_INSERT", CREATE_JOB]);
+    expect(routeSteps(run).slice(-READ_ONLY.length)).toEqual(READ_ONLY);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("makes a file's first version live with no copy step: that transcode is its copy, so Edit video doesn't wait", async () => {
+    const run = setUp(mockClientOptions, [completeJob(), ...outputReplies()], { answers: readsAround(SQL.attach, stateRow(), wentLiveRow()) });
+    expect((await bodyOf(await get())).live).toMatchObject({ assetId: ASSET_ID, editWaits: false });
+    expect([copySteps(run), routeSteps(run).slice(-2)]).toEqual([[], ["COMMIT", "STATE"]]);
+  });
+
+  it.each<readonly [string, Row, boolean]>([
+    ["a trimmed take while its copy is made", copyMade(), true],
+    ["a trimmed take once its copy is made", copyRow({ live_render_status: "complete", live_has_copy: true, live_render_claimable: false }), false],
+    ["a file's first version, its own copy", stateRow(NO_PENDING), false],
+    ["a trimmed take that isn't ready", copyRow({ live_status: "quarantined", live_render_claimable: false }), false],
+    ["a live video with no current render", copyRow({ live_current_render_id: null, live_current_kind: null, live_render_claimable: false }), false],
+  ])("says whether Edit video waits for the copy, with a read that queues nothing: %s", async (_label, row, editWaits) => {
+    const run = withState(row);
+    const response = await get();
+    const body = await bodyOf(response);
+    expect([response.status, body.live?.editWaits]).toEqual([200, editWaits]);
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+    // The browser's reader on the route's real answer (the TK design's T13): it keeps editWaits only as true, which the
+    // Record and Upload video tabs draw. If this fails, the route and the reader disagree; the reader must not be loosened.
+    const live = readLessonStatus(body)?.live;
+    expect([live === null || live === undefined, live?.editWaits]).toEqual([false, editWaits ? true : undefined]);
+  });
+
+  it.each<readonly [string, Row]>([
+    ["its copy is queued", copyRow({ live_render_status: "queued", live_render_job_id: null, live_render_claimable: false })],
+    ["its copy is submitted", copyMade()],
+    ["a new version is queued", trimmedLiveRow({
+      live_render_id: OTHER_RENDER_ID, live_render_status: "queued", live_render_job_id: null, live_render_edit: { kept: KEPT },
+    })],
+  ])("queues no copy while a render of the trimmed take is queued or submitted: %s", async (_label, row) => {
+    const run = withState(row, copyAnswers());
+    await get();
+    expect(routeSteps(run)).toEqual(READ_ONLY);
+  });
+
+  it("asks again for a copy that failed, and the queue's refusal writes nothing and sends nothing until the wait is over", async () => {
+    const failed = copyMade();
+    const run = withState({ ...failed, live_render_status: "error" }, copyAnswers(copyCounts({ copies_today: "1", copies_lately: "1" })));
+    const response = await get();
+    expect([response.status, (await bodyOf(response)).live?.editWaits]).toEqual([200, true]);
+    expect(routeSteps(run)).toEqual([...READ_ONLY, ...ROLLED_BACK]);
+    expect([run.requests, output.lines()]).toEqual([[], []]);
+  });
+
+  it.each<readonly [string, Answers, string]>([
+    ["the database failing", [[COPY_SQL.counts, new Error("connection to db.internal:5432 reset")]], "Error"],
+    ["a damaged count", copyAnswers(copyCounts({ copies: "lots" })), "TypeError"],
+  ])("logs a copy step that fails by the error's name alone after %s, and still answers 200", async (_label, answers, name) => {
+    withState(trimmedLiveRow(), [...answers, ...copyAnswers()]);
+    const response = await get();
+    expect([response.status, (await bodyOf(response)).live?.editWaits]).toEqual([200, true]);
+    expect(logged()).toEqual([{ event: "media_copy_failed", route: "lesson_status", error: name }]);
+    expect(output.lines().join("\n")).not.toMatch(/db\.internal|lots/);
   });
 });

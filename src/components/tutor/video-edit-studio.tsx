@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * The optional tidy-up behind the lesson wizard's Record tab (see
- * video-recorder.tsx). The tutor adds a recording — one just made in the
+ * record-studio.tsx). The tutor adds a recording — one just made in the
  * recorder, or a file — and — with nothing to configure — gets it back with subtitles,
  * long pauses cut and the audio evened out.
  *

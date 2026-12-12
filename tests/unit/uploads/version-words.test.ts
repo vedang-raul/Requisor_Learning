@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { RENDER_CONFLICTS, type RenderOutcome } from "@/lib/media/render-request";
 import { tryAgainLine, whenText } from "@/lib/uploads/upload-words";
 import {
-  doneLine, makingLengthLine, makingLine, standingLimitLines, versionLimitLines, versionLimitOf, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
+  doneLine, makingLengthLine, makingLine, standingLimitLines, versionLimitLines, versionLimitOf, EDIT_WAITS_LINE, VERSION_BUTTONS, VERSION_FAILED,
+  VERSION_MAKING,
 } from "@/lib/uploads/version-words";
 
 const WORDS_FILE = join(__dirname, "..", "..", "..", "src", "lib", "uploads", "version-words.ts");
@@ -53,6 +54,11 @@ describe("the words of a new version in the wizard's video box", () => {
       versionLimitLines(at(11, 9, 14, 14), at(11, 8, 14, 30)),
     ]);
     expect(CURLY_QUOTES.filter((quote) => words.includes(quote))).toEqual([]);
+  });
+
+  it("the owner's line while Edit video waits for the whole take's copy, word for word (11 Dec, answer 2a; the TK design's T13)", () => {
+    expect(EDIT_WAITS_LINE).toBe("Getting the whole take ready for editing, usually a few minutes.");
+    expect([...EDIT_WAITS_LINE].every((character) => (character.codePointAt(0) ?? 0) < 128)).toBe(true);
   });
 
   it("E3's lines leave out what isn't known, and write an hour or more as h:mm:ss", () => {

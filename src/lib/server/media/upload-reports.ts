@@ -3,16 +3,19 @@
 // part numbers it wants signed are held to the upload's plan before any write: each part URL signs
 // its planned length (K5e), so a report of another part or size is the browser's mistake, never a
 // part S3 holds. A report is only the browser's word; complete checks ListParts against it.
+// Complete's body may also carry the recorder's trim of a take (the TK design's T6), whose shape is
+// read here by the core's readTakeTrim; whether the upload may keep it is the complete route's call.
 import { bareEtagOrNull, partPlan, uploadRules, type PartRecord, type PlannedPart, type UploadRules } from "@/lib/media/parts";
+import { readTakeTrim, type TakeTrim } from "@/lib/media/take-trim";
 import type { MediaConfig } from "@/lib/media/types";
 import type { UploadRef } from "@/lib/media/uploads";
 import type { AssetRow } from "./repository";
 
-/** Which call the body is for: parts reports and asks for URLs, complete only reports. */
+/** Which call the body is for: parts reports and asks for URLs, complete reports and may carry a trim. */
 export type StepKind = "parts" | "complete";
 
-/** A body's lists as sent, read but not yet held to the plan. */
-export type StepBody = { readonly reports: readonly unknown[]; readonly want: readonly unknown[] };
+/** A body's lists as sent, read but not yet held to the plan, and complete's trim, read but not yet held to the upload; null when none was sent. */
+export type StepBody = { readonly reports: readonly unknown[]; readonly want: readonly unknown[]; readonly trim: TakeTrim | null };
 
 export type StepBodyResult = { readonly ok: true; readonly body: StepBody } | { readonly ok: false; readonly error: string };
 
@@ -24,11 +27,17 @@ export const MAX_REPORTS = 16;
 /** The most part URLs one call signs (ARCHITECTURE.md 8.1). */
 export const MAX_WANTED = 8;
 
-const FIELDS: Readonly<Record<StepKind, readonly string[]>> = { parts: ["reports", "want"], complete: ["reports"] };
+// The field sets each call's body may hold: parts exactly reports and want; complete reports, with a
+// trim beside them only when the tutor trimmed the take (the TK design's D4).
+const FIELDS: Readonly<Record<StepKind, readonly (readonly string[])[]>> = {
+  parts: [["reports", "want"]],
+  complete: [["reports"], ["reports", "trim"]],
+};
 const FIELDS_ERROR: Readonly<Record<StepKind, string>> = {
   parts: "The request must hold reports and want, and nothing else.",
-  complete: "The request must hold reports, and nothing else.",
+  complete: "The request must hold reports, and may hold a trim, and nothing else.",
 };
+const TRIM_ERROR = "The trim must be a start and an end in whole milliseconds, the end null or at least half a second after the start.";
 const REPORT_FIELDS: readonly string[] = ["partNumber", "etag", "size"];
 
 const refused = (error: string): StepBodyResult => Object.freeze({ ok: false, error });
@@ -36,15 +45,19 @@ const isListOf = (value: unknown, max: number): value is readonly unknown[] => A
 const hasFields = (value: object, fields: readonly string[]): boolean =>
   Object.keys(value).length === fields.length && fields.every((field) => Object.hasOwn(value, field));
 
-/** The call's body as lists to check against the plan, or the message of the 400 to answer. */
+/** The call's body as lists to check against the plan and complete's trim, or the message of the 400 to answer. */
 export function readStepBody(body: unknown, kind: StepKind): StepBodyResult {
   if (kind !== "parts" && kind !== "complete") throw new TypeError("kind must be parts or complete");
   if (typeof body !== "object" || body === null || Array.isArray(body)) return refused("The request must be a JSON object.");
-  if (!hasFields(body, FIELDS[kind])) return refused(FIELDS_ERROR[kind]);
+  if (!FIELDS[kind].some((fields) => hasFields(body, fields))) return refused(FIELDS_ERROR[kind]);
   const { reports, want = [] } = body as { readonly reports?: unknown; readonly want?: unknown };
   if (!isListOf(reports, MAX_REPORTS)) return refused(`reports must be a list of at most ${MAX_REPORTS} part reports.`);
   if (!isListOf(want, MAX_WANTED)) return refused(`want must be a list of at most ${MAX_WANTED} part numbers.`);
-  return Object.freeze({ ok: true, body: Object.freeze({ reports: Object.freeze([...reports]), want: Object.freeze([...want]) }) });
+  // Only the field sets above get here, so a trim was sent exactly when complete's body holds one; null is no trim.
+  const sent = Object.hasOwn(body, "trim");
+  const trim = sent ? readTakeTrim((body as { readonly trim?: unknown }).trim) : null;
+  if (sent && trim === null) return refused(TRIM_ERROR);
+  return Object.freeze({ ok: true, body: Object.freeze({ reports: Object.freeze([...reports]), want: Object.freeze([...want]), trim }) });
 }
 
 function checkLists(list: unknown, name: string, plan: unknown): void {

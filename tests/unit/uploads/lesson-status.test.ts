@@ -265,6 +265,23 @@ describe("reading the live video's new version, edited and canEdit (plan task E2
   });
 });
 
+describe("reading whether Edit video waits for the whole take's copy (the TK design's T13 and D14)", () => {
+  it("keeps editWaits only when the route says true, after canEdit as the route places it", () => {
+    const live = readLessonStatus(answerWith("live.editWaits", true))?.live;
+    expect(live).toStrictEqual({ ...ANSWER.live, editWaits: true });
+    expect(Object.keys(live ?? {})).toEqual([...FIELDS.live, "editWaits", ...CAPTION_FIELDS]);
+  });
+
+  it("reads absent, false and any other value as today: no key, and the status still reads", () => {
+    const values: readonly unknown[] = [false, "true", 1, null, {}, [true]];
+    expect(values.map((value) => [value, readLessonStatus(answerWith("live.editWaits", value))?.live]))
+      .toEqual(values.map((value) => [value, { ...ANSWER.live }]));
+    expect(values.map((value) => Object.hasOwn(readLessonStatus(answerWith("live.editWaits", value))?.live ?? {}, "editWaits")))
+      .toEqual(values.map(() => false));
+    expect(Object.hasOwn(readLessonStatus(ANSWER)?.live ?? {}, "editWaits")).toBe(false);
+  });
+});
+
 describe("reading the live video's id and its caption part (plan task 5.1g)", () => {
   it("keeps the live video's id, and refuses a live part whose id is missing or isn't one", () => {
     expect(readLessonStatus(ANSWER)?.live?.assetId).toBe(LIVE_ASSET_ID);

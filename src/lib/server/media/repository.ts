@@ -88,7 +88,8 @@ const ERROR_MESSAGES: Readonly<Record<RenderErrorCode, string>> = {
   job_canceled: "Processing the video was canceled.",
   // No number: MEDIA_MAX_DURATION_SECONDS sets the cap, so a stored figure could go stale. A first
   // version's asset is rejected along with the render, so the way on is a new upload rather than a
-  // retry. An edit over the cap fails alone and its live video stays; no screen shows it this text.
+  // retry. An edit, or a trimmed take's full-length copy, over the cap fails alone and its live video
+  // stays; no screen shows it this text, and such a copy is never queued again (copy-render.ts).
   duration_over_cap: "The video is longer than the allowed length. Upload a shorter video.",
   ingest_check_failed: "The processed video didn't pass its checks. Try again.",
 };

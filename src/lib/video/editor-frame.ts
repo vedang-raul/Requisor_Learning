@@ -4,9 +4,11 @@
 // Since its S3 the trim's ends are drawn as handles on the timeline and typed times with nudges, not
 // as two sliders: each end carries its handle's place and bounds, and whether each of its nudges
 // moves it. Fixed words are the view's own, from editor-words.ts; this module holds none. It is the
-// lesson's frame only: what a take's rows read is still to be drawn (decision 10). Places are whole
-// hundredths of a percent, so every number of the approved frames comes out exactly, with no
-// floating sum to drift (decision 13).
+// lesson's frame only: what a take's rows read is still to be drawn (decision 10). The recorder's
+// trim (board row TK, take-trim-frame.ts) draws its timeline with the pieces exported here, the
+// scale, a piece, the trim's two ends and the ruler, so a take's trim reads as the lesson's does.
+// Places are whole hundredths of a percent, so every number of the approved frames comes out
+// exactly, with no floating sum to drift (decision 13).
 import { editBody, sameKept, wholeBody } from "@/lib/media/edit-request";
 import { canCut, cutHeldAtLimit, cutHeldTooShort, keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
 import {
@@ -91,12 +93,14 @@ const MAX_TICKS = 4;
 const WHOLE = 10_000;
 
 /** A time in whole hundredths of a percent of the video. */
-type Scale = (seconds: number) => number;
+export type Scale = (seconds: number) => number;
 
-const scaleOf = (duration: number): Scale => (seconds) =>
+/** The scale of a video of the duration, in seconds: a time's place, held to the video; 0 for a video of no length. */
+export const scaleOf = (duration: number): Scale => (seconds) =>
   (duration > 0 ? Math.min(WHOLE, Math.max(0, Math.round((seconds * WHOLE) / duration))) : 0);
 
-const pieceOf = (scale: Scale, kind: TimelinePiece["kind"], { start, end }: Span): TimelinePiece =>
+/** A part of the video as a piece of the timeline, its left and its width in percent on the scale. */
+export const pieceOf = (scale: Scale, kind: TimelinePiece["kind"], { start, end }: Span): TimelinePiece =>
   ({ kind, left: scale(start) / 100, width: scale(end - start) / 100 });
 
 // A tag sits at the middle of its piece, rounded in hundredths, as the frames place theirs.
@@ -139,7 +143,13 @@ function trimPointOf(edit: Edit, side: TrimSide, scale: Scale): TrimPoint {
   };
 }
 
-function rulerOf(duration: number, scale: Scale): readonly RulerTick[] {
+/** The trim as its handles and typed times read it: the video's length, and each end on the scale. */
+export function trimFrameOf(edit: Edit, scale: Scale): TrimFrame {
+  return { max: edit.duration, start: trimPointOf(edit, "start", scale), end: trimPointOf(edit, "end", scale) };
+}
+
+/** The ruler under the timeline (decision 14): 0:00, at most MAX_TICKS marks a whole step apart, and the video's length. */
+export function rulerOf(duration: number, scale: Scale): readonly RulerTick[] {
   const step = RULER_STEPS.find((each) => Math.ceil(duration / each) - 1 <= MAX_TICKS) ?? LAST_STEP;
   const ticks: RulerTick[] = [];
   // A mark closer to the end than half a step is dropped, so it never sits under the end's own label.
@@ -206,7 +216,7 @@ export function editorFrame(edit: Edit, pauses: readonly Span[], position: numbe
     ruler: rulerOf(duration, scale),
     label,
     lengthLine: lengthLine("lesson", keptSeconds, duration, pauses.length, cuts.length),
-    trim: { max: duration, start: trimPointOf(edit, "start", scale), end: trimPointOf(edit, "end", scale) },
+    trim: trimFrameOf(edit, scale),
     markStart: markLabel("start", edit.startMark),
     markEnd: markLabel("end", edit.endMark),
     canCut: canCut(edit),

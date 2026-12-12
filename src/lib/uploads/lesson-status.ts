@@ -12,7 +12,8 @@ import type {
 // an argument. The route's fields are its liveBody's and pendingBody's; its test pins their keys. The
 // live part keeps the video's id and its caption part (plan task 5.1g), and its new version, edited
 // and canEdit (plan task E2d). A caption part that doesn't read is dropped alone, never the status.
-// 5.3d adds each caption file's source and the automatic captions' part.
+// 5.3d adds each caption file's source and the automatic captions' part. The TK design's T13 adds editWaits, kept only
+// when the route says true (D14): anything else reads as today, never as a refused status.
 // Beside the status path, the renders route's, for Try again (plan task 3.2d2).
 
 // The lesson ids that encoding leaves as they are but that wouldn't stay one path segment: fetch's
@@ -137,7 +138,8 @@ function liveOf(value: unknown): LiveVideo | null | undefined {
   const newVersion = versionOf(value.newVersion);
   if (!isAssetStatus(status) || !isSource(source) || !isTextOrNull(fileName) || !isCountOrNull(durationMs)) return undefined;
   if (!isUuid(assetId) || newVersion === undefined || !isFlag(edited) || !isFlag(canEdit)) return undefined;
-  return { status, source, fileName, durationMs, assetId, newVersion, edited, canEdit, ...captionPartOf(value) };
+  const waits = value.editWaits === true ? { editWaits: true as const } : {};
+  return { status, source, fileName, durationMs, assetId, newVersion, edited, canEdit, ...waits, ...captionPartOf(value) };
 }
 
 function pendingOf(value: unknown): PendingUpload | null | undefined {

@@ -1,5 +1,6 @@
 // What a lesson's media rows say (plan task 2.3, amendment 9): the status route's view of a lesson
-// (2.6), with any new version an edit is making of its live video (E1's E3) and the live video's
+// (2.6), with any new version an edit is making of its live video (E1's E3), whether that video has
+// its full-length copy and how a copy being made stands (the TK design's T10), and the live video's
 // current render, which its caption list is built for (task 5.2s), the live video for playback
 // (2.9), and the rows a course save removes (2.7). Each reads a lesson_media row only for the
 // lesson's current course, since a lesson id can be re-used. None opens a transaction:
@@ -49,6 +50,12 @@ export type LiveVideoState = {
   readonly currentRenderId: string | null;
   /** Whether the current render is an edit's, by that render's own kind: caption files are in the original's time. */
   readonly edited: boolean;
+  // The full-length copy (the TK design's T10). Server-only too: a take the recorder trimmed goes live on an edit with
+  // no complete transcode, so the status read queues the copy and follows it, and answers editWaits until it is made.
+  /** Whether the asset has a complete transcode, by the copy rule (full-length-copy.ts): its full-length copy. */
+  readonly hasCopy: boolean;
+  /** The newest render's status while it is a transcode that isn't the current render, the copy being made; otherwise null. */
+  readonly copyStatus: RenderStatus | null;
 };
 
 /** The lesson's pending upload, with its newest render. */
@@ -116,6 +123,7 @@ type Row = Readonly<Record<string, unknown>>;
 // pending upload's (r) and the live video's (lr), with the claim's own rules for each. The live
 // video's current render (cr) is joined by its id for its kind, which lr can't give: a second edit
 // rendering on top of a live edit is newer than it. The kind is under an alias, as in LIVE_SQL.
+// live_has_copy asks for the live asset's full-length copy by the copy rule (full-length-copy.ts).
 const STATE_SQL = `SELECT l.title, c.title AS course_title,
     la.status AS live_status, la.source AS live_source, la.file_name AS live_file_name, la.duration_ms AS live_duration_ms,
     la.id AS live_id, la.source_key AS live_source_key, la.current_render_id AS live_current_render_id, cr.kind AS live_current_kind,
@@ -123,6 +131,7 @@ const STATE_SQL = `SELECT l.title, c.title AS course_title,
     lr.created_at AS live_render_created_at, lr.edit AS live_render_edit,
     (lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable,
     (lr.status = 'queued' AND lr.job_id IS NULL AND lr.created_at <= NOW() - INTERVAL '10 minutes') AS live_render_queued_too_long,
+    EXISTS (SELECT 1 FROM media_renders WHERE asset_id = la.id AND kind = 'transcode' AND status = 'complete') AS live_has_copy,
     pa.id AS pending_id, pa.status AS pending_status, pa.source AS pending_source, pa.file_name AS pending_file_name,
     pa.source_bytes AS pending_size_bytes, pa.created_at AS pending_created_at, pa.owner_user_id AS pending_owner_user_id,
     pa.source_key AS pending_source_key,
@@ -197,17 +206,24 @@ function readNewVersion(row: Row): NewVersionState | null {
   });
 }
 
+// A transcode that isn't the current render is the full-length copy while it renders or once it failed (the TK
+// design's T10), as an edit that isn't is the new version: one newest render, so never both.
+function readCopyStatus(row: Row): RenderStatus {
+  return checked("live_render_status", row.live_render_status, isRenderStatus, RENDER_STATUS_RULE);
+}
+
 function readLive(row: Row): LiveVideoState | null {
   if (row.live_status === null) return null;
   const renderId = uuidOrNull("live_render_id", row.live_render_id);
   const currentRenderId = uuidOrNull("live_current_render_id", row.live_current_render_id);
+  const newest = renderId !== currentRenderId;
   return Object.freeze({
     assetId: uuidOf("live_id", row.live_id),
     status: checked("live_status", row.live_status, isAssetStatus, ASSET_STATUS_RULE),
     source: checked("live_source", row.live_source, isUploadSource, SOURCE_RULE),
     fileName: textOrNull("live_file_name", row.live_file_name),
     durationMs: countOrNull("live_duration_ms", row.live_duration_ms),
-    newVersion: renderId !== currentRenderId && row.live_render_kind === "edit" ? readNewVersion(row) : null,
+    newVersion: newest && row.live_render_kind === "edit" ? readNewVersion(row) : null,
     renderId,
     jobId: row.live_render_job_id === null ? null : jobIdOf("live_render_job_id", row.live_render_job_id),
     // Only a true flag starts a check, as for the pending upload's render.
@@ -218,6 +234,10 @@ function readLive(row: Row): LiveVideoState | null {
     // No current render reads as no edit. A damaged kind is refused rather than read as a
     // transcode, which would offer an upload cut at an edit's length.
     edited: row.live_current_kind !== null && checked("live_current_kind", row.live_current_kind, isRenderKind, RENDER_KIND_RULE) === "edit",
+    // Only a true flag says the copy is there, so a damaged one makes Edit video wait, and copy-render.ts, which asks
+    // again under the asset's lock, refuses a copy that is.
+    hasCopy: row.live_has_copy === true,
+    copyStatus: newest && row.live_render_kind === "transcode" ? readCopyStatus(row) : null,
   });
 }
 

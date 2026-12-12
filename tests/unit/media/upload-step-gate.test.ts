@@ -78,9 +78,10 @@ function setUp(state: WorldState = pending(), replies: readonly CannedResponse[]
 type Handler = (request: Request, context: { params: Promise<{ assetId: string }> }) => Promise<Response>;
 type Step = "parts" | "complete";
 type Case = readonly [step: Step, handler: Handler, scope: string, max: number, body: unknown, fieldsError: string];
+// complete's fields message names the trim it may carry since the recorder's trim (the TK design's T6).
 const HANDLERS: readonly Case[] = [
   ["parts", partsPost, "media:upload-parts", 120, { reports: [], want: [] }, "The request must hold reports and want, and nothing else."],
-  ["complete", completePost, "media:upload-complete", 30, { reports: [] }, "The request must hold reports, and nothing else."],
+  ["complete", completePost, "media:upload-complete", 30, { reports: [] }, "The request must hold reports, and may hold a trim, and nothing else."],
 ];
 
 const statusOf = (world: World): AssetStatus | undefined => world.state().assets.find((asset) => asset.id === ASSET)?.status;
@@ -219,6 +220,26 @@ describe.each(HANDLERS)("POST /api/media/uploads/<assetId>/%s/: the gate", (step
     expect((await call()).status).toBe(409);
     const route = step === "parts" ? "upload_parts" : "upload_complete";
     expect(logged()).toEqual([{ event: "media_abort_failed", route, assetId: ASSET, error: "AccessDenied" }]);
+  });
+});
+
+// The recorder's trim (the TK design's T6): its shape is read with the body, before any query, and only complete takes one.
+describe("POST .../complete/ and .../parts/: a trim in the body", () => {
+  const TRIM = { startMs: 4000, endMs: null };
+
+  it("answers complete 400 to a trim whose shape the wire refuses, before any query", async () => {
+    setUp();
+    const response = await completePost(stepRequest("complete", ASSET, { reports: [], trim: { startMs: 4000, endMs: 4400 } }), paramsOf(ASSET));
+    const error = "The trim must be a start and an end in whole milliseconds, the end null or at least half a second after the start.";
+    expect([response.status, (await bodyOf(response)).body]).toEqual([400, { error }]);
+    expect(poolQuery).not.toHaveBeenCalled();
+  });
+
+  it("answers parts 400 to any trim, a field it can't have, before any query", async () => {
+    setUp();
+    const response = await partsPost(stepRequest("parts", ASSET, { reports: [], want: [], trim: TRIM }), paramsOf(ASSET));
+    expect([response.status, (await bodyOf(response)).body]).toEqual([400, { error: "The request must hold reports and want, and nothing else." }]);
+    expect(poolQuery).not.toHaveBeenCalled();
   });
 });
 

@@ -28,6 +28,8 @@ export type RenderJobInput = {
   readonly contentKey: Uint8Array;
   /** An edit render's kept spans, normalized: one input clip each in place of the cap clip (E1). */
   readonly kept?: readonly KeptSpan[];
+  /** True for a video's full-length copy: the 360p rung and the M4A alone, at the cap clip (the TK design's D5). */
+  readonly copy?: true;
 };
 
 /**
@@ -57,8 +59,9 @@ function checkedInput(value: unknown): RenderJobInput {
     throw new TypeError(`input.contentKey must be the render's ${CONTENT_KEY_BYTES}-byte content key`);
   }
   const input = { assetId, renderId, sourceKey: fields.sourceKey, contentKey: key };
-  // The profile checks kept as it builds the job (Decision 4), before the claim.
-  return fields.kept === undefined ? input : { ...input, kept: fields.kept as readonly KeptSpan[] };
+  // The profile checks kept and copy as it builds the job (Decision 4), before the claim.
+  const withKept = fields.kept === undefined ? input : { ...input, kept: fields.kept as readonly KeptSpan[] };
+  return fields.copy === undefined ? withKept : { ...withKept, copy: fields.copy as true };
 }
 
 function checkCall(cfg: unknown, route: unknown, pool: unknown): void {
@@ -93,11 +96,11 @@ export async function startRenderJob(
   pool: RenderJobPool = db,
 ): Promise<RenderJobOutcome> {
   checkCall(cfg, route, pool);
-  const { assetId, renderId, sourceKey, contentKey, kept } = checkedInput(input);
+  const { assetId, renderId, sourceKey, contentKey, kept, copy } = checkedInput(input);
   // Built before the claim, so a bad input claims nothing; the profile adds the clip's margin (K6a),
-  // or clips an edit to its kept spans.
+  // or clips an edit to its kept spans, and writes a copy's one rung and M4A.
   const job = buildLectureV1Job(cfg, {
-    assetId, renderId, sourceKey, contentKeyHex: contentKeyHex(contentKey), maxDurationSeconds: cfg.maxDurationSeconds, kept,
+    assetId, renderId, sourceKey, contentKeyHex: contentKeyHex(contentKey), maxDurationSeconds: cfg.maxDurationSeconds, kept, copy,
   });
   const mc = mediaConvertClient();
   if (!(await markRenderChecked(renderId, pool))) return "claimed_elsewhere";

@@ -11,7 +11,8 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import { ancestorsOf, functionNamed, mutated, nodesOf, parsePage, written } from "./fixtures/page-ast";
-import { RecordStudio, type RecorderLink } from "@/components/tutor/video-recorder";
+// Changed on purpose for 3.3-L10 (TK's T1): RecordStudio left video-recorder.tsx for record-studio.tsx, with no re-export.
+import { RecordStudio, type RecorderLink } from "@/components/tutor/record-studio";
 
 // The launcher uses neither, and loading them would put about 1,100 untested lines into the coverage report.
 jest.mock("@/components/tutor/video-edit-studio", () => ({ VideoEditStudio: () => null }));
@@ -24,7 +25,9 @@ jest.mock("@/lib/store", () => ({ useStore: () => ({ state: { user: null }, hydr
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
 
-const RECORDER_FILE = join(__dirname, "..", "..", "src", "components", "tutor", "video-recorder.tsx");
+// Changed on purpose for 3.3-L10 (TK's T1): the brief and the hooks read below are RecordStudio's, so they are read
+// from the file it moved to. The name stays, as the tests use it.
+const RECORDER_FILE = join(__dirname, "..", "..", "src", "components", "tutor", "record-studio.tsx");
 const TELEPROMPTER_FILE = join(__dirname, "..", "..", "src", "lib", "video", "teleprompter.ts");
 const LESSON = "intro-course-1733400000000";
 const INTRO = "Record your lesson in a full-screen recorder that opens in a new tab: just you on camera, or your screen with you in a corner bubble. "

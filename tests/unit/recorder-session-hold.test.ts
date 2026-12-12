@@ -13,6 +13,7 @@
 // session-holds.test.ts's, inactivity-limits.test.ts's and inactivity-guard.test.ts's.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { functionNamed, parse } from "./fixtures/page-ast";
 
 const RECORDER_FILE = join(__dirname, "..", "..", "src", "components", "tutor", "video-recorder.tsx");
 const LIMITS_IMPORT = 'import { LONG_HOLD_MS, PAUSED_HOLD_MS } from "@/lib/session/inactivity";';
@@ -39,15 +40,19 @@ describe("the recorder's session hold", () => {
     expect(timesIn(source, "useSessionHold(")).toBe(1);
     expect(timesIn(source, AT_RISK)).toBe(1);
     const recorder = source.indexOf("export function VideoRecorder(");
-    const studio = source.indexOf("export function RecordStudio(");
+    // Changed on purpose for 3.3-L10 (TK's T1): the far bound was RecordStudio's start, the next component in this
+    // file. RecordStudio moved to record-studio.tsx, so the bound is VideoRecorder's own end, read from the parsed
+    // file: a call past it runs in none of VideoRecorder's renders.
+    const parsed = parse(RECORDER_FILE, source);
+    const recorderEnd = functionNamed(parsed, parsed, "VideoRecorder").getEnd();
     expect(recorder).toBeGreaterThan(-1);
-    expect(studio).toBeGreaterThan(recorder);
+    expect(recorderEnd).toBeGreaterThan(recorder);
     const atRisk = source.indexOf(AT_RISK);
     const call = source.indexOf(HOLD_CALL);
     const where =
       call < 0 ? "missing"
         : call < recorder ? "before VideoRecorder"
-          : call > studio ? "in RecordStudio or after it"
+          : call > recorderEnd ? "after VideoRecorder"
             : call < atRisk ? "in VideoRecorder, before atRisk"
               : "in VideoRecorder, after atRisk";
     expect(where).toBe("in VideoRecorder, after atRisk");

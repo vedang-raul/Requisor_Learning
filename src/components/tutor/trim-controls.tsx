@@ -262,13 +262,26 @@ function rowOf(props: TrimControlsProps, side: TrimSide): ReactElement {
   );
 }
 
-/** The Trim group (the mock's lines 878-899): its legend, the help line, then a row for the start and one for the end. */
-export function trimGroupOf(props: TrimControlsProps): ReactElement {
+/**
+ * What a place that draws the Trim group adds to it: the recorder's trim (board row TK, recorder-trim.html R1) names
+ * its own legend, "Trim before upload", and draws Play the edit, Reset and the length line after the rows, inside the
+ * fieldset, so they wait with it. The editor names neither.
+ */
+export type TrimGroupParts = {
+  /** The legend; the editor's "Trim" when none is named. */
+  readonly legend?: string;
+  /** Drawn after the two rows, inside the fieldset; nothing when none is named. */
+  readonly after?: ReactNode;
+};
+
+/** The Trim group (the mock's lines 878-899): its legend, the help line, a row for the start and one for the end, then the parts after them. */
+export function trimGroupOf(props: TrimControlsProps, { legend = EDITOR_WORDS.trim, after = null }: TrimGroupParts = {}): ReactElement {
   return (
     <fieldset disabled={props.waiting}>
-      <legend className="text-sm font-semibold">{EDITOR_WORDS.trim}</legend>
+      <legend className="text-sm font-semibold">{legend}</legend>
       <p className="mt-2 text-xs text-zinc-600">{EDITOR_WORDS.trimHelp}</p>
       {SIDES.map((side) => rowOf(props, side))}
+      {after}
     </fieldset>
   );
 }

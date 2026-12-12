@@ -11,10 +11,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as ts from "typescript";
 import { mutated, nodesOf, ownerOf, parsePage } from "./fixtures/page-ast";
 import { UploadVideoTab, type UploadVideoTabProps } from "@/components/tutor/upload-video-tab";
-import type { UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
+import { readLessonStatus } from "@/lib/uploads/lesson-status";
+import { liveVideoFrame, type UploadTabFrame } from "@/lib/uploads/upload-tab-frame";
 import { KEPT_FRAME, READY_FRAME, VIDEO_BUTTONS } from "@/lib/uploads/upload-words";
 import {
-  doneLine, makingLengthLine, makingLine, versionLimitLines, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
+  doneLine, makingLengthLine, makingLine, versionLimitLines, EDIT_WAITS_LINE, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
 } from "@/lib/uploads/version-words";
 import { REMOVAL_WORDS } from "@/lib/uploads/video-removal";
 
@@ -33,6 +34,8 @@ const READY: UploadTabFrame = { kind: "ready", ...BOX, done: null };
 /** E3, asked for two minutes before the render. */
 const MAKING: UploadTabFrame = { kind: "versionMaking", ...BOX, keptMs: 577_000, startedAt: T + 85_000 };
 const FAILED: UploadTabFrame = { kind: "versionFailed", ...BOX };
+/** U5 while the whole take's full-length copy is made: Edit video waits (the TK design's T13). */
+const WAITS: UploadTabFrame = { kind: "ready", ...BOX, done: null, editWaits: true };
 /** The mock's note-primary (upload.html:132-133) in Tailwind, as the tab draws the line on what learners keep. */
 const KEPT_NOTE = "mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-zinc-800";
 /** A stand-in for the Captions area the wizard hands the box (plan task 5.1g). */
@@ -209,6 +212,46 @@ describe("the Upload video tab's box for a new version of its ready video", () =
     for (const over of [{ busy: true }, { discarding: true }]) {
       expect([over, offIn(treeOf(propsWith({ frame: READY, onEditVideo, ...over })), [VERSION_BUTTONS.edit])]).toEqual([over, [true]]);
     }
+  });
+
+  it("while the whole take is made ready for editing, Edit video is off with the owner's line under the buttons; Replace video and Remove stay on (T13)", () => {
+    const onEditVideo = jest.fn();
+    const props = propsWith({ frame: WAITS, onEditVideo });
+    const markup = markupOf(props);
+    // The owner's answer of 11 Dec (2a): U5's box with its Ready chip, Edit video off, and the line under the buttons.
+    expect(textOf(markup)).toBe([
+      "10:02", FILE, READY_FRAME.chip, "10:02", VERSION_BUTTONS.edit, VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove, EDIT_WAITS_LINE, READY_FRAME.whenPublished,
+    ].join(" "));
+    expect(markup).toContain(`emerald-700">${READY_FRAME.chip}<`);
+    expect(markup).toContain(`</div><p class="mt-2 text-xs text-zinc-500">${EDIT_WAITS_LINE}</p>`);
+    const tree = treeOf(props);
+    expect(offIn(tree, [VERSION_BUTTONS.edit, VIDEO_BUTTONS.replace, VIDEO_BUTTONS.remove])).toEqual([true, false, false]);
+    clickOn(tree, VIDEO_BUTTONS.remove);
+    expect([(props.onRemoveVideo as jest.Mock).mock.calls, onEditVideo.mock.calls]).toEqual([[[]], []]);
+    // Only while editWaits, and only where Edit video is drawn: none for U5 with its copy, nor with no Edit video.
+    const lineIn = (over: Partial<UploadVideoTabProps>): boolean => markupOf(propsWith(over)).includes(EDIT_WAITS_LINE);
+    expect([lineIn({ frame: READY, onEditVideo }), lineIn({ frame: WAITS }), lineIn({ frame: { ...WAITS, canEdit: false }, onEditVideo })])
+      .toEqual([false, false, false]);
+    // busy and a DELETE out switch Edit video off as before; the line stays while the copy is made.
+    expect(offIn(treeOf(propsWith({ frame: READY, onEditVideo })), [VERSION_BUTTONS.edit])).toEqual([false]);
+    expect(lineIn({ frame: WAITS, onEditVideo, busy: true })).toBe(true);
+  });
+
+  it("never shows the line for a file's video: the route answers false for it, and the browser keeps only true (T13)", () => {
+    // The route's answer for a ready video (its liveBody), read by the uploads provider's reader, framed and drawn.
+    const drawn = (source: "file" | "recording", editWaits: boolean): string => {
+      const live = {
+        status: "ready", source, fileName: FILE, durationMs: 602_000, assetId: ASSET, newVersion: null, edited: source === "recording", canEdit: true,
+        editWaits, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+      };
+      const read = readLessonStatus({ lesson: { title: "Week 3", courseTitle: "Supply chains" }, live, pending: null })?.live;
+      if (read === undefined || read === null) throw new Error("the reader refused the route's answer");
+      return markupOf(propsWith({ frame: liveVideoFrame(read, null, null), onEditVideo: jest.fn() }));
+    };
+    // A file's first version is its own full-length copy, so the route says false (lesson-status-route.test.ts): no line, Edit video on.
+    expect(drawn("file", false).includes(EDIT_WAITS_LINE)).toBe(false);
+    // A trimmed take while its copy is made: the line.
+    expect(drawn("recording", true).includes(EDIT_WAITS_LINE)).toBe(true);
   });
 
   it("the new parts call no hook", () => {

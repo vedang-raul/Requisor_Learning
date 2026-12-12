@@ -21,11 +21,11 @@ import { JOB_ID } from "./fixtures/mediaconvert";
 import { CONTENT_KEY, REPLACEMENT_ASSET_ID, captureConsole, currentSettings, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { ASSET, LESSON, OTHER_RENDER, OWNER, RENDER, resetPool, type Answers } from "./fixtures/repository";
 import { TEST_CREDENTIALS, isolateAwsEnvironment, type CannedResponse, type CapturingHandler } from "./fixtures/s3";
-import { TEST_WRAP_SECRET, restoreSettingsVariables } from "./fixtures/settings";
+import { TEST_WRAP_SECRET, restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { COMPLETED_REPLY, JOB_CREATED, JOB_REFUSED, listedReply, reportOf, sniffReply, storedOf } from "./fixtures/upload-replies";
 import { RENDER_SQL, renderState, type RenderState } from "./fixtures/upload-renders";
 import {
-  OTHER_LESSONS, assetState, bodyOf, liveFor, noAwsInsideTransactions, paramsOf, pendingFor, rendersRequest, startState, stepRequest,
+  OTHER_LESSONS, assetState, bodyOf, keyOf, liveFor, noAwsInsideTransactions, paramsOf, pendingFor, rendersRequest, startState, stepRequest,
   useWorld, type S3Log, type World, type WorldOptions, type WorldState,
 } from "./fixtures/upload-routes";
 
@@ -236,5 +236,42 @@ describe("POST /api/media/assets/<assetId>/renders/: refusals", () => {
     const answer = [response.status, response.headers.get("Retry-After"), (await bodyOf(response)).body];
     expect(answer).toEqual([429, String((DAY_MS - 23 * HOUR_MS) / 1000), { error: "Too many requests. Please wait a moment before trying again." }]);
     expect([world.events, s3.requests, world.state()]).toEqual([["BEGIN", "ROLLBACK"], [], start]);
+  });
+});
+
+// The TK design's T7: the retry of a trimmed take's failed first version makes it again as it was, an edit of the span
+// it stored and the take's own, whose job clips the original to that span; held to today's cap inside the transaction.
+describe("POST /api/media/assets/<assetId>/renders/: a retry of a trimmed take", () => {
+  const SPAN = { startMs: 4000, endMs: 751_000 };
+  const TAKE_EDIT = { kept: [SPAN], origin: "take" };
+  const takeFailed = (): WorldState => startState({
+    assets: [assetState(ASSET, "failed", { source: "recording", container: "webm", sourceKey: keyOf(ASSET, "webm") })],
+    links: [pendingFor(ASSET)],
+    renders: [{ ...refused(), kind: "edit", edit: TAKE_EDIT }],
+  });
+  type Sent = { readonly settings?: { readonly inputs?: readonly { readonly inputClippings?: unknown }[] } };
+  const clipsSent = (s3: S3Log): unknown => (JSON.parse(String(s3.requests[0].body)) as Sent).settings?.inputs?.[0]?.inputClippings;
+
+  it("makes the failed first version again as an edit of its span, the take's own, whose job clips to it", async () => {
+    const { world, s3 } = setUp(takeFailed(), [JOB_CREATED]);
+    expect(await answerOf(await call())).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect(world.state().renders.map(({ kind, edit, status }) => [kind, edit, status]))
+      .toEqual([["edit", TAKE_EDIT, "error"], ["edit", TAKE_EDIT, "submitted"]]);
+    expect(clipsSent(s3)).toEqual([{ startTimecode: "00:00:04:00", endTimecode: "00:12:30:29" }]);
+    expect([statusOf(world), world.events]).toEqual(["processing", ["BEGIN", "COMMIT", CREATE_JOB]]);
+  });
+
+  it("makes a failed transcode's retry a transcode clipped at the cap, as before", async () => {
+    const { s3 } = setUp(pendingIn(), [JOB_CREATED]);
+    expect((await call()).status).toBe(200);
+    expect(clipsSent(s3)).toEqual([{ endTimecode: "00:30:01:00" }]);
+  });
+
+  // The settings' cap went down to 600 s since the take was trimmed to 747 s: no job may read past it.
+  it("answers 409 not_retryable, writing nothing and starting no job, when today's cap is under the span", async () => {
+    useSettingsInProcessEnv({ MEDIA_MAX_DURATION_SECONDS: "600" });
+    const start = takeFailed();
+    const { world, s3 } = setUp(start, [JOB_CREATED]);
+    await expectRefused(world, s3, start, 409, NOT_RETRYABLE, ["BEGIN", "ROLLBACK"]);
   });
 });

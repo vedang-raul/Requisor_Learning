@@ -15,10 +15,13 @@ import { readSignedParts, refusalOf, retryAfterMsOf } from "@/lib/media/upload-a
 import { partPlan, signPartUrls } from "@/lib/media/uploads";
 import { refusal } from "@/lib/server/media/route-gates";
 import { replacedRefusal } from "@/lib/server/media/upload-gate";
-import { MAX_REPORTS, MAX_WANTED } from "@/lib/server/media/upload-reports";
+import { MAX_REPORTS, MAX_WANTED, readStepBody } from "@/lib/server/media/upload-reports";
 import { NO_SUCH_UPLOAD } from "@/lib/server/media/upload-steps";
 import { rateLimitResponse } from "@/lib/server/rate-limit";
+import { openTakeTrim, wireTrim } from "@/lib/video/take-trim-frame";
+import { moveTrim } from "@/lib/video/trim-input";
 import { TEST_MEDIA_CONFIG } from "./fixtures/config";
+import { COMPLETED, reportOf, settle, start } from "./fixtures/part-uploader-run";
 import { isolateAwsEnvironment, TEST_CREDENTIALS } from "./fixtures/s3";
 import { RULES, UPLOAD } from "./fixtures/uploads";
 
@@ -30,7 +33,7 @@ const plain = (reason: string): unknown => ({ reason, rejectReason: null });
 
 describe("the part uploader and the upload routes", () => {
   it("reads the refusals the routes build with their own helpers, and the Retry-After of the app's 429", async () => {
-    // As parts/route.ts:57, 67 and 75, complete/route.ts:126, and upload-gate.ts:113, 117 and 148 build them.
+    // As parts/route.ts:57, 67 and 75, complete/route.ts:144, and upload-gate.ts:113, 117 and 148 build them.
     const answers: readonly (readonly [Response, unknown])[] = [
       [replacedRefusal(), plain("replaced")],
       [refusal(409, "This upload was started 3 days ago or more. Start it again.", { code: "expired" }), plain("expired")],
@@ -64,5 +67,23 @@ describe("the part uploader and the upload routes", () => {
     // The parts route sends signPartUrls' own objects (parts/route.ts:82), and the uploader takes
     // them as they come.
     expect(readSignedParts({ parts: [signed] }, plan)).toEqual([signed]);
+  });
+
+  it("sends complete a body the route reads as its reports and the recorder's trim (the TK design's T11)", async () => {
+    // R2's trim of the mock's take (recorder-trim.html:396), made by the recorder's own moves and wired as the press does.
+    const opened = openTakeTrim(761, 1800);
+    const trim = opened === null ? null : wireTrim(moveTrim(moveTrim(opened, "start", 4), "end", 751), 1800);
+    expect(trim).toEqual({ startMs: 4000, endMs: 751_000 });
+    jest.useFakeTimers();
+    try {
+      const run = start({ parts: 2, completeFields: { trim } });
+      await settle();
+      expect(run.outcome()).toEqual(COMPLETED);
+      const [sent] = run.router.of("complete");
+      expect(readStepBody(JSON.parse(String(sent.init.body)), "complete"))
+        .toEqual({ ok: true, body: { reports: run.transport.puts.map(reportOf), want: [], trim } });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

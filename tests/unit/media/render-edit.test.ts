@@ -28,11 +28,15 @@ const LESSON_LOCK = `${LESSON_READ} FOR UPDATE OF lm`;
 // Not render-retry.test.ts' lock: the edit reads the current render too.
 const ASSET_LOCK = "SELECT status, source_key, current_render_id FROM media_assets WHERE id = $1 FOR UPDATE";
 const LAST_DAY = "created_at > NOW() - INTERVAL '24 hours'";
+// The versions a tutor asked for leave out a trimmed take's first version and its retries since the recorder's trim
+// (the TK design's T8); render-retry.test.ts pins the same statement.
+const TAKE_LEFT_OUT = "(edit->>'origin') IS DISTINCT FROM 'take'";
+const ASKED = `kind = 'edit' AND ${TAKE_LEFT_OUT} AND ${LAST_DAY}`;
 const COUNTS = "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active, "
   + `COUNT(*) FILTER (WHERE ${LAST_DAY}) AS today, `
   + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms, `
-  + `COUNT(*) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) AS versions_today, `
-  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS version_retry_ms `
+  + `COUNT(*) FILTER (WHERE ${ASKED}) AS versions_today, `
+  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${ASKED}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS version_retry_ms `
   + "FROM media_renders WHERE asset_id = $1";
 const FIRST_LENGTH = "SELECT duration_ms FROM media_renders WHERE asset_id = $1 AND kind = 'transcode' AND status = 'complete' "
   + "ORDER BY created_at, id LIMIT 1";
@@ -209,6 +213,40 @@ describe("editRender: refusals, in order, each rolled back with nothing written"
 
   it("VERSIONS_PER_DAY is the editor's 10", () => {
     expect(VERSIONS_PER_DAY).toBe(10);
+  });
+
+  // T8 (plan Q12 a): the day's renders, as a fake database counts them with the statement's own filter. A trimmed
+  // take's first version failed and was retried today, both edit renders the take's own, beside 9 versions: 11 edit
+  // renders, of which the statement counts 9, so a 10th version still goes ahead, and an 11th waits.
+  describe("the versions' count leaves out a trimmed take's first version and its retries", () => {
+    type Made = { readonly kind: "transcode" | "edit"; readonly edit: unknown; readonly ageMs: number };
+    const take: Made = { kind: "edit", edit: { kept: [{ startMs: 4000, endMs: 751_000 }], origin: "take" }, ageMs: 3 * HOUR_MS };
+    const version = (hours: number): Made => ({ kind: "edit", edit: { kept: KEPT }, ageMs: hours * HOUR_MS });
+    // What Postgres answers for the statement: each FILTER applied as it is written, a take's renders left out only
+    // when the statement says so, which the key's exact text already requires.
+    const countsOf = (made: readonly Made[]) => (_params: readonly unknown[], _asked: number, sql: string): readonly Row[] => {
+      const leavesOut = sql.includes(TAKE_LEFT_OUT);
+      const asked = made.filter((render) => render.kind === "edit" && !(leavesOut && (render.edit as { origin?: unknown }).origin === "take"));
+      return [{
+        active: "0", today: String(made.length), retry_ms: HOUR_MS, versions_today: String(asked.length),
+        version_retry_ms: asked.length === 0 ? 1 : 24 * HOUR_MS - Math.max(...asked.map((render) => render.ageMs)),
+      }];
+    };
+    const world = (made: readonly Made[]): FakeClient => connectTo(fakeClient([
+      [LESSON_LOCK, [LIVE_ROW]], [ASSET_LOCK, [READY]], [COUNTS, countsOf(made)], [FIRST_LENGTH, [{ duration_ms: FIRST_LENGTH_MS }]],
+    ]));
+    const NINE = [9, 8, 7, 6, 5, 4, 3, 2, 1].map(version);
+
+    it("lets a 10th version through beside the take's first version and its retry", async () => {
+      const client = world([take, { ...take, ageMs: 2 * HOUR_MS }, ...NINE]);
+      expect(await editRender(ASSET, edit())).toMatchObject({ ok: true });
+      expect(ran(client, INSERT_RENDER)).toBe(true);
+    });
+
+    it("still refuses an 11th version, with the wait until the oldest version is a day old", async () => {
+      world([take, { ...take, ageMs: 2 * HOUR_MS }, version(10), ...NINE]);
+      expect(await editRender(ASSET, edit())).toEqual({ ok: false, refused: "quota", retryAfterMs: 14 * HOUR_MS });
+    });
   });
 });
 

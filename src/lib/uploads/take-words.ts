@@ -4,11 +4,14 @@
 // compositions, which the product owner may veto: C-R3 for a refused start's red line and C-R4 for a take's
 // upload that ended any other way. 3.3c adds R4's second line and R1's two questions, which C-R2 splits into a
 // title and a message as U6 m is; Y26 adds R4's lines for a sign-out (C-R12); the rest of R4's and R2's words are
-// the Upload tab's own (upload-words.ts).
+// the Upload tab's own (upload-words.ts). TK adds the trim's legend and Reset and its three lines, from the trim mock
+// of 11 Dec (Open Design project requisor-feedback-1211, recorder-trim.html), with times on the editor's clock; the
+// trim's other words are the editor's (editor-words.ts).
 // Apostrophes are straight, as the mock writes them; the middle dot and the ellipsis are written as escapes, so
 // the file stays ASCII.
 import type { CreateRefusal } from "@/lib/uploads/types";
 import { ENDED_CARD, retryLine, startRefusalLine, START_REFUSED } from "@/lib/uploads/upload-words";
+import { editorClock } from "@/lib/video/editor-words";
 
 /** The mock's separator between the parts of a line. */
 export const DOT = " \u00b7 ";
@@ -39,6 +42,23 @@ export const lessonLine = (lesson: string, course: string): string => `${lesson}
 export const uploadingTo = (title: string): string => `Uploading to ${title}`;
 /** R3's first line. */
 export const uploadedTo = (title: string): string => `Uploaded to ${title}.`;
+
+/** The recorder's trim (TK): its legend (recorder-trim.html:377) and the button that puts both ends back (:377). */
+export const TAKE_TRIM = Object.freeze({ legend: "Trim before upload", reset: "Reset" });
+
+/**
+ * R3 b's line in the green box once something is trimmed (recorder-trim.html:412), and the middle of R2's:
+ * "Learners see it from 0:04 to 12:31." The times are editorClock's whole seconds; the time boxes keep tenths.
+ */
+export const learnersSeeLine = (start: number, end: number): string => `Learners see it from ${editorClock(start)} to ${editorClock(end)}.`;
+
+/** R2's line under Use this take once something is trimmed (recorder-trim.html:396). */
+export const trimLine = (start: number, end: number): string =>
+  `Uploads the whole take. ${learnersSeeLine(start, end)} You can trim it again later in the lesson.`;
+
+/** R3 a's line under the progress row once something is trimmed (recorder-trim.html:411). */
+export const trimmedOnFinishLine = (start: number, end: number): string =>
+  `When the upload finishes, the trimmed version is made: learners see it from ${editorClock(start)} to ${editorClock(end)}.`;
 
 /** R2's first card: another upload for the lesson started while the tutor recorded. */
 export const TAKE_CONFLICT_CARD = Object.freeze({

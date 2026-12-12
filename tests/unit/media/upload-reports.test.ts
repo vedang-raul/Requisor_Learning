@@ -18,18 +18,70 @@ const ROW: AssetRow = Object.freeze({
 const PLAN = planOf(TEST_MEDIA_CONFIG, ROW).plan;
 const report = (partNumber: unknown, size: unknown = 16 * MIB, etag: unknown = `"etag-${String(partNumber)}"`) => ({ partNumber, etag, size });
 
+// The complete call's fields message. It named reports alone until the recorder's trim (the TK design's T6) let
+// complete carry a trim beside them; the parts call's stays as it was.
+const COMPLETE_FIELDS = "The request must hold reports, and may hold a trim, and nothing else.";
+const BAD_TRIM = "The trim must be a start and an end in whole milliseconds, the end null or at least half a second after the start.";
+
 describe("readStepBody", () => {
+  // Every body now carries trim, null when none was sent (the TK design's T6), so these two pins name it on purpose.
   it("reads the parts call's reports and wanted part numbers, as copies", () => {
     const reports = [report(1)];
     const want = [2, 3];
     const read = readStepBody({ reports, want }, "parts");
-    expect(read).toEqual({ ok: true, body: { reports, want } });
+    expect(read).toEqual({ ok: true, body: { reports, want, trim: null } });
     if (!read.ok) throw new Error("expected a body");
     expect([read.body.reports === reports, read.body.want === want, Object.isFrozen(read.body)]).toEqual([false, false, true]);
   });
 
-  it("reads the complete call's reports, with nothing wanted", () => {
-    expect(readStepBody({ reports: [] }, "complete")).toEqual({ ok: true, body: { reports: [], want: [] } });
+  it("reads the complete call's reports, with nothing wanted and no trim", () => {
+    expect(readStepBody({ reports: [] }, "complete")).toEqual({ ok: true, body: { reports: [], want: [], trim: null } });
+  });
+
+  it("reads a complete call's trim beside its reports, as a frozen copy, an end to the take's end included", () => {
+    const trim = { startMs: 4000, endMs: 751_000 };
+    const read = readStepBody({ reports: [report(1)], trim }, "complete");
+    expect(read).toEqual({ ok: true, body: { reports: [report(1)], want: [], trim } });
+    if (!read.ok) throw new Error("expected a body");
+    expect([read.body.trim === trim, Object.isFrozen(read.body.trim)]).toEqual([false, true]);
+    expect(readStepBody({ reports: [], trim: { startMs: 4000, endMs: null } }, "complete"))
+      .toEqual({ ok: true, body: { reports: [], want: [], trim: { startMs: 4000, endMs: null } } });
+  });
+
+  // The shape alone: whether a trim may be kept (only a recording's, within the cap) is complete/route.ts's to say.
+  it.each<readonly [string, unknown]>([
+    ["no end", { startMs: 4000 }],
+    ["no start", { endMs: null }],
+    ["a third key", { startMs: 0, endMs: null, origin: "take" }],
+    ["a start as text", { startMs: "4000", endMs: null }],
+    ["a start in fractions of a millisecond", { startMs: 4000.5, endMs: null }],
+    ["a negative start", { startMs: -1, endMs: null }],
+    ["a null start", { startMs: null, endMs: null }],
+    ["an end under half a second after the start", { startMs: 4000, endMs: 4499 }],
+    ["an end before the start", { startMs: 4000, endMs: 3000 }],
+    ["a start of 100 hours", { startMs: 360_000_000, endMs: null }],
+    ["null", null],
+    ["a list", [0, null]],
+    ["text", "0-4000"],
+  ])("refuses a complete call's trim with %s, with the trim's 400", (_label, trim) => {
+    expect(readStepBody({ reports: [], trim }, "complete")).toEqual({ ok: false, error: BAD_TRIM });
+  });
+
+  // JSON can't hold 1e400, so it parses to Infinity; an own __proto__, which JSON.parse writes as a key, is a third key.
+  it("refuses a trim of 1e400 and a trim with an own __proto__, as JSON.parse reads them", () => {
+    const infinite = JSON.parse('{"reports":[],"trim":{"startMs":1e400,"endMs":null}}') as unknown;
+    const proto = JSON.parse('{"reports":[],"trim":{"startMs":0,"endMs":null,"__proto__":{"x":1}}}') as unknown;
+    expect([readStepBody(infinite, "complete"), readStepBody(proto, "complete")]).toEqual([{ ok: false, error: BAD_TRIM }, { ok: false, error: BAD_TRIM }]);
+  });
+
+  it("refuses a parts call that sends a trim, and a complete call with a trim and another field", () => {
+    const trim = { startMs: 4000, endMs: null };
+    expect(readStepBody({ reports: [], want: [], trim }, "parts"))
+      .toEqual({ ok: false, error: "The request must hold reports and want, and nothing else." });
+    expect(readStepBody({ reports: [], trim, want: [] }, "complete")).toEqual({ ok: false, error: COMPLETE_FIELDS });
+    expect(readStepBody({ trim }, "complete")).toEqual({ ok: false, error: COMPLETE_FIELDS });
+    const proto = JSON.parse('{"reports":[],"__proto__":{"startMs":0,"endMs":null}}') as unknown;
+    expect(readStepBody(proto, "complete")).toEqual({ ok: false, error: COMPLETE_FIELDS });
   });
 
   it("takes up to 16 reports and 8 wanted part numbers", () => {
@@ -43,8 +95,8 @@ describe("readStepBody", () => {
     ["text", "reports", "parts", "The request must be a JSON object."],
     ["no want on a parts call", { reports: [] }, "parts", "The request must hold reports and want, and nothing else."],
     ["another field on a parts call", { reports: [], want: [], size: 1 }, "parts", "The request must hold reports and want, and nothing else."],
-    ["want on a complete call", { reports: [], want: [] }, "complete", "The request must hold reports, and nothing else."],
-    ["no reports on a complete call", {}, "complete", "The request must hold reports, and nothing else."],
+    ["want on a complete call", { reports: [], want: [] }, "complete", COMPLETE_FIELDS],
+    ["no reports on a complete call", {}, "complete", COMPLETE_FIELDS],
     ["reports that are no list", { reports: { 0: report(1) } }, "complete", "reports must be a list of at most 16 part reports."],
     ["17 reports", { reports: Array.from({ length: 17 }, (_, i) => report(i + 1)) }, "complete", "reports must be a list of at most 16 part reports."],
     ["want that is no list", { reports: [], want: 3 }, "parts", "want must be a list of at most 8 part numbers."],

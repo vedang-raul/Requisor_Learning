@@ -155,16 +155,47 @@ const PANEL_PROPS = [
   "onCancelUpload=cancelTake",
   "discarding=discarding",
   "cancelRefusal=takeState.cancelRefusal",
+  // Added on purpose for the TK design's T12: TakePanel draws R1's trim area from the take's trim, and R2's and R3's
+  // lines from it, the same handle the press reads.
+  "trim=takeTrim",
 ];
 const SEND_TAKE = [
   "if (uploads === null || recording === null || lectureVideo === null || starting) return;",
   "setTakeState(takePressed);",
   "setStarting(true);",
-  "const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start });",
+  // Changed on purpose for the TK design's T11: the press reads the take's trim from useTakeTrim's ref at the press, so
+  // startTake puts it on the start, and an untouched trim (null) leaves the start as it was.
+  "const outcome = await startTake(recording, { lessonId, limits: lectureVideo, askReplace: ask, replaces, isOpen: () => mountedRef.current, start: uploads.start, "
+    + "trim: takeTrim?.wire() ?? null });",
   "if (outcome.kind === \"closed\") return;",
   "setStarting(false);",
   "setTakeState((current) => takeAfter(current, outcome));",
 ];
+/** The take's trim in VideoRecorder (the TK design's T11): useTakeTrim's call as written, if a statement before the first return holds it, its import, and every setRecording. */
+function trimOf(source: Source) {
+  const recorder = recorderOf(source);
+  const body = recorder.body as ts.Block;
+  const firstReturn = body.statements.findIndex(ts.isReturnStatement);
+  const callsOf = (name: string): readonly ts.CallExpression[] => nodesOf(recorder).filter(ts.isCallExpression).filter((call) => call.expression.getText(source) === name);
+  return {
+    hook: callsOf("useTakeTrim").map((call) => {
+      const top = ancestorsOf(call).find((parent) => parent.parent === body);
+      const at = top === undefined ? -1 : body.statements.indexOf(top as ts.Statement);
+      return at >= 0 && at < firstReturn ? written(top as ts.Node, source) : `not on every render: ${written(call, source)}`;
+    }),
+    imported: importedNames(source, "@/components/tutor/take-trim-state"),
+    recordings: callsOf("setRecording").map((call) => written(call, source)),
+  };
+}
+// Changed on purpose by TK's fix (the spec review of 11 Dec): the hook takes both of the server's caps, as the press
+// checks the take against them, so a take the press refuses over either cap opens no trim (D7); it took the length cap alone.
+const TRIM_HOOK = "const takeTrim = useTakeTrim(recording, lectureVideo);";
+const TRIM = {
+  hook: [TRIM_HOOK],
+  imported: ["useTakeTrim"],
+  // Stop's new take, and Record again's none: nothing else ever changes the recording state (D8).
+  recordings: ["setRecording({ file, url: URL.createObjectURL(blob), seconds: secondsRef.current })", "setRecording(null)"],
+};
 const TODAY_QUESTION = "askConfirm(\"Discard this recording and start again? Download it first if you want to keep it.\", { confirmLabel: \"Discard\", danger: true })";
 const RECORD_AGAIN = [
   "if (starting) return;",
@@ -334,6 +365,32 @@ describe("the recorder's take, wired", () => {
     expect(reviewOf(mutated(RECORDER, [["    setTakeState(NO_TAKE);\n", ""]])).again).toEqual(RECORD_AGAIN.filter((line) => line !== "setTakeState(NO_TAKE);"));
     // Without the brief's flag, a lesson whose only video is on YouTube would lose it to a take without U6 m.
     expect(reviewOf(mutated(RECORDER, [["    setBriefYoutube(found?.savedYoutube === true);\n", ""]])).brief).toEqual([]);
+  });
+
+  it("keeps the take's trim beside the take through useTakeTrim on every render, never in the recording state; the press reads it (T11), TakePanel draws it (T12)", () => {
+    expect(trimOf(parsePage(RECORDER))).toEqual(TRIM);
+    // Under a condition, the hooks' order would change between renders; keyed by anything but the take, a new take would
+    // keep the last one's trim; with caps of its own, the trim would open on a take the press, which reads the server's
+    // caps, refuses. (TK's fix: the hook is handed the caps themselves, so the guarded and own-cap mutants say lectureVideo.)
+    const guarded = "const takeTrim = lectureVideo === null ? null : useTakeTrim(recording, lectureVideo);";
+    expect(trimOf(mutated(RECORDER, [[TRIM_HOOK, guarded]])).hook).toEqual([guarded]);
+    expect(trimOf(mutated(RECORDER, [["useTakeTrim(recording, ", "useTakeTrim(null, "]])).hook).toEqual([TRIM_HOOK.replace("(recording, ", "(null, ")]);
+    const ownCaps = "useTakeTrim(recording, { maxUploadBytes: Infinity, maxDurationSeconds: 1800 })";
+    expect(trimOf(mutated(RECORDER, [["useTakeTrim(recording, lectureVideo)", ownCaps]])).hook).toEqual([TRIM_HOOK.replace("useTakeTrim(recording, lectureVideo)", ownCaps)]);
+    // Sent as null, a trim would never travel; read from the trim this render drew rather than from the ref, a time a box's
+    // blur committed in the press's own click would be lost (D9).
+    const sendOf = (source: Source): string => reviewOf(source).send[3];
+    expect(sendOf(mutated(RECORDER, [["trim: takeTrim?.wire() ?? null", "trim: null"]]))).toBe(SEND_TAKE[3].replace("takeTrim?.wire() ?? null", "null"));
+    const drawn = "trim: takeTrim === null ? null : wireTrim(takeTrim.edit, lectureVideo.maxDurationSeconds)";
+    expect(sendOf(mutated(RECORDER, [["trim: takeTrim?.wire() ?? null", drawn]]))).toBe(SEND_TAKE[3].replace("trim: takeTrim?.wire() ?? null", drawn));
+    // Kept in the recording state, a trim's every change would make its effect revoke the URL the take plays from (D8).
+    const pressed = "    setTakeState(takePressed);\n    setStarting(true);\n";
+    const kept = mutated(RECORDER, [[pressed, pressed.replace("\n", "\n    setRecording({ ...recording });\n")]]);
+    expect(trimOf(kept).recordings).toEqual([...TRIM.recordings, "setRecording({ ...recording })"]);
+    // T12: TakePanel is handed the same trim. Without it R1 would draw no trim area; with none, the lines would never show.
+    const panelOf = (source: Source): readonly string[] => reviewOf(source).panel[0].props;
+    expect(panelOf(mutated(RECORDER, [[" trim={takeTrim}", ""]]))).toEqual(PANEL_PROPS.filter((prop) => prop !== "trim=takeTrim"));
+    expect(panelOf(mutated(RECORDER, [["trim={takeTrim}", "trim={null}"]]))).toEqual([...PANEL_PROPS.slice(0, -1), "trim=null"]);
   });
 
   it("Retry and Cancel upload reach the provider; Record again and Back to the lesson ask while the take is at risk", () => {

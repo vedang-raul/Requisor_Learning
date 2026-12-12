@@ -2,17 +2,21 @@
 // (requisor-lecture-video-1119b: R1 and its two variants, R2 and its cards, R3, the first screen and R1's notes),
 // with the named compositions C-R3 and C-R4 for what the mock doesn't draw. 3.3c adds R4's second line and R1's
 // two questions, which C-R2 splits into a title and a message. Y26 gives R4 its own lines for a sign-out (C-R12) and
-// rewords C-R3's, so neither sends the tutor to a new tab. Apostrophes are straight, as the mock writes them; the two
-// characters past ASCII are written in the source as escapes.
+// rewords C-R3's, so neither sends the tutor to a new tab. TK adds the trim's legend and Reset, and its three lines
+// (the trim mock of 11 Dec, Open Design project requisor-feedback-1211, recorder-trim.html), with times on the
+// editor's clock. Apostrophes are straight, as the mock writes them; the two characters past ASCII are written in the
+// source as escapes.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SAVE_CARDS } from "@/lib/captions/caption-editor-words";
 import type { CreateRefusal } from "@/lib/uploads/types";
 import { ENDED_CARD, retryLine, SIGNED_OUT_LINES, START_REFUSED } from "@/lib/uploads/upload-words";
 import {
-  CLOSE_QUESTION, DOT, lessonLine, r4Line, takeStartRefusalLine, uploadedTo, uploadingTo, RECORD_AGAIN_QUESTION, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD,
-  TAKE_CANCEL_SIGNED_OUT, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES, TAKE_START_REFUSED, TAKE_TRY_AGAIN,
+  CLOSE_QUESTION, DOT, learnersSeeLine, lessonLine, r4Line, takeStartRefusalLine, trimLine, trimmedOnFinishLine, uploadedTo, uploadingTo,
+  RECORD_AGAIN_QUESTION, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_CANCEL_SIGNED_OUT, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES,
+  TAKE_START_REFUSED, TAKE_TRIM, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
+import { editorClock } from "@/lib/video/editor-words";
 
 const MIDDLE_DOT = String.fromCharCode(0x00b7);
 const ELLIPSIS = String.fromCharCode(0x2026);
@@ -26,6 +30,7 @@ const allWords = (): readonly string[] => [
   ...Object.values(TAKE_FRAME), ...Object.values(TAKE_CONFLICT_CARD), ...Object.values(TAKE_REPLACED_CARD), ...Object.values(TAKE_ENDED_CARD),
   ...Object.values(TAKE_START_REFUSED), ...Object.values(RECORD_AGAIN_QUESTION), ...Object.values(CLOSE_QUESTION), TAKE_TRY_AGAIN, DOT,
   ...TAKE_SIGNED_OUT_LINES, TAKE_CANCEL_SIGNED_OUT, lessonLine("a", "b"), uploadingTo("a"), uploadedTo("a"), r4Line(38),
+  ...Object.values(TAKE_TRIM), trimLine(4, 751), trimmedOnFinishLine(4, 751), learnersSeeLine(4, 751),
 ];
 
 describe("the recorder's words for a take", () => {
@@ -124,6 +129,25 @@ describe("the recorder's words for a take", () => {
       signedOut, noAnswer, tooOften: "Too many uploads were started just now, so this one didn't start. Wait a minute, then try again.",
       lessonGone: "This lesson couldn't be found, so the upload didn't start. You can still download a copy.", fileRefused, failed,
     });
+  });
+
+  it("TK's trim words: the legend, Reset and the three lines, in the approved words, times on the editor's clock", () => {
+    // The trim mock of 11 Dec (recorder-trim.html): the legend and Reset (R1, :377), R2's line under Use this take
+    // once something is trimmed (:396), and R3 a's line under the progress row and R3 b's in the green box (:411, :412).
+    expect(TAKE_TRIM).toEqual({ legend: "Trim before upload", reset: "Reset" });
+    expect(Object.isFrozen(TAKE_TRIM)).toBe(true);
+    expect(trimLine(4, 751)).toBe("Uploads the whole take. Learners see it from 0:04 to 12:31. You can trim it again later in the lesson.");
+    expect(trimmedOnFinishLine(4, 751)).toBe("When the upload finishes, the trimmed version is made: learners see it from 0:04 to 12:31.");
+    expect(learnersSeeLine(4, 751)).toBe("Learners see it from 0:04 to 12:31.");
+    // The times are editorClock's whole seconds, rounded as it rounds them, and h:mm:ss from an hour on; the time
+    // boxes keep tenths.
+    expect([learnersSeeLine(4.4, 750.6), learnersSeeLine(0, 3725)]).toEqual(["Learners see it from 0:04 to 12:31.", "Learners see it from 0:00 to 1:02:05."]);
+    const times: ReadonlyArray<readonly [number, number]> = [[4.031, 750.5], [59.5, 3599.5], [0, 14_400]];
+    const clocked = (start: number, end: number): string => `from ${editorClock(start)} to ${editorClock(end)}.`;
+    for (const [start, end] of times) {
+      expect([trimLine(start, end), trimmedOnFinishLine(start, end), learnersSeeLine(start, end)].map((line) => line.includes(clocked(start, end))))
+        .toEqual([true, true, true]);
+    }
   });
 
   it("Y26's signed-out lines never send the tutor to a new tab or say to come back", () => {

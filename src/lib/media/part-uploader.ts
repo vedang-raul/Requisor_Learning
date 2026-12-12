@@ -24,7 +24,7 @@ export const PARTS_IN_FLIGHT = 3;
 export const URL_FRESH_MS = 600_000;
 /** How long a PUT may go with no bytes sent before it is cut off and tried again. */
 export const STALL_MS = 30_000;
-/** The parts route's MAX_REPORTS and MAX_WANTED (upload-reports.ts:22-25), which upload-answers-contract.test.ts pins. */
+/** The parts route's MAX_REPORTS and MAX_WANTED (upload-reports.ts:25-28), which upload-answers-contract.test.ts pins. */
 export const REPORTS_PER_CALL = 16;
 export const URLS_PER_CALL = 8;
 
@@ -73,6 +73,11 @@ export type UploadRun<Id> = {
   readonly env: UploaderEnv<Id>;
   readonly signal: AbortSignal;
   readonly onProgress?: (progress: UploadProgress) => void;
+  /**
+   * More of complete's body, sent before its reports, such as the recorder's trim of a take (the TK design's T11): a
+   * plain object without reports, copied as the run starts. Left out, complete's body is exactly { reports }.
+   */
+  readonly completeFields?: Readonly<Record<string, unknown>>;
 };
 
 /**
@@ -104,13 +109,14 @@ type Ending =
   | { readonly kind: "aborted" }
   | { readonly kind: "stopped"; readonly stop: CallStop };
 
-/** The run's arguments, checked: the plan, the done and unreported parts copied and the two route paths. */
+/** The run's arguments, checked: the plan, the done and unreported parts copied, the two route paths and complete's other fields copied. */
 type Checked = {
   readonly plan: readonly PlannedPart[];
   readonly done: readonly PartRecord[];
   readonly unreported: readonly PartRecord[];
   readonly partsUrl: string;
   readonly completeUrl: string;
+  readonly completeFields: Readonly<Record<string, unknown>>;
 };
 
 /** A part URL on hand, and when it arrived by env.now(). */
@@ -132,6 +138,25 @@ const sorted = (records: readonly PartRecord[]): readonly PartRecord[] => Object
 type Fields = Readonly<Record<string, unknown>>;
 
 const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
+
+const NO_FIELDS: Fields = Object.freeze({});
+
+/** An object made as {} or with no prototype at all: never an array, a class's object, a map or a date. */
+function isPlainObject(value: unknown): value is Fields {
+  if (typeof value !== "object" || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * complete's other fields, as a frozen copy taken now, so a later change to the caller's object sends nothing new; none
+ * when left out. The uploader sends the reports itself, last, so a field named reports is refused.
+ */
+function completeFieldsOf(value: unknown): Fields {
+  if (value === undefined) return NO_FIELDS;
+  if (!isPlainObject(value) || Object.hasOwn(value, "reports")) throw new TypeError("completeFields must be a plain object without reports");
+  return Object.freeze({ ...value });
+}
 
 function doneRecordOf(value: unknown, field: string, sizes: ReadonlyMap<number, number>): PartRecord {
   const { partNumber, etag, size } = isFields(value) ? value : {};
@@ -163,7 +188,7 @@ function routePath(routes: UploadRoutes, name: "partsUrl" | "completeUrl", asset
 }
 
 /** Checks a run's arguments before any lock or request. An error names the field, such as upload.done[2]. */
-function checkRun<Id>({ upload, routes }: UploadRun<Id>): Checked {
+function checkRun<Id>({ upload, routes, completeFields }: UploadRun<Id>): Checked {
   if (!isUuid(upload.assetId)) throw new TypeError(`upload.assetId ${UUID_RULE}`);
   // The plan is cut from sizeBytes, so a blob of another size would send the wrong bytes.
   if (typeof upload.blob?.slice !== "function" || upload.blob.size !== upload.sizeBytes) {
@@ -179,7 +204,7 @@ function checkRun<Id>({ upload, routes }: UploadRun<Id>): Checked {
   const partsUrl = routePath(routes, "partsUrl", upload.assetId);
   return {
     plan, done, unreported: held.filter((part) => !recorded.has(part.partNumber)), partsUrl,
-    completeUrl: routePath(routes, "completeUrl", upload.assetId),
+    completeUrl: routePath(routes, "completeUrl", upload.assetId), completeFields: completeFieldsOf(completeFields),
   };
 }
 
@@ -460,14 +485,15 @@ class PartRun<Id> {
 
   /**
    * Every part is confirmed: reports-only calls until 16 or fewer reports are left, since a call
-   * may carry no more, then complete with the rest. callRoute sends nothing once the run has
-   * ended, so a reports-only call that stops the run sends no complete.
+   * may carry no more, then complete with the rest, after the run's completeFields. callRoute sends
+   * nothing once the run has ended, so a reports-only call that stops the run sends no complete.
    */
   private async finish(): Promise<Ending> {
     while (this.ending === null && this.pending.length > REPORTS_PER_CALL) await this.partsCall();
     const reports = [...this.pending].sort(byNumber);
     this.pending = [];
-    return this.end(completeEnding(await callRoute(this.calls, this.checked.completeUrl, JSON.stringify({ reports }))));
+    const body = JSON.stringify({ ...this.checked.completeFields, reports });
+    return this.end(completeEnding(await callRoute(this.calls, this.checked.completeUrl, body)));
   }
 }
 

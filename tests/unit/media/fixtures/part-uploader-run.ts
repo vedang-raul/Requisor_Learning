@@ -117,6 +117,8 @@ export type Options = {
   readonly random?: () => number;
   /** env.now, the global clock when not given. */
   readonly now?: () => number;
+  /** The run's completeFields (the TK design's T11), left out of the run when not given, as a file's upload leaves them. */
+  readonly completeFields?: Readonly<Record<string, unknown>>;
 };
 
 /** One upload's inputs: the plan, the stand-ins and the run's own arguments. */
@@ -151,7 +153,8 @@ export function start(options: Options = {}) {
   const pieces = inputs(options);
   const { upload, routes, env, caller, onProgress } = pieces;
   if (options.abortFirst === true) caller.abort();
-  const promise = uploadParts({ upload, routes, env, signal: caller.signal, onProgress });
+  const fields = options.completeFields === undefined ? {} : { completeFields: options.completeFields };
+  const promise = uploadParts({ upload, routes, env, signal: caller.signal, onProgress, ...fields });
   return { ...pieces, promise, outcome: resultOf(promise) };
 }
 

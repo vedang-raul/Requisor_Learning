@@ -47,11 +47,11 @@ describe("upload-answers", () => {
   it("completeOutcomeOf maps complete's 200 answers", () => {
     const done = ["uploaded", "processing", "ready", "failed", "quarantined"];
     expect(each(done, (status) => completeOutcomeOf({ status }))).toEqual(done.map((status) => [status, { kind: "completed", status }]));
-    // CreateJob's refusal answers failed with an error beside it (complete/route.ts:47).
+    // CreateJob's refusal answers failed with an error beside it (complete/route.ts:55).
     expect(completeOutcomeOf({ status: "failed", error: "The video could not be processed." })).toEqual({ kind: "completed", status: "failed" });
     expect(completeOutcomeOf({ status: "rejected", reason: "wrong_file_type" }))
       .toEqual({ kind: "stopped", reason: "rejected", rejectReason: "wrong_file_type" });
-    // afterUpload answers an upload already rejected with its status alone (complete/route.ts:113).
+    // afterUpload answers an upload already rejected with its status alone (complete/route.ts:131).
     expect([completeOutcomeOf({ status: "rejected" }), completeOutcomeOf({ status: "rejected", reason: 7 })])
       .toEqual([{ kind: "stopped", reason: "rejected", rejectReason: null }, { kind: "stopped", reason: "rejected", rejectReason: null }]);
     expect([completeOutcomeOf({ status: "deleting" }), completeOutcomeOf({ status: "deleted" })])

@@ -10,7 +10,7 @@ export const MAX_ATTEMPTS = 7;
 export const CALL_LIMIT_MS = 120_000;
 /**
  * The longest Retry-After waited out. The parts and complete routes limit in fixed 60 s windows
- * (parts/route.ts:22, complete/route.ts:27), so theirs is at most 60; a longer one is a guard.
+ * (parts/route.ts:22, complete/route.ts:32), so theirs is at most 60; a longer one is a guard.
  */
 export const MAX_RATE_WAIT_MS = 60_000;
 
@@ -175,7 +175,7 @@ function verdictOf(attempt: Try): Verdict {
  * POSTs the JSON body to an upload route, up to MAX_ATTEMPTS times. A network failure, the time
  * limit or a 5xx waits out the backoff, and a 429 its Retry-After when that is 60 s or less, or
  * the backoff when it has none. Every try sends the same body, which the routes take again
- * safely (repository.ts:108-111). Once the run's signal aborts, nothing more is sent and whatever
+ * safely (repository.ts:109-112). Once the run's signal aborts, nothing more is sent and whatever
  * comes back is dropped.
  */
 export async function callRoute<Id>(setup: CallSetup<Id>, url: string, body: string): Promise<CallResult> {

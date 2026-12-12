@@ -267,6 +267,17 @@ describe("POST /api/media/assets/<assetId>/renders/: the daily limit of new vers
     expect(world.events).toEqual(["BEGIN", "COMMIT", CREATE_JOB]);
   });
 
+  // The TK design's T8 (plan Q12 a): a take the recorder trimmed went live today as an edit render of its span, the
+  // take's own, so the count leaves it out and the tutor still has ten versions, as for any video uploaded today. The
+  // fake counts by the statement the route sends (fixtures/upload-renders.ts), so the route's own filter is what leaves
+  // the take out: without it this is the eleventh version, 429 (TK's fix, the server-tests review of 11 Dec).
+  it("an edit leaves out a trimmed take's first version, an edit render the take's own, so the take still has ten", async () => {
+    const take = firstRender({ kind: "edit", edit: { kept: [{ startMs: 4000, endMs: 751_000 }], origin: "take" }, ageMs: 23 * HOUR_MS });
+    const { world } = setUp(liveIn([take, ...editsAged([22, 20, 18, 16, 14, 12, 10, 8, 6])]), [JOB_CREATED]);
+    expect(await answerOf(await call())).toEqual([200, NO_STORE, { status: "processing" }]);
+    expect([world.state().renders.length, madeOf(world).kind, madeOf(world).edit]).toEqual([11, "edit", { kept: NORMALIZED }]);
+  });
+
   it("the eleventh version answers 429 with the code version_limit and the wait until the oldest is a day old", async () => {
     // The oldest version is 22 hours less 500 ms old, so its day ends in 2 hours and 500 ms: 7,201 whole seconds.
     const edits = editsAged([22, 20, 18, 16, 14, 12, 10, 8, 6, 4]).map((render, index) => (index === 0 ? { ...render, ageMs: render.ageMs - 500 } : render));

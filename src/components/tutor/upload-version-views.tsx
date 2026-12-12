@@ -4,11 +4,12 @@
 // while the version is made, E4's Done card, and U5's Edit video button, in the approved frames' words
 // (version-words.ts). Plain functions that call no hooks, as the tab's own parts are, so a test reads every
 // handler from the tree. E4's Failed and Daily limit cards are the tab's alert card, so the tab draws them itself.
+// The TK design's T13 adds the line under the buttons while Edit video waits for a trimmed take's full-length copy.
 import type { ReactNode } from "react";
 import { CheckCircle2, Loader2, Scissors } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PROCESSING_FRAME } from "@/lib/uploads/upload-words";
-import { makingLine, VERSION_BUTTONS, VERSION_MAKING } from "@/lib/uploads/version-words";
+import { makingLine, EDIT_WAITS_LINE, VERSION_BUTTONS, VERSION_MAKING } from "@/lib/uploads/version-words";
 
 /** E3's block (editor.html:525-530), drawn as the tab draws U4's steps: one step in progress, read out as such, then what learners see meanwhile. */
 export function versionProgress(startedAt: number | null, now: number): ReactNode {
@@ -40,6 +41,14 @@ export function versionDoneCard(line: string): ReactNode {
       </div>
     </div>
   );
+}
+
+/**
+ * The owner's line under the buttons while Edit video waits for the full-length copy of a take trimmed in the recorder
+ * (11 Dec, answer 2a), in the small grey type of the box's other lines, so the Record and Upload video tabs draw it alike.
+ */
+export function editWaitsLine(): ReactNode {
+  return <p className="mt-2 text-xs text-zinc-500">{EDIT_WAITS_LINE}</p>;
 }
 
 /** U5's Edit video (upload.html:677): outline and small, with the scissors. */

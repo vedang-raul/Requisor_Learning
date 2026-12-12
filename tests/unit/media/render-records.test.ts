@@ -16,8 +16,9 @@ import {
 beforeEach(resetPool);
 
 // 38 seconds to start a resend, plus render-jobs.ts's 12-second bound on CreateJob, leaves 10 of
-// MediaConvert's 60 for the clocks and the request's travel.
-const LATEST = "SELECT id, status, job_id, content_key_wrapped, "
+// MediaConvert's 60 for the clocks and the request's travel. kind and edit joined the read with the
+// recorder's trim (the TK design's T7), so a resend of a trimmed take's first version keeps its clips.
+const LATEST = "SELECT id, status, job_id, content_key_wrapped, kind, edit, "
   + "(status = 'queued' AND job_id IS NULL AND created_at > NOW() - INTERVAL '38 seconds') AS resendable "
   + "FROM media_renders WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1";
 const LOCK = "SELECT a.id FROM media_assets a JOIN media_renders r ON r.asset_id = a.id WHERE a.id = $1 AND r.id = $2 FOR UPDATE OF a";
@@ -28,20 +29,42 @@ const MOVE_ASSET = "UPDATE media_assets SET status = $2, updated_at = NOW() WHER
 const JOB_ID = "1671476818694-phptj0";
 const WRAPPED = Buffer.alloc(45, 9);
 const CREATE_JOB_FAILED = "The video couldn't be sent for processing. Try again.";
+// A transcode unless the test says otherwise, as every render was before the recorder's trim (the TK design's T7).
 const renderRow = (changes: Row = {}): Row => ({
-  id: RENDER, status: "queued", job_id: null, content_key_wrapped: WRAPPED, resendable: true, ...changes,
+  id: RENDER, status: "queued", job_id: null, content_key_wrapped: WRAPPED, kind: "transcode", edit: null, resendable: true, ...changes,
 });
+const SPAN = { startMs: 4000, endMs: 751_000 };
 const failure = (changes: Partial<Record<keyof FailedRender, unknown>> = {}): FailedRender => loose<FailedRender>({
   assetId: ASSET, renderId: RENDER, event: "create_job_refused_or_no_id", errorCode: "create_job_failed",
   assetTrigger: "job_error_or_canceled", ...changes,
 });
 
 describe("latestRender", () => {
+  // kept joined the answer with the recorder's trim (the TK design's T7): null for a transcode, which has no clips.
   it("reads the asset's newest render, with whether a CreateJob may be sent again", async () => {
     const client = fakeClient([[LATEST, [renderRow()]]]);
     const found = await latestRender(ASSET, loose<QueryClient>(client));
-    expect(found).toEqual({ renderId: RENDER, status: "queued", jobId: null, contentKeyWrapped: WRAPPED, resendable: true });
+    expect(found).toEqual({ renderId: RENDER, status: "queued", jobId: null, contentKeyWrapped: WRAPPED, resendable: true, kept: null });
     expect(client.calls).toEqual([{ sql: LATEST, params: [ASSET] }]);
+  });
+
+  it("reads a trimmed take's first version with its one kept span, which a resend clips to", async () => {
+    const row = renderRow({ kind: "edit", edit: { kept: [SPAN], origin: "take" } });
+    const found = await latestRender(ASSET, loose<QueryClient>(fakeClient([[LATEST, [row]]])));
+    expect(found?.kept).toEqual([SPAN]);
+    expect(Object.isFrozen(found?.kept)).toBe(true);
+  });
+
+  // JSONB hands keys back in its own order, and a version stores the editor's state beside its kept spans (PTb).
+  it("reads a version's kept spans whatever else its edit stores beside them, in any key order", async () => {
+    const kept = [{ startMs: 0, endMs: 60_000 }, { startMs: 120_000, endMs: 180_000 }];
+    const row = renderRow({ kind: "edit", status: "submitted", job_id: JOB_ID, edit: { editor: { version: 1 }, kept } });
+    expect((await latestRender(ASSET, loose<QueryClient>(fakeClient([[LATEST, [row]]]))))?.kept).toEqual(kept);
+  });
+
+  it("reads a transcode's kept as null, whatever its edit column holds", async () => {
+    const row = renderRow({ edit: { kept: [SPAN] } });
+    expect((await latestRender(ASSET, loose<QueryClient>(fakeClient([[LATEST, [row]]]))))?.kept).toBeNull();
   });
 
   it("hands back its own copy of the wrapped key", async () => {
@@ -80,6 +103,14 @@ describe("latestRender", () => {
     ["content_key_wrapped", { content_key_wrapped: Buffer.alloc(16) }],
     ["content_key_wrapped", { content_key_wrapped: "wrapped" }],
     ["resendable", { resendable: "yes" }],
+    // An edit render's stored list passed readKeptSpans before it was stored, so one it can't read is a fault.
+    ["kind", { kind: "copy" }],
+    ["kind", { kind: null }],
+    ["edit", { kind: "edit", edit: null }],
+    ["edit", { kind: "edit", edit: { origin: "take" } }],
+    ["edit", { kind: "edit", edit: { kept: [] } }],
+    ["edit", { kind: "edit", edit: { kept: [{ startMs: 4000, endMs: 3000 }] } }],
+    ["edit", { kind: "edit", edit: [SPAN] }],
   ])("refuses a row with a damaged %s", async (column, changes) => {
     const client = fakeClient([[LATEST, [renderRow(changes)]]]);
     expect(isRefusalOf(await rejectionOf(() => latestRender(ASSET, loose<QueryClient>(client))), column)).toBe(true);

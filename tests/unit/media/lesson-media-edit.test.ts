@@ -25,7 +25,7 @@ const KEPT_MS = 120_700;
 const editRow = (changes: Row = {}): Row => ({
   title: "Week 1", course_title: "Intro",
   live_status: "ready", live_source: "file", live_file_name: "lecture.mp4", live_duration_ms: 600_000,
-  live_id: LIVE_ASSET, live_source_key: LIVE_KEY, live_current_render_id: OTHER_RENDER, live_current_kind: "transcode",
+  live_id: LIVE_ASSET, live_source_key: LIVE_KEY, live_current_render_id: OTHER_RENDER, live_current_kind: "transcode", live_has_copy: true,
   live_render_id: RENDER, live_render_kind: "edit", live_render_status: "submitted", live_render_job_id: JOB,
   live_render_created_at: EDITED, live_render_edit: { kept: KEPT }, live_render_claimable: true, live_render_queued_too_long: false,
   pending_id: null,
@@ -42,6 +42,8 @@ describe("getLessonMediaState: the live video's new version (E3)", () => {
       assetId: LIVE_ASSET, status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 600_000,
       newVersion: { renderStatus: "submitted", keptMs: KEPT_MS, createdAt: EDITED.toISOString() },
       renderId: RENDER, jobId: JOB, claimable: true, queuedTooLong: false, sourceKey: LIVE_KEY, currentRenderId: OTHER_RENDER, edited: false,
+      // Added on purpose (the TK design's T10): the first version is the copy, and a new version, an edit, is never one.
+      hasCopy: true, copyStatus: null,
     });
     expect([Object.isFrozen(live), Object.isFrozen(live?.newVersion)]).toEqual([true, true]);
   });
@@ -105,8 +107,10 @@ describe("getLessonMediaState: the live video's new version (E3)", () => {
     expect(sql).toContain("(lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable");
     expect(sql).toContain("(lr.status = 'queued' AND lr.job_id IS NULL AND lr.created_at <= NOW() - INTERVAL '10 minutes') AS live_render_queued_too_long");
     // Two newest renders read, the pending asset's and the live asset's; the live asset's current
-    // render is joined by its id beside them (task 5.2s).
-    expect(sql.match(/FROM media_renders/g)).toHaveLength(2);
+    // render is joined by its id beside them (task 5.2s). Changed on purpose from 2 to 3 (the TK design's
+    // T10): the live asset's full-length copy is asked about too, with EXISTS, which locks nothing either.
+    expect(sql.match(/FROM media_renders/g)).toHaveLength(3);
+    expect(sql).toContain("EXISTS (SELECT 1 FROM media_renders WHERE asset_id = la.id");
     expect(sql.match(/JOIN media_renders cr ON/g)).toHaveLength(1);
     expect(sql).not.toMatch(/FOR (UPDATE|SHARE)/);
   });

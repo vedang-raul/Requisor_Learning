@@ -22,6 +22,9 @@ const STATE = "SELECT l.title, c.title AS course_title, "
   + "lr.created_at AS live_render_created_at, lr.edit AS live_render_edit, "
   + "(lr.status = 'submitted' AND (lr.checked_at IS NULL OR lr.checked_at <= NOW() - INTERVAL '15 seconds')) AS live_render_claimable, "
   + "(lr.status = 'queued' AND lr.job_id IS NULL AND lr.created_at <= NOW() - INTERVAL '10 minutes') AS live_render_queued_too_long, "
+  // Added on purpose (the TK design's T10): whether the live asset has its full-length copy, by the copy rule
+  // full-length-copy.ts states. A take the recorder trimmed goes live without one, and Edit video waits for it.
+  + "EXISTS (SELECT 1 FROM media_renders WHERE asset_id = la.id AND kind = 'transcode' AND status = 'complete') AS live_has_copy, "
   + "pa.id AS pending_id, pa.status AS pending_status, pa.source AS pending_source, pa.file_name AS pending_file_name, "
   + "pa.source_bytes AS pending_size_bytes, pa.created_at AS pending_created_at, pa.owner_user_id AS pending_owner_user_id, "
   + "pa.source_key AS pending_source_key, "
@@ -61,7 +64,7 @@ const lessonOnly: Row = {
   title: "Week 1", course_title: "Intro", live_status: null, live_source: null, live_file_name: null, live_duration_ms: null,
   live_id: null, live_source_key: null, live_current_render_id: null, live_current_kind: null, live_render_id: null, live_render_kind: null,
   live_render_status: null, live_render_job_id: null, live_render_created_at: null, live_render_edit: null,
-  live_render_claimable: null, live_render_queued_too_long: null,
+  live_render_claimable: null, live_render_queued_too_long: null, live_has_copy: false,
   pending_id: null, pending_status: null, pending_source: null, pending_file_name: null, pending_size_bytes: null,
   pending_created_at: null, pending_owner_user_id: null, pending_source_key: null, pending_expired: null, uploaded_bytes: "0",
   render_id: null, render_status: null, render_error_code: null, render_job_id: null, render_claimable: null,
@@ -71,6 +74,8 @@ const withBoth = (changes: Row = {}): Row => ({
   ...lessonOnly,
   live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 754_000,
   live_id: LIVE_ASSET, live_source_key: LIVE_KEY, live_current_render_id: OTHER_RENDER, live_current_kind: "transcode",
+  // Its first version, a transcode, is its full-length copy.
+  live_has_copy: true,
   pending_id: ASSET, pending_status: "processing", pending_source: "file", pending_file_name: "lecture.mp4",
   pending_size_bytes: "6442450944", pending_created_at: CREATED, pending_owner_user_id: OWNER, pending_source_key: SOURCE_KEY,
   pending_expired: false, uploaded_bytes: "6442450944", render_id: RENDER, render_status: "submitted", render_error_code: null,
@@ -90,6 +95,8 @@ describe("getLessonMediaState", () => {
       live: {
         assetId: LIVE_ASSET, status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, newVersion: null,
         renderId: null, jobId: null, claimable: false, queuedTooLong: false, sourceKey: LIVE_KEY, currentRenderId: OTHER_RENDER, edited: false,
+        // Added on purpose (the TK design's T10): server-only, for the status read's copy step and editWaits.
+        hasCopy: true, copyStatus: null,
       },
       pending: {
         assetId: ASSET, status: "processing", renderStatus: "submitted", errorCode: null, source: "file", fileName: "lecture.mp4",
@@ -194,6 +201,63 @@ describe("getLessonMediaState", () => {
     expect(isRefusalOf(await rejectionOf(() => getLessonMediaState(LESSON, loose<QueryClient>(null))), "client")).toBe(true);
     expect(fake.query).not.toHaveBeenCalled();
     expect(poolQuery).not.toHaveBeenCalled();
+  });
+});
+
+// The TK design's T10: a take the recorder trimmed goes live on an edit render with no complete transcode, so the
+// status read queues its full-length copy and follows it. Both fields are server-only, as the reconcile's are.
+describe("getLessonMediaState: the live video's full-length copy", () => {
+  const COPY_JOB = "1671476818694-copy01";
+  /** A trimmed take live on its first version, an edit (OTHER_RENDER), whose newest render is the copy (RENDER), a transcode. */
+  const copyRow = (changes: Row = {}): Row => withBoth({
+    live_current_kind: "edit", live_has_copy: false, live_render_id: RENDER, live_render_kind: "transcode", live_render_status: "submitted",
+    live_render_job_id: COPY_JOB, live_render_created_at: CREATED, live_render_edit: null, live_render_claimable: true,
+    live_render_queued_too_long: false, ...changes,
+  });
+  const liveOf = async (row: Row) => (await getLessonMediaState(LESSON, asClient(client([[STATE, [row]]]))))?.live;
+
+  it("asks whether the live asset has a complete transcode by the copy rule, under its own name", async () => {
+    const fake = client();
+    await getLessonMediaState(LESSON, asClient(fake));
+    expect(fake.calls[0].sql).toContain(
+      "EXISTS (SELECT 1 FROM media_renders WHERE asset_id = la.id AND kind = 'transcode' AND status = 'complete') AS live_has_copy",
+    );
+  });
+
+  it.each<readonly [string, unknown, boolean]>([
+    ["true", true, true], ["false", false, false], ["null", null, false], ["text", "t", false], ["a number", 1, false],
+  ])("reads hasCopy from a flag given as %s, so only a true flag says the copy is there", async (_label, flag, hasCopy) => {
+    expect((await liveOf(withBoth({ live_has_copy: flag })))?.hasCopy).toBe(hasCopy);
+  });
+
+  it.each(["queued", "submitted", "complete", "error", "canceled"])(
+    "reports a %s transcode that isn't the current render as the copy's status, with what the reconcile needs, and never as a new version",
+    async (status) => {
+      const live = await liveOf(copyRow({ live_render_status: status, live_render_claimable: false }));
+      expect(live).toMatchObject({ copyStatus: status, newVersion: null, renderId: RENDER, jobId: COPY_JOB, hasCopy: false, edited: true });
+    },
+  );
+
+  it("passes the copy's due flags on, as for a new version: claimable when submitted and unchecked, overdue when queued too long", async () => {
+    expect(await liveOf(copyRow())).toMatchObject({ copyStatus: "submitted", claimable: true, queuedTooLong: false });
+    const stuck = copyRow({ live_render_status: "queued", live_render_job_id: null, live_render_claimable: false, live_render_queued_too_long: true });
+    expect(await liveOf(stuck)).toMatchObject({ copyStatus: "queued", jobId: null, claimable: false, queuedTooLong: true });
+  });
+
+  it.each<readonly [string, Row]>([
+    ["is the current render", { live_render_id: OTHER_RENDER, live_render_kind: "edit", live_render_status: "complete", live_render_edit: { kept: [] } }],
+    ["is a transcode that is the current render, a file's first version", { live_current_kind: "transcode", live_render_id: OTHER_RENDER }],
+    ["is an edit, a new version", { live_render_kind: "edit", live_render_edit: { kept: [{ startMs: 0, endMs: 1_000 }] } }],
+    ["is none: the LATERAL finds no row", {
+      live_render_id: null, live_render_kind: null, live_render_status: null, live_render_job_id: null, live_render_created_at: null,
+      live_render_claimable: null, live_render_queued_too_long: null,
+    }],
+  ])("gives no copy status when the newest render %s", async (_label, changes) => {
+    expect((await liveOf(copyRow(changes)))?.copyStatus).toBeNull();
+  });
+
+  it("refuses a damaged status on the copy, which the reconcile would be handed", async () => {
+    expect(isRefusalOf(await rejectionOf(() => liveOf(copyRow({ live_render_status: "bogus" }))), "live_render_status")).toBe(true);
   });
 });
 

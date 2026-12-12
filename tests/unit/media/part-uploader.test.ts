@@ -8,7 +8,7 @@
 import {
   CALL_LIMIT_MS, MAX_ATTEMPTS, MAX_RATE_WAIT_MS, PARTS_IN_FLIGHT, REPORTS_PER_CALL, STALL_MS, URL_FRESH_MS,
   URLS_PER_CALL, retryDelayMs, uploadParts, type FetchFn, type PartUpload, type UploadLocks, type UploadProgress,
-  type UploadRoutes, type UploadTimers,
+  type UploadRoutes, type UploadRun, type UploadTimers,
 } from "@/lib/media/part-uploader";
 import { partPlan, type PartRecord } from "@/lib/media/parts";
 import { UUID_RULE } from "@/lib/media/rules";
@@ -22,6 +22,11 @@ import {
   PART, COMPLETED, settle, advance, doneAt, reportOf, storedOn, storedBy, heldAt, stopped, listsOf, tooMany, inTurn,
   answerOpen, resultOf, type Options, inputs, start, rejectionOf, isIllegal, numbersOf, range,
 } from "./fixtures/part-uploader-run";
+
+/** R2's trim of the mock's take (recorder-trim.html:396), as the recorder sends it beside complete's reports (the TK design's T11). */
+const TRIM = Object.freeze({ startMs: 4000, endMs: 751_000 });
+/** Why completeFields the uploader can't send are refused. */
+const FIELDS_RULE = "completeFields must be a plain object without reports";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -66,6 +71,35 @@ describe("uploadParts", () => {
       const fits = how === "exactly" ? error instanceof TypeError && error.message === message : isRefusalOf(error, message);
       expect([message, fits]).toEqual([message, true]);
       expect([pieces.locks?.requests, pieces.router.calls, pieces.transport.puts, pieces.blob.slices]).toEqual([[], [], [], []]);
+    }
+  });
+
+  it("completeFields that aren't a plain object without reports are refused before any lock or request (the TK design's T11)", async () => {
+    class Fields {
+      readonly trim = TRIM;
+    }
+    const rows: ReadonlyArray<readonly [label: string, completeFields: unknown]> = [
+      ["null", null], ["an array", [TRIM]], ["a string", "trim"], ["a number", 7], ["a function", () => TRIM],
+      ["a class's object", new Fields()], ["a map", new Map([["trim", TRIM]])], ["a date", new Date(0)],
+      // The uploader sends the reports itself, last, so a field of that name could only be a caller's mistake.
+      ["reports beside the fields", { trim: TRIM, reports: [] }], ["reports alone", { reports: [] }],
+      ["reports with no value", { reports: undefined }],
+    ];
+    for (const [label, completeFields] of rows) {
+      const pieces = inputs({ parts: 2 });
+      const run = { upload: pieces.upload, routes: pieces.routes, env: pieces.env, signal: pieces.caller.signal, completeFields };
+      const error = await rejectionOf(uploadParts(run as UploadRun<unknown>));
+      expect([label, error instanceof TypeError && error.message === FIELDS_RULE]).toEqual([label, true]);
+      expect([label, pieces.locks?.requests, pieces.router.calls, pieces.transport.puts, pieces.blob.slices]).toEqual([label, [], [], [], []]);
+    }
+    // An object with no prototype is a plain object too, and left out or undefined is none: each runs.
+    const bare: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    bare.trim = TRIM;
+    for (const completeFields of [bare, undefined]) {
+      const pieces = inputs({ parts: 1 });
+      const outcome = resultOf(uploadParts({ upload: pieces.upload, routes: pieces.routes, env: pieces.env, signal: pieces.caller.signal, completeFields }));
+      await settle();
+      expect(outcome()).toEqual(COMPLETED);
     }
   });
 
@@ -510,7 +544,7 @@ describe("uploadParts", () => {
     expect(malformedReports.length).toBeGreaterThan(0);
     expect(malformedLater.outcome()).toEqual(stopped("unexpected", { httpStatus: 200, done: [doneAt(12)], unreported: malformedLists.unreported }));
     expect(malformedLists.unreported).toEqual(expect.arrayContaining([...malformedReports]));
-    // Answered, they do. Complete's never do: an upload already past S3 records none (complete/route.ts:188).
+    // Answered, they do. Complete's never do: an upload already past S3 records none (complete/route.ts:222).
     // They stay unreported.
     const answeredLater = start({ parts: 12, done: [doneAt(12)], onComplete: () => refused(409, "replaced") });
     await settle();
@@ -550,6 +584,48 @@ describe("uploadParts", () => {
     expect(completes.map(({ at }) => at)).toEqual([0, 500]);
     expect(completes[1].init.body).toBe(completes[0].init.body);
     expect(numbersOf(completes[1], "reports")).toEqual([1]);
+  });
+
+  it("complete's body: exactly { reports } without completeFields, and the fields, then the reports, with them (the TK design's T11)", async () => {
+    // Without them, today's body: a file's upload and a take sent whole send exactly this (D4).
+    const plain = start({ parts: 2 });
+    await settle();
+    expect([plain.outcome(), plain.router.of("complete").map((call) => call.init.body)])
+      .toEqual([COMPLETED, [JSON.stringify({ reports: plain.transport.puts.map(reportOf) })]]);
+    // With them, the fields first and the reports last, so no field can stand in for the reports; the parts calls carry none.
+    const fields = { trim: TRIM };
+    const trimmed = start({ parts: 2, completeFields: fields });
+    await settle();
+    const [sent] = trimmed.router.of("complete");
+    expect([trimmed.outcome(), sent.init.body]).toEqual([COMPLETED, JSON.stringify({ trim: TRIM, reports: trimmed.transport.puts.map(reportOf) })]);
+    expect(Object.keys(sent.body as object)).toEqual(["trim", "reports"]);
+    expect(trimmed.router.of("parts").map((call) => Object.keys(call.body as object))).toEqual([["reports", "want"]]);
+    // Complete going again after a 502 sends the same body, fields and all.
+    const again = start({ completeFields: fields, onComplete: inTurn(refused(502), "route") });
+    await advance(500);
+    const completes = again.router.of("complete");
+    expect([again.outcome(), completes.length, completes[1].init.body === completes[0].init.body]).toEqual([COMPLETED, 2, true]);
+    expect(Object.keys(completes[1].body as object)).toEqual(["trim", "reports"]);
+    // A Retry is a run of its own from the stop's lists, which run-upload.ts starts from the kept job's fields: complete
+    // carries them again, with the reports the stop left unreported.
+    const stopped = start({ parts: 2, completeFields: fields, onComplete: () => refused(401) });
+    await settle();
+    const retry = start({ parts: 2, completeFields: fields, ...listsOf(stopped.outcome()) });
+    await settle();
+    const [first, second] = [stopped.router.of("complete")[0], retry.router.of("complete")[0]];
+    expect([retry.outcome(), retry.transport.puts, second.init.body === first.init.body]).toEqual([COMPLETED, [], true]);
+    expect(Object.keys(second.body as object)).toEqual(["trim", "reports"]);
+  });
+
+  it("completeFields are read as the run starts: a change to the caller's object afterwards sends nothing new", async () => {
+    const fields: Record<string, unknown> = { trim: TRIM };
+    const run = start({ parts: 1, completeFields: fields, respond: () => "hold" });
+    await settle();
+    fields.trim = { startMs: 0, endMs: 1000 };
+    fields.note = "added later";
+    await answerOpen(run.transport);
+    const [sent] = run.router.of("complete");
+    expect([run.outcome(), sent.body]).toEqual([COMPLETED, { trim: TRIM, reports: run.transport.puts.map(reportOf) }]);
   });
 
   it("lock busy, held until complete", async () => {

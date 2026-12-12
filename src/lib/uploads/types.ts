@@ -1,5 +1,6 @@
 import type { PartRecord } from "@/lib/media/parts";
 import type { EditRequestBody, RenderOutcome } from "@/lib/media/render-request";
+import type { TakeTrim } from "@/lib/media/take-trim";
 import type { AssetStatus, Container, RenderStatus, UploadSource } from "@/lib/media/types";
 import type { StopReason } from "@/lib/media/upload-answers";
 
@@ -14,6 +15,8 @@ import type { StopReason } from "@/lib/media/upload-answers";
 // length a video had before a new version this tab saw go live, and Save new version. 5.3d adds each
 // caption file's source and the automatic captions' part. 3.2e-F1 adds unreported, the parts S3 holds that
 // no call reported, which a stop or an abort keeps so a Retry or a resume reports them rather than sending them again.
+// The TK design's T11 adds a take's trim to the job it starts, which complete carries, and T13 whether Edit video waits
+// for a trimmed take's full-length copy.
 
 /** Where a caption file came from: a tutor's upload or save, or Amazon Transcribe (the status route's CaptionEntry.source, 5.3b). */
 export type CaptionSource = "upload" | "transcribe";
@@ -79,6 +82,11 @@ export type LiveVideo = {
   readonly edited: boolean;
   /** Whether this person may edit the video. Shown only: the renders route decides. */
   readonly canEdit: boolean;
+  /**
+   * Edit video waits: a take trimmed in the recorder is live, and the full-length copy the editor plays is still being
+   * made (the TK design's T13). Kept only when the route says true; left out, it doesn't wait, as before (D14).
+   */
+  readonly editWaits?: true;
 } & CaptionPart;
 
 /** The lesson's pending upload, as the lesson status route answers it (its pendingBody). */
@@ -117,6 +125,12 @@ export type StartJob = {
   readonly container: Container;
   readonly source: UploadSource;
   readonly replaces: string | null;
+  /**
+   * A take's trim from the recorder (the TK design's T11), which complete carries beside its reports, never the create
+   * (D1). Left out for a file and for a take not trimmed, so their complete sends exactly { reports }. A Retry runs the
+   * kept job again, so it carries the same trim.
+   */
+  readonly trim?: TakeTrim;
 };
 
 /**

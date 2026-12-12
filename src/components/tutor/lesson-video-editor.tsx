@@ -13,12 +13,14 @@
 // the loudness held. The newest edit lives in a ref, so a step or an answer that lands after an
 // await starts from it; Close aborts the reading. Since the save mock's S3 the trim is set by the
 // timeline's handles, typed times with their nudges, and Set start here and Set end here, each
-// through trim-input.ts; the shell holds the text being typed, so the views keep no state.
+// through trim-handlers.ts, which the recorder's trim shares (board row TK), and trim-input.ts; the
+// shell holds the text being typed, so the views keep no state.
 import { useEffect, useReducer, useRef, useState } from "react";
 import { browserLeaveTarget } from "@/components/layout/uploads-provider";
 import { EditorVideo, type EditorVideoHandle, type PreviewMedia } from "@/components/lesson/uploaded-video/editor-video";
 import { editorView, type EditorViewProps } from "@/components/tutor/lesson-video-editor-views";
-import type { TrimDraft, TrimHandlers } from "@/components/tutor/trim-controls";
+import type { TrimDraft } from "@/components/tutor/trim-controls";
+import { trimHandlersOf, type TrimCalls } from "@/components/tutor/trim-handlers";
 import { askConfirm } from "@/components/ui/confirm-dialog";
 import { closeOnEscape } from "@/lib/captions/caption-editor-effects";
 import { leaveQuestion } from "@/lib/captions/caption-editor-words";
@@ -39,7 +41,6 @@ import { editorFrame } from "@/lib/video/editor-frame";
 import { initialShellState, pollEditorVideo, shellReducer, versionStep, waitOf, type ShellAction, type ShellState } from "@/lib/video/editor-shell";
 import { pausesFailedLine } from "@/lib/video/editor-words";
 import { playEdit } from "@/lib/video/play-edit";
-import { moveTrim, nudgeTrim, trimAt, trimKey, typeTrim, type TrimSide } from "@/lib/video/trim-input";
 import type { Span } from "@/lib/video/video-editing";
 
 export type LessonVideoEditorProps = {
@@ -376,48 +377,11 @@ function changeFrom(calls: Calls, step: (current: Edit) => Edit): Edit | null {
 }
 
 /**
- * A move of one end of the trim, from the newest edit. The video then shows the new start or end, so the tutor sees
- * where the new version starts or ends, as the sliders' moves did (S3's notes); a move that changes nothing leaves it.
+ * What the trim's handlers (trim-handlers.ts, shared with the recorder's trim) call here: each step from the newest
+ * edit through changeFrom, so a change stops the edit's play; the standing video; and the draft's setter.
  */
-function trimTo(calls: Calls, side: TrimSide, step: (current: Edit) => Edit): void {
-  const next = changeFrom(calls, step);
-  const element = calls.standing();
-  if (next !== null && element !== null) element.currentTime = trimAt(next, side);
-}
-
-/**
- * The trim's inputs (the save mock's S3), each through trim-input.ts, which holds every move as edit-cuts.ts does: to
- * the video, and the start half a second before the end. A drag, a key, a nudge and a time typed with Enter show the
- * new end in the video. A time committed by leaving its box leaves the video where it stands: the click that left the
- * box may be Set ... here or a mark, which reads where the video stands (the review of 11 Dec). A typed time drops the
- * draft whatever it was, so a refused one shows the last good time again. Set start here and Set end here take where
- * the video stands, as Mark start and Mark end do, and leave it there; with no video standing they do nothing. A click
- * on the timeline moves the video alone.
- */
-function trimHandlersOf(calls: Calls): TrimHandlers {
-  const { standing, setTrimDraft } = calls;
-  return {
-    move: (side, seconds) => trimTo(calls, side, (current) => moveTrim(current, side, seconds)),
-    key: (side, key) => trimTo(calls, side, (current) => trimKey(current, side, key) ?? current),
-    nudge: (side, step) => trimTo(calls, side, (current) => nudgeTrim(current, side, step)),
-    type: (side, text) => {
-      setTrimDraft(null);
-      trimTo(calls, side, (current) => typeTrim(current, side, text));
-    },
-    leave: (side, text) => {
-      setTrimDraft(null);
-      changeFrom(calls, (current) => typeTrim(current, side, text));
-    },
-    here: (side) => {
-      const element = standing();
-      if (element !== null) changeFrom(calls, (current) => moveTrim(current, side, element.currentTime));
-    },
-    draft: setTrimDraft,
-    seek: (seconds) => {
-      const element = standing();
-      if (element !== null) element.currentTime = seconds;
-    },
-  };
+function trimCallsOf(calls: Calls): TrimCalls {
+  return { change: (step) => changeFrom(calls, step), standing: calls.standing, setDraft: calls.setTrimDraft };
 }
 
 function handlersOf(calls: Calls, { make, signedOut }: State): Handlers {
@@ -447,7 +411,7 @@ function handlersOf(calls: Calls, { make, signedOut }: State): Handlers {
       send(base === null ? null : wholeBody(base.originalMs, base.capSeconds));
     },
     onTryAgain: () => send(make.kind === "failed" ? make.body : null),
-    onTrim: trimHandlersOf(calls),
+    onTrim: trimHandlersOf(trimCallsOf(calls)),
     onMarkStart: () => mark(markStart),
     onMarkEnd: () => mark(markEnd),
     onCut: () => changeFrom(calls, cutMarked),

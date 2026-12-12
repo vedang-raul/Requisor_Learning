@@ -18,6 +18,8 @@ const ENTRIES: readonly string[] = [
   "authorization.ts", "repository.ts", "transaction.ts", "audit.ts", "fields.ts",
   "lesson-uploads.ts", "go-live.ts", "lesson-media.ts", "upload-progress.ts", "render-records.ts", "render-retry.ts", "render-edit.ts",
   "caption-records.ts", "full-length-copy.ts", "caption-jobs.ts",
+  // The transaction that queues a trimmed take's full-length copy (the TK design's T10); copy-jobs.ts sends its job.
+  "copy-render.ts",
 ];
 
 const parse = (file: string): ts.SourceFile => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);

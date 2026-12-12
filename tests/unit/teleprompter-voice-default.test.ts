@@ -9,7 +9,10 @@ import { join } from "node:path";
 import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Teleprompter, VideoRecorder } from "@/components/tutor/video-recorder";
+// Changed on purpose for 3.3-L10 (TK's T1): Teleprompter left video-recorder.tsx for recorder-teleprompter.tsx, with no
+// re-export.
+import { Teleprompter } from "@/components/tutor/recorder-teleprompter";
+import { VideoRecorder } from "@/components/tutor/video-recorder";
 
 // The teleprompter uses none of these, and loading them would put about 1,100 untested lines into
 // the coverage report.
@@ -24,6 +27,7 @@ jest.mock("@/lib/store", () => ({ useStore: () => ({ state: { user: null }, hydr
 (globalThis as { React?: typeof React }).React = React;
 
 const RECORDER_FILE = join(__dirname, "..", "..", "src", "components", "tutor", "video-recorder.tsx");
+const TELEPROMPTER_FILE = join(__dirname, "..", "..", "src", "components", "tutor", "recorder-teleprompter.tsx");
 const SCRIPT = "# Welcome\nToday we look at how a bakery prices its bread.";
 const noop = (): void => undefined;
 
@@ -120,7 +124,11 @@ describe("VideoRecorder", () => {
     const elements = source.match(/<Teleprompter\b[\s\S]*?\/>/g) ?? [];
     expect(elements).toHaveLength(2);
     expect(elements.filter((element) => !element.includes("voiceFollowByDefault={voiceFollowByDefault}"))).toEqual([]);
-    expect(source).not.toMatch(/residency/i);
-    expect(source).not.toContain("MEDIA_");
+    // Extended on purpose for 3.3-L10 (TK's T1): the teleprompter itself moved to recorder-teleprompter.tsx, so neither
+    // file may read the setting. The two elements above are still VideoRecorder's, in video-recorder.tsx.
+    for (const text of [source, readFileSync(TELEPROMPTER_FILE, "utf8")]) {
+      expect(text).not.toMatch(/residency/i);
+      expect(text).not.toContain("MEDIA_");
+    }
   });
 });

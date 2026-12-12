@@ -252,7 +252,7 @@ export function wrongFileLines(fileName: string): readonly string[] {
 /** C3: the server rejected the upload for a reason other than its type. */
 export const REJECTED_CARD = Object.freeze({ title: "The server refused this upload, so it was removed.", body: "Choose the file again to start over.", choose: "Choose file" });
 
-/** C4: storage no longer holds the upload; the first line is the route's own (complete/route.ts:126). */
+/** C4: storage no longer holds the upload; the first line is the route's own (complete/route.ts:144). */
 export const GONE_CARD = Object.freeze({ title: "This upload is no longer in storage.", body: "Choose the file again to start over.", choose: "Choose file" });
 
 /** C5: the tutor may no longer upload for this lesson. */

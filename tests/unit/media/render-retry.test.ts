@@ -25,26 +25,37 @@ const LESSON_READ = "SELECT lm.lesson_id, (lm.asset_id = $1) IS TRUE AS live FRO
 const LESSON_LOCK = `${LESSON_READ} FOR UPDATE OF lm`;
 const ASSET_LOCK = "SELECT status, source_key FROM media_assets WHERE id = $1 FOR UPDATE";
 const LAST_DAY = "created_at > NOW() - INTERVAL '24 hours'";
-// Every render of the last 24 hours, for the retry, and apart from them the edit renders, the
-// versions a tutor asked for, each with its own wait.
+// The versions a tutor asked for: the edit renders, but for a trimmed take's first version and its retries, which are
+// the take's own (the TK design's T8, plan Q12 a). Until the recorder's trim every edit render was a version, so this
+// filter was kind = 'edit' alone; IS DISTINCT FROM counts an edit with no origin, as every version stores none.
+const ASKED = `kind = 'edit' AND (edit->>'origin') IS DISTINCT FROM 'take' AND ${LAST_DAY}`;
+// Every render of the last 24 hours, for the retry, and apart from them the versions, each with its own wait.
 const COUNTS = "SELECT COUNT(*) FILTER (WHERE status IN ('queued', 'submitted')) AS active, "
   + `COUNT(*) FILTER (WHERE ${LAST_DAY}) AS today, `
   + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS retry_ms, `
-  + `COUNT(*) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) AS versions_today, `
-  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE kind = 'edit' AND ${LAST_DAY}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS version_retry_ms `
+  + `COUNT(*) FILTER (WHERE ${ASKED}) AS versions_today, `
+  + `GREATEST(1, CEIL(EXTRACT(EPOCH FROM (MIN(created_at) FILTER (WHERE ${ASKED}) + INTERVAL '24 hours' - NOW())) * 1000))::int AS version_retry_ms `
   + "FROM media_renders WHERE asset_id = $1";
 const MOVE_ASSET = "UPDATE media_assets SET status = $2, updated_at = NOW() WHERE id = $1 AND status = ANY($3::text[]) RETURNING id";
 const INSERT_RENDER = "INSERT INTO media_renders";
 const AUDIT = "INSERT INTO media_audit";
+// The failed first version's kind and stored edit (the TK design's T7), read under the asset's lock once the retry may go ahead.
+const NEWEST = "SELECT kind, edit FROM media_renders WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1";
 
 const SOURCE_KEY = `dev-test/assets/${ASSET}/source.mp4`;
 const WRAPPED = new Uint8Array(45).fill(7);
 const HOUR_MS = 3_600_000;
 const PENDING_ROW: Row = { lesson_id: LESSON, live: false };
 const ONE_TODAY: Row = { active: "0", today: "1", retry_ms: 23 * HOUR_MS };
+const TRANSCODE: Row = { kind: "transcode", edit: null };
+/** A take trimmed to 0:04-12:31 (747 s), its first version's stored edit, and that edit as insertRender writes it. */
+const SPAN = { startMs: 4000, endMs: 751_000 };
+const TAKE: Row = { kind: "edit", edit: { kept: [SPAN], origin: "take" } };
+const TAKE_EDIT = '{"kept":[{"startMs":4000,"endMs":751000}],"origin":"take"}';
 
+// capSeconds, the settings' cap today, joined the retry with the recorder's trim (the TK design's T7): 1800 s as in dev.
 const retry = (changes: Partial<Record<keyof RenderRetry, unknown>> = {}): RenderRetry =>
-  loose<RenderRetry>({ renderId: RENDER, contentKeyWrapped: WRAPPED, userId: OWNER, ...changes });
+  loose<RenderRetry>({ renderId: RENDER, contentKeyWrapped: WRAPPED, userId: OWNER, capSeconds: 1800, ...changes });
 
 type Found = {
   /** The lesson row the lock finds; null for none. */
@@ -53,28 +64,34 @@ type Found = {
   readonly status?: AssetStatus | null;
   readonly counts?: Row;
   readonly moved?: boolean;
+  /** The asset's newest render: its kind and stored edit; null for none. */
+  readonly newest?: Row | null;
 };
 
 /** A connection whose locks find the lesson row and the asset, whose count finds the renders given, and whose move updates a row unless told not to. */
-function lockWorld({ lesson = PENDING_ROW, status = "failed", counts = ONE_TODAY, moved = true }: Found = {}): FakeClient {
+function lockWorld({ lesson = PENDING_ROW, status = "failed", counts = ONE_TODAY, moved = true, newest = TRANSCODE }: Found = {}): FakeClient {
   return connectTo(fakeClient([
     [LESSON_LOCK, lesson === null ? [] : [lesson]],
     [ASSET_LOCK, status === null ? [] : [{ status, source_key: SOURCE_KEY }]],
     [COUNTS, [counts]],
+    [NEWEST, newest === null ? [] : [newest]],
     [MOVE_ASSET, (params) => (moved ? [{ id: params[0] }] : [])],
   ]));
 }
 
 const IN_ORDER = ["BEGIN", LESSON_LOCK, ASSET_LOCK, COUNTS];
+// A retry that may go ahead reads what it makes again: a transcode as before, or a trimmed take's span (T7).
+const GOES_AHEAD = [...IN_ORDER, NEWEST];
 
 describe("retryRender: a retry that goes ahead", () => {
+  // The newest render's read and kept: null joined this pin with the recorder's trim (the TK design's T7).
   it("locks the lesson's row, then the asset, counts its renders, then moves it to processing with a queued render and its render row", async () => {
     const client = lockWorld();
-    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY, kept: null });
     expect(statementsOf(client)).toEqual([
-      ...IN_ORDER, MOVE_ASSET, expect.stringContaining(INSERT_RENDER), expect.stringContaining(AUDIT), "COMMIT",
+      ...GOES_AHEAD, MOVE_ASSET, expect.stringContaining(INSERT_RENDER), expect.stringContaining(AUDIT), "COMMIT",
     ]);
-    expect([LESSON_LOCK, ASSET_LOCK, COUNTS].map((sql) => callWith(client, sql).params)).toEqual([[ASSET], [ASSET], [ASSET]]);
+    expect([LESSON_LOCK, ASSET_LOCK, COUNTS, NEWEST].map((sql) => callWith(client, sql).params)).toEqual([[ASSET], [ASSET], [ASSET], [ASSET]]);
     expect(callWith(client, MOVE_ASSET).params).toEqual([ASSET, "processing", ["failed"]]);
     expect(callWith(client, INSERT_RENDER).params).toEqual([RENDER, ASSET, "transcode", null, "queued", Buffer.from(WRAPPED)]);
     expect(callWith(client, AUDIT).params).toEqual([[OWNER], ["render"], [ASSET], [LESSON], [null]]);
@@ -92,7 +109,8 @@ describe("retryRender: a retry that goes ahead", () => {
     expect((await retryRender(ASSET, retry())).ok).toBe(true);
   });
 
-  it("counts the asset's renders and, apart from them, its edit renders of the last 24 hours, each with its own wait, in one statement", async () => {
+  // T8: a trimmed take's first version and its retries count among the day's renders, but never among the versions.
+  it("counts the asset's renders and, apart from them, its versions of the last 24 hours, each with its own wait, in one statement", async () => {
     const client = lockWorld();
     expect((await retryRender(ASSET, retry())).ok).toBe(true);
     expect(client.calls.filter((call) => call.sql.includes("COUNT(*)"))).toEqual([{ sql: COUNTS, params: [ASSET] }]);
@@ -100,9 +118,72 @@ describe("retryRender: a retry that goes ahead", () => {
 
   it("a retry never reads the versions' count: ten versions don't refuse it, and a damaged count doesn't fail it", async () => {
     lockWorld({ counts: { active: "0", today: "9", retry_ms: HOUR_MS, versions_today: "10", version_retry_ms: HOUR_MS } });
-    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY, kept: null });
     lockWorld({ counts: { ...ONE_TODAY, versions_today: "x", version_retry_ms: null } });
-    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY, kept: null });
+  });
+});
+
+// The TK design's T7: a trimmed take's failed first version is made again as it was, an edit of the span it stored and
+// the take's own, so the copy rule never takes it for the full-length copy (risk 12), held to today's cap.
+describe("retryRender: a trimmed take's failed first version", () => {
+  it("makes it again as an edit of the span it stored, the take's own, and answers the span for the job", async () => {
+    const client = lockWorld({ newest: TAKE });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY, kept: SPAN });
+    expect(callWith(client, INSERT_RENDER).params).toEqual([RENDER, ASSET, "edit", TAKE_EDIT, "queued", Buffer.from(WRAPPED)]);
+    expect(callWith(client, MOVE_ASSET).params).toEqual([ASSET, "processing", ["failed"]]);
+    expect(statementsOf(client)).toEqual([...GOES_AHEAD, MOVE_ASSET, expect.stringContaining(INSERT_RENDER), expect.stringContaining(AUDIT), "COMMIT"]);
+  });
+
+  // JSONB hands keys back in its own order.
+  it("reads the stored edit in any key order", async () => {
+    lockWorld({ newest: { kind: "edit", edit: { origin: "take", kept: [SPAN] } } });
+    expect(await retryRender(ASSET, retry())).toEqual(expect.objectContaining({ ok: true, kept: SPAN }));
+  });
+
+  it("keeps a span of exactly today's cap of frames, ending exactly a second past it", async () => {
+    const edge = { startMs: 1000, endMs: 601_000 };
+    lockWorld({ newest: { kind: "edit", edit: { kept: [edge], origin: "take" } } });
+    expect(await retryRender(ASSET, retry({ capSeconds: 600 }))).toEqual(expect.objectContaining({ ok: true, kept: edge }));
+  });
+
+  // The cap went down since the take was trimmed: its span would break the job's cost cap, so the retry can't be made.
+  // Each span breaks one bound of a 600-second cap alone: 18,003 frames ending within it, or 195 frames ending past it.
+  it.each<readonly [string, { readonly startMs: number; readonly endMs: number }]>([
+    ["more frames than the cap holds", { startMs: 0, endMs: 600_100 }],
+    ["an end past the cap and its second", { startMs: 595_000, endMs: 601_500 }],
+  ])("refuses a stored span with %s as not_retryable, writing nothing", async (_label, span) => {
+    const client = lockWorld({ newest: { kind: "edit", edit: { kept: [span], origin: "take" } } });
+    expect(await retryRender(ASSET, retry({ capSeconds: 600 }))).toEqual({ ok: false, refused: "not_retryable" });
+    expect(statementsOf(client)).toEqual([...GOES_AHEAD, "ROLLBACK"]);
+    expect([ran(client, MOVE_ASSET), ran(client, INSERT_RENDER), ran(client, AUDIT)]).toEqual([false, false, false]);
+  });
+
+  // Only takeEdit's object is stored as a first version's edit (upload-progress.ts), so anything else is a fault.
+  it.each<readonly [string, Row, string]>([
+    ["a kind that is neither", { kind: "copy", edit: null }, "kind"],
+    ["a version's edit, kept parts and the editor's state", { kind: "edit", edit: { kept: [SPAN], editor: { version: 1 } } }, "edit"],
+    ["an edit with no origin", { kind: "edit", edit: { kept: [SPAN] } }, "edit"],
+    ["a take's edit of two spans", { kind: "edit", edit: { kept: [SPAN, { startMs: 800_000, endMs: 900_000 }], origin: "take" } }, "edit"],
+    ["a take's edit whose span ends before it starts", { kind: "edit", edit: { kept: [{ startMs: 4000, endMs: 3000 }], origin: "take" } }, "edit"],
+    ["no edit at all", { kind: "edit", edit: null }, "edit"],
+  ])("throws, rolling back, on %s as the newest render", async (_label, newest, column) => {
+    const client = lockWorld({ newest });
+    expect(isRefusalOf(await rejectionOf(() => retryRender(ASSET, retry())), column)).toBe(true);
+    expect([statementsOf(client).slice(-1), ran(client, MOVE_ASSET), ran(client, INSERT_RENDER)]).toEqual([["ROLLBACK"], false, false]);
+  });
+
+  // A failed asset always has its failed first version, so none is a state no write leaves; it retries as before.
+  it("makes a transcode when the asset has no render left", async () => {
+    const client = lockWorld({ newest: null });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: true, lessonId: LESSON, sourceKey: SOURCE_KEY, kept: null });
+    expect(callWith(client, INSERT_RENDER).params).toEqual([RENDER, ASSET, "transcode", null, "queued", Buffer.from(WRAPPED)]);
+  });
+
+  it("refuses at the quota before it reads the newest render", async () => {
+    const client = lockWorld({ newest: TAKE, counts: { active: "0", today: "10", retry_ms: HOUR_MS } });
+    expect(await retryRender(ASSET, retry())).toEqual({ ok: false, refused: "quota", retryAfterMs: HOUR_MS });
+    expect(ran(client, NEWEST)).toBe(false);
   });
 });
 
@@ -193,6 +274,10 @@ describe("retryRender: its inputs", () => {
     ["a key as text", () => retryRender(ASSET, retry({ contentKeyWrapped: "wrapped" })), "retry.contentKeyWrapped"],
     ["a user id of 0", () => retryRender(ASSET, retry({ userId: 0 })), "retry.userId"],
     ["a user id as text", () => retryRender(ASSET, retry({ userId: "7" })), "retry.userId"],
+    ["no cap", () => retryRender(ASSET, retry({ capSeconds: undefined })), "retry.capSeconds"],
+    ["a cap of 0", () => retryRender(ASSET, retry({ capSeconds: 0 })), "retry.capSeconds"],
+    ["a cap in fractions of a second", () => retryRender(ASSET, retry({ capSeconds: 1.5 })), "retry.capSeconds"],
+    ["a cap as text", () => retryRender(ASSET, retry({ capSeconds: "1800" })), "retry.capSeconds"],
     ["a pool without connect", () => retryRender(ASSET, retry(), loose<TransactionPool>({})), "pool"],
     ["no pool", () => retryRender(ASSET, retry(), loose<TransactionPool>(null)), "pool"],
   ])("refuses %s before it connects", async (_label, call, field) => {

@@ -143,6 +143,20 @@ describe("startRenderJob: a job that starts", () => {
     ]);
   });
 
+  // The TK design's T5: a video's full-length copy writes the 360p rung alone and the M4A, with no posters, and keeps
+  // the cap clip. render-jobs passes copy on as it passes kept, and the profile checks it.
+  it("passes a full-length copy's copy: true to the job: one HLS rendition, the M4A, no posters, and the cap clip", async () => {
+    const run = setUp([JOB_CREATED]);
+    expect(await start(input({ copy: true }))).toBe("submitted");
+    type Group = { readonly name?: string; readonly outputs?: readonly { readonly nameModifier?: string; readonly extension?: string }[] };
+    type Sent = { readonly settings?: { readonly inputs?: readonly { readonly inputClippings?: unknown }[]; readonly outputGroups?: readonly Group[] } };
+    const body = JSON.parse(run.requests[0].body ?? "{}") as Sent;
+    const groups = body.settings?.outputGroups ?? [];
+    expect(groups.map((group) => group.name)).toEqual(["HLS", "Audio extract"]);
+    expect(groups.map((group) => (group.outputs ?? []).map((out) => out.nameModifier ?? out.extension))).toEqual([["_360p"], ["m4a"]]);
+    expect(body.settings?.inputs?.[0]?.inputClippings).toEqual([{ endTimecode: "00:30:01:00" }]);
+  });
+
   it("starts nothing while another instance holds the render's claim", async () => {
     const run = setUp([], { claimed: false });
     expect(await start()).toBe("claimed_elsewhere");
@@ -200,8 +214,10 @@ describe("startRenderJob: CreateJob's time bound", () => {
 });
 
 describe("startRenderJob: a job id another instance adopted first (K4d)", () => {
+  // latestRender reads the render's kind and edit since the recorder's trim (the TK design's T7): a transcode here.
   const latestRow = (changes: Row = {}): Row => ({
-    id: RENDER, status: "submitted", job_id: JOB_ID, content_key_wrapped: Buffer.alloc(45), resendable: false, ...changes,
+    id: RENDER, status: "submitted", job_id: JOB_ID, content_key_wrapped: Buffer.alloc(45), kind: "transcode", edit: null, resendable: false,
+    ...changes,
   });
 
   it("counts the render as submitted when it already follows this same job", async () => {
@@ -209,6 +225,15 @@ describe("startRenderJob: a job id another instance adopted first (K4d)", () => 
     expect(await start()).toBe("submitted");
     expect(steps(run)).toEqual([MARK_CHECKED, CREATE_JOB, MARK_SUBMITTED, LATEST]);
     expect(paramsOf(run, LATEST)).toEqual([ASSET]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it.each<readonly [string, Row]>([
+    ["a trimmed take's first version", { kind: "edit", edit: { kept: [{ startMs: 4000, endMs: 751_000 }], origin: "take" } }],
+    ["a version with the editor's state", { kind: "edit", edit: { kept: [{ startMs: 0, endMs: 60_000 }], editor: { version: 1 } } }],
+  ])("counts %s as submitted when it already follows this same job", async (_label, changes) => {
+    setUp([JOB_CREATED], { adopted: false, latest: latestRow(changes) });
+    expect(await start(input({ kept: [{ startMs: 0, endMs: 60_000 }] }))).toBe("submitted");
     expect(output.lines()).toEqual([]);
   });
 
@@ -234,6 +259,8 @@ describe("startRenderJob: what it refuses before it claims", () => {
     ["a source key that isn't text", { sourceKey: 7 }, "input.sourceKey"],
     ["another asset's original", { sourceKey: `dev-test/assets/${RENDER}/source.mp4` }, "sourceKey"],
     ["kept spans that aren't normalized", { kept: [{ startMs: 0, endMs: 1_000 }, { startMs: 1_000, endMs: 2_000 }] }, "kept"],
+    ["a copy with kept spans", { copy: true, kept: [{ startMs: 0, endMs: 1_000 }] }, "copy"],
+    ["a copy that isn't true", { copy: "yes" }, "copy"],
   ])("refuses %s", async (_label, changes, field) => {
     const job = changes === null ? loose<RenderJobInput>(null) : input(changes as Partial<Record<keyof RenderJobInput, unknown>>);
     const run = setUp([JOB_CREATED]);

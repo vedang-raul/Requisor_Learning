@@ -105,7 +105,7 @@ function stoppedOf(outcome: Extract<UploadOutcome, { kind: "stopped" }>): RunOut
 
 /**
  * What a run's end means to the provider. completed is uploaded whatever its status: "failed" there
- * means the render didn't start (complete/route.ts:44-47), which the lesson status shows.
+ * means the render didn't start (complete/route.ts:52-55), which the lesson status shows.
  */
 function outcomeOf(outcome: UploadOutcome): RunOutcome {
   switch (outcome.kind) {
@@ -126,7 +126,9 @@ function outcomeOf(outcome: UploadOutcome): RunOutcome {
  * parts the server holds, which uploadParts sends no more: [] for a new upload, and a stop's done for
  * a Retry (plan task 3.2d1), so a Retry carries on rather than sending again. unreported is the parts
  * S3 holds that the server isn't known to have, which uploadParts reports first and sends no more: []
- * for a new upload, and a stop's or a pause's for a Retry or a resume (3.2e-F1). A rejection, which only
+ * for a new upload, and a stop's or a pause's for a Retry or a resume (3.2e-F1). A take's trim goes to
+ * complete beside its reports (the TK design's T11), from the job, so a Retry, which runs the kept job again,
+ * sends the same trim; a job with none sends complete exactly { reports }. A rejection, which only
  * bad arguments give (3.1's step 4), is let through for the controller to map.
  */
 export async function sendUpload(
@@ -155,6 +157,7 @@ export async function sendUpload(
     signal: hooks.signal,
     // Only uploadedBytes, which dips when a try fails; the store takes the dip.
     onProgress: (progress) => hooks.onProgress(progress.uploadedBytes),
+    ...(job.trim === undefined ? {} : { completeFields: { trim: job.trim } }),
   });
   return outcomeOf(outcome);
 }

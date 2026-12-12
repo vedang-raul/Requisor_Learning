@@ -10,6 +10,7 @@
 import { uploadParts, type UploadOutcome, type UploadRun } from "@/lib/media/part-uploader";
 import { xhrPutPart } from "@/lib/media/part-put";
 import type { PartRecord } from "@/lib/media/parts";
+import type { TakeTrim } from "@/lib/media/take-trim";
 import { createUpload, sendUpload } from "@/lib/uploads/run-upload";
 import type { CreateRefusal, Created, FetchFn, RunHooks, RunOutcome, StartJob } from "@/lib/uploads/types";
 
@@ -21,6 +22,12 @@ const OTHER_ASSET = "8e7d6c5b-4a39-4281-9f0e-1d2c3b4a5968";
 const SIZE = 3000;
 const FILE = new File([new Uint8Array(SIZE)], "lecture 1.mp4", { type: "video/mp4" });
 const JOB: StartJob = { lessonId: "intro-course-lesson-1", file: FILE, container: "mp4", source: "file", replaces: null };
+/** The mock's take (recorder-trim.html) sent whole: startTake's job for an untrimmed take, which has no trim key. */
+const TAKE_FILE = new File([new Uint8Array(SIZE)], "pricing-bread-recording.webm", { type: "video/webm" });
+const WHOLE_TAKE: StartJob = { lessonId: "intro-course-lesson-1", file: TAKE_FILE, container: "webm", source: "recording", replaces: null };
+/** R2's trim of it (recorder-trim.html:396), and the take's job with that trim (the TK design's T11). */
+const TRIM: TakeTrim = Object.freeze({ startMs: 4000, endMs: 751_000 });
+const TRIMMED: StartJob = { ...WHOLE_TAKE, trim: TRIM };
 // maxParts below S3's 10,000, so a run given S3_MAX_PARTS instead of the create's limit shows.
 const CREATED: Created = { assetId: ASSET, partSize: 16 * 1024 * 1024, maxParts: 640, partCount: 1 };
 const FIXED = "The upload could not be started.";
@@ -94,6 +101,14 @@ describe("creating an upload", () => {
     });
   });
 
+  it("sends a trimmed take's create with the same six fields: the trim rides on complete, never on the create (the TK design's D1)", async () => {
+    const { fetchFn, calls } = answering(() => Response.json({ ...CREATED }));
+    await createUpload(TRIMMED, { fetch: fetchFn, signal: anySignal() });
+    expect(JSON.parse(String(calls[0][1].body))).toStrictEqual({
+      lessonId: "intro-course-lesson-1", container: "webm", size: SIZE, source: "recording", fileName: "pricing-bread-recording.webm", replaces: null,
+    });
+  });
+
   it("hands back the upload's id, part size, part limit and part count, and refuses a 200 whose fields don't pass", async () => {
     const answer = { assetId: ASSET, partSize: 16_777_216, maxParts: 386, partCount: 386 };
     await expect(create(() => Response.json({ ...answer, extra: true }))).resolves.toStrictEqual({ ok: true, created: answer });
@@ -161,6 +176,23 @@ describe("sending an upload", () => {
     expect(upload).toStrictEqual({ assetId: ASSET, blob: FILE, sizeBytes: SIZE, partSize: CREATED.partSize, maxParts: CREATED.maxParts });
     expect(upload.blob).toBe(FILE);
     expect([done, unreported]).toEqual([[], []]);
+  });
+
+  it("hands the uploader complete's fields: the trim for a trimmed take's job, and none at all for a file or a take sent whole (T11)", async () => {
+    await sendUpload(CREATED, TRIMMED, hooksFor(), NONE_DONE, NONE_UNREPORTED);
+    const run = onlyRun();
+    expect(run.completeFields).toStrictEqual({ trim: TRIM });
+    expect(run.completeFields?.trim).toBe(TRIM);
+    // A Retry runs the kept job again (uploads-controller.ts's restart), so its run gets the same fields.
+    uploads.mockClear();
+    await sendUpload(CREATED, TRIMMED, hooksFor(), NONE_DONE, NONE_UNREPORTED);
+    expect(onlyRun().completeFields).toStrictEqual({ trim: TRIM });
+    // A file's job, and a take sent whole, which startTake gives no trim key: no completeFields, so complete's body is today's.
+    for (const job of [JOB, WHOLE_TAKE]) {
+      uploads.mockClear();
+      await sendUpload(CREATED, job, hooksFor(), NONE_DONE, NONE_UNREPORTED);
+      expect([job.source, Object.hasOwn(onlyRun(), "completeFields")]).toEqual([job.source, false]);
+    }
   });
 
   it("sends the parts the server already holds as done", async () => {

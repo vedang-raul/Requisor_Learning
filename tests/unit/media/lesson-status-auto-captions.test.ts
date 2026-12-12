@@ -30,7 +30,8 @@ import { jobRecord } from "./fixtures/caption-job";
 import { CAPTION_FILE, CAPTION_UPDATED, captionRow, fileIdOf } from "./fixtures/captions";
 import { loose } from "./fixtures/errors";
 import {
-  CAPTIONS, MANAGE_ASSET, NO_PENDING, OWNED, STATE, allSteps, paramsFor, reads, readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
+  CAPTIONS, COPY_JOB_CREATED, MANAGE_ASSET, NO_PENDING, OWNED, QUEUE_COPY, STATE, allSteps, copyAnswers, paramsFor, reads, readsAround, routeSteps,
+  stateRow, statusRequest, trimmedLiveRow, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import { ASSET_ID, RENDER_ID, SQL, completeJob, getJobReply, outputReplies, setUp, type ClientOptionsHolder, type Run } from "./fixtures/reconcile";
@@ -66,9 +67,10 @@ beforeEach(() => {
 });
 
 const READ_ONLY = [SQL.lessonCourse, SQL.limit, "STATE"];
+// editWaits added on purpose (the TK design's T10): whether Edit video waits for the full-length copy.
 const LIVE_KEYS = [
-  "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "captions", "captionLengthMs", "canChangeCaptions",
-  "autoCaptions",
+  "status", "source", "fileName", "durationMs", "assetId", "newVersion", "edited", "canEdit", "editWaits", "captions", "captionLengthMs",
+  "canChangeCaptions", "autoCaptions",
 ];
 const NONE = { state: "none", language: "en", canTryAgain: false };
 
@@ -122,6 +124,19 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
     expect(seen.latest).toEqual([[SQL.lessonCourse, SQL.limit, "STATE", "MANAGE_ASSET", "CAPTIONS"]]);
     expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
     expect(output.lines()).toEqual([]);
+  });
+
+  // The TK design's T10: automatic captions hear the full-length copy, which a trimmed take gets only once it is live.
+  it("queues a trimmed take's copy before the caption step, on the read that made the take live", async () => {
+    const pendingTake = stateRow({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, pending_source: "recording" });
+    const run = setUp(mockClientOptions, [completeJob(), ...outputReplies(), COPY_JOB_CREATED], {
+      claims: [true, true],
+      answers: [[CAPTIONS, []], [MANAGE_ASSET, [OWNED]], ...copyAnswers(), ...readsAround(SQL.attach, pendingTake, trimmedLiveRow())],
+    });
+    const seen = watch(run);
+    expect((await get()).status).toBe(200);
+    expect(jest.mocked(reconcileCaptions).mock.calls).toEqual([[{ assetId: ASSET_ID, status: "ready", currentRenderId: RENDER_ID }]]);
+    expect(seen.reconcile.map((steps) => steps.slice(-QUEUE_COPY.length - 1))).toEqual([["STATE", ...QUEUE_COPY]]);
   });
 
   it("runs it for the video a read made live, in that read", async () => {

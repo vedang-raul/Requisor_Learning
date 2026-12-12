@@ -19,14 +19,14 @@ import { owner, uniAdmin } from "./fixtures/authorization";
 import { loose } from "./fixtures/errors";
 import { OTHER_RENDER_ID } from "./fixtures/hls-playlists";
 import {
-  EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, REFUSE, STATE, allSteps, newVersionRow,
-  paramsFor, reads, readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
+  COPY_JOB_CREATED, EDITED, KEPT_MS, LESSON, LIVE_EDIT, LIVE_JOB_ID, LIVE_RENDER_ID, MANAGE_ASSET, NO_PENDING, OWNED, QUEUE_COPY, REFUSE, STATE,
+  allSteps, copyAnswers, copyCounts, copyRow, newVersionRow, paramsFor, reads, readsAround, routeSteps, stateRow, statusRequest, wentLiveRow,
 } from "./fixtures/lesson-status";
 import { captureConsole, signIn, useRouteEnvironment } from "./fixtures/playback";
 import {
-  ASSET_ID, DELETE_ORIGINAL, DELETE_OUTPUTS, GET_JOB, INGEST_READS, JOB_ID, LIST_RENDER, MASTER_KEY, MC_REFUSED, RENDER_ID, RENDER_PREFIX,
-  SOURCE_KEY, SQL, assetRow, completeJob, deleteReply, getJobReply, listReply, outputReplies, paramsOf, requestsInTransactions, setUp,
-  type ClientOptionsHolder, type DbSetup,
+  ASSET_ID, COPY_INGEST_READS, DELETE_ORIGINAL, DELETE_OUTPUTS, GET_JOB, INGEST_READS, JOB_ID, LIST_RENDER, MASTER_KEY, MC_REFUSED, RENDER_ID,
+  RENDER_PREFIX, SOURCE_KEY, SQL, assetRow, completeJob, copyOutputReplies, deleteReply, getJobReply, listReply, outputReplies, paramsOf,
+  requestsInTransactions, setUp, type ClientOptionsHolder, type DbSetup,
 } from "./fixtures/reconcile";
 import { COURSE, LIVE_ASSET, OLD_ASSET, OWNER, resetPool, type Answers, type Row } from "./fixtures/repository";
 import { isolateAwsEnvironment, type CannedResponse } from "./fixtures/s3";
@@ -67,9 +67,10 @@ const FAIL_STEPS = ["BEGIN", SQL.lock, SQL.moveRender, SQL.moveAsset, "COMMIT"];
 const GO_LIVE_START = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, SQL.checks, SQL.ownerRow];
 const LESSON_PART = { title: "Week 1", courseTitle: "Intro" };
 // The fixture's database answers no asset row for the read of who may edit, so canEdit is false here.
+// editWaits added on purpose (the TK design's T10): every live video in this file but a trimmed take's has its copy.
 const OLD_LIVE = {
   status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 754_000, assetId: LIVE_ASSET, newVersion: null,
-  edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+  edited: false, canEdit: false, editWaits: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
 };
 const STUCK = stateRow({ render_status: "queued", render_job_id: null, render_claimable: false, render_queued_too_long: true });
 const failedRow = (code: string): Row =>
@@ -133,7 +134,7 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: 180_041, assetId: ASSET_ID, newVersion: null,
-        edited: false, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+        edited: false, canEdit: false, editWaits: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
       },
       pending: null,
     });
@@ -171,7 +172,7 @@ describe("GET /api/media/lessons/<lessonId>/: a COMPLETE job", () => {
 
 describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)", () => {
   // The lesson's row names the asset as its live video, and the asset is ready under its lock, so
-  // go-live takes the edit's edge (go-live.ts:166-171), not a first version's.
+  // go-live takes the edit's edge (go-live.ts:179-185), not a first version's.
   const LIVE_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: ASSET_ID, pending_asset_id: null });
   const READY: Answers = [[SQL.lockAsset, [{ status: "ready" }]]];
   const NEW_LENGTH = 120_741;
@@ -195,15 +196,18 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's new version (E3)"
       lesson: LESSON_PART,
       live: {
         status: "ready", source: "file", fileName: "lecture.mp4", durationMs: NEW_LENGTH, assetId: ASSET_ID, newVersion: null,
-        edited: true, canEdit: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+        edited: true, canEdit: false, editWaits: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
       },
       pending: null,
     });
+    // Changed on purpose (the TK design's T9): go-live reads the completing render's kind on the ready asset, after its
+    // lock, so a trimmed take's full-length copy is stored without moving the asset. An edit's kind flips it, as before.
     expect(routeSteps(run)).toEqual([
       ...READ, ...CHECK, ...INGEST_READS,
-      "BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.goLiveAsset, SQL.completeRender, "COMMIT", "STATE",
+      "BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.renderKind, SQL.goLiveAsset, SQL.completeRender, "COMMIT", "STATE",
     ]);
     expect(paramsOf(run, SQL.markChecked)).toEqual([RENDER_ID]);
+    expect(paramsOf(run, SQL.renderKind)).toEqual([RENDER_ID, ASSET_ID]);
     const edge = ASSET_TRANSITIONS.edit_render_completes;
     expect(paramsOf(run, SQL.goLiveAsset)).toEqual([ASSET_ID, edge.to, RENDER_ID, NEW_LENGTH, [...edge.from]]);
     expect(requestsInTransactions(run)).toEqual([]);
@@ -321,5 +325,62 @@ describe("GET /api/media/lessons/<lessonId>/: a reconcile that fails never fails
     expect(routeSteps(run).filter((step) => step === "STATE")).toEqual(["STATE"]);
     expect(logged()).toEqual([{ event: "media_reconcile_failed", route: "lesson_status", error: name }]);
     expect(output.lines().join("\n")).not.toMatch(new RegExp(`10\\.0\\.0\\.7|db\\.internal|dev-test|${SOURCE_KEY}|${OLD_ASSET}`));
+  });
+});
+
+// The TK design's T10: a take the recorder trimmed is live on an edit, and its full-length copy, a transcode, is the
+// newest render. A read follows it as it follows a new version, after the pending upload's render, and go-live stores
+// it with no move of the asset (T9). lesson-status-route.test.ts covers the read that queues it.
+describe("GET /api/media/lessons/<lessonId>/: a trimmed take's full-length copy", () => {
+  // The lesson's row names the asset as its live video, and the asset is ready under its lock.
+  const LIVE_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: ASSET_ID, pending_asset_id: null });
+  const READY: Answers = [[SQL.lockAsset, [{ status: "ready" }]]];
+  const STORE_COPY = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.renderKind, SQL.completeRender, "COMMIT"];
+
+  it("checks the copy when due and, on COMPLETE, stores it: the trimmed version stays live and Edit video no longer waits", async () => {
+    const stored = copyRow({ live_render_status: "complete", live_render_claimable: false, live_has_copy: true });
+    const run = setUp(mockClientOptions, [completeJob(), ...copyOutputReplies()], {
+      lessonRow: LIVE_ROW, renderKind: "transcode", answers: [...READY, [STATE, reads(copyRow(), stored)]],
+    });
+    expect((await bodyOf(await get())).live).toEqual({
+      status: "ready", source: "recording", fileName: "take 2.webm", durationMs: 747_000, assetId: ASSET_ID, newVersion: null,
+      edited: true, canEdit: false, editWaits: false, captions: null, captionLengthMs: null, canChangeCaptions: null, autoCaptions: null,
+    });
+    // The copy's own check, its ingest with no poster pick, and go-live storing it alone; no copy step once it is there.
+    expect(routeSteps(run)).toEqual([...READ, ...CHECK, ...COPY_INGEST_READS, ...STORE_COPY, "STATE"]);
+    expect([paramsOf(run, SQL.markChecked), paramsOf(run, SQL.completeRender)?.[6]]).toEqual([[RENDER_ID], null]);
+    expect(requestsInTransactions(run)).toEqual([]);
+  });
+
+  it("checks the pending upload's render first when both are due, the copy on the next read", async () => {
+    // A replacement uploading while the live take's copy renders. Each GetJob reply names its own job (K4d).
+    const both = stateRow({
+      live_current_kind: "edit", live_has_copy: false, live_render_id: LIVE_RENDER_ID, live_render_kind: "transcode",
+      live_render_status: "submitted", live_render_job_id: LIVE_JOB_ID, live_render_created_at: EDITED, live_render_claimable: true,
+      live_render_queued_too_long: false,
+    });
+    const jobReply = (id: string): CannedResponse => ({
+      status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ job: { id, status: "PROGRESSING" } }),
+    });
+    const run = setUp(mockClientOptions, [getJobReply("PROGRESSING"), jobReply(LIVE_JOB_ID)], {
+      claims: [true, true], answers: [[STATE, reads(both, { ...both, render_claimable: false })]],
+    });
+    expect([(await get()).status, (await get()).status]).toEqual([200, 200]);
+    expect(routeSteps(run)).toEqual([...READ, ...CHECK, ...READ, SQL.markChecked, SQL.limit, `mc:GET /2017-08-29/jobs/${LIVE_JOB_ID}`]);
+    const claimed = run.client.calls.filter((call) => call.sql.includes(SQL.markChecked)).map((call) => call.params);
+    expect(claimed).toEqual([[RENDER_ID], [LIVE_RENDER_ID]]);
+  });
+
+  it("fails a copy queued 10 minutes with no job id, under its claim, and the same read queues the next try", async () => {
+    const stuck = copyRow({ live_render_status: "queued", live_render_job_id: null, live_render_claimable: false, live_render_queued_too_long: true });
+    const timedOut = copyRow({ live_render_status: "error", live_render_job_id: null, live_render_claimable: false });
+    // The stuck copy is one of the day's three, made 10 minutes ago or more, so the wait is over.
+    const run = setUp(mockClientOptions, [COPY_JOB_CREATED], {
+      claims: [true, true], answers: [...copyAnswers(copyCounts({ copies_today: "1" })), [STATE, reads(stuck, timedOut)]],
+    });
+    expect((await bodyOf(await get())).live).toMatchObject({ assetId: ASSET_ID, editWaits: true });
+    expect(routeSteps(run)).toEqual([...READ, SQL.markChecked, ...FAIL_STEPS, "STATE", ...QUEUE_COPY]);
+    expect(paramsOf(run, SQL.moveRender)).toEqual([RENDER_ID, "error", "queued_timeout", RENDER_ERROR_MESSAGES.queued_timeout, ["queued"]]);
+    expect(requestsInTransactions(run)).toEqual([]);
   });
 });

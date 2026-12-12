@@ -424,4 +424,19 @@ describe("the Trim group (S3)", () => {
   it("while a version call is out the group waits, as the sliders did", () => {
     expect([propsOf(group({ waiting: true })).disabled, callsOf()]).toEqual([true, NONE]);
   });
+
+  it("the recorder's trim (board row TK) names its own legend and draws its own part after the rows, inside the fieldset; the editor's group is unchanged", () => {
+    // The defaults are the editor's group as it was: the same markup with no parts, with none named, and with its own legend.
+    const editors = renderToStaticMarkup(trimGroupOf(controls()));
+    expect([renderToStaticMarkup(trimGroupOf(controls(), {})), renderToStaticMarkup(trimGroupOf(controls(), { legend: EDITOR_WORDS.trim }))]).toEqual([editors, editors]);
+    expect(kidsOf(trimGroupOf(controls(), {})).map((kid) => kid.type)).toEqual(["legend", "p", "div", "div"]);
+    // The recorder's (recorder-trim.html R1): "Trim before upload", then its own part (Play the edit, Reset and the length
+    // line) after the two rows, inside the fieldset, so it waits with them.
+    const after = createElement("p", { id: "after-the-rows" }, "after the rows");
+    const tree = trimGroupOf(controls({ waiting: true }), { legend: "Trim before upload", after });
+    const kids = kidsOf(tree);
+    expect([tree.type, propsOf(tree).disabled, kids.length, textIn(kids[0]), kids[3] === after]).toEqual(["fieldset", true, 5, "Trim before upload", false]);
+    expect([kids[4], textIn(kids[1]), visibleText(tree).startsWith(`Trim before upload ${EDITOR_WORDS.trimHelp} ${EDITOR_WORDS.startAt}`)]).toEqual([after, EDITOR_WORDS.trimHelp, true]);
+    expect(renderToStaticMarkup(tree)).toMatch(/<\/div><\/div><p id="after-the-rows">after the rows<\/p><\/fieldset>$/);
+  });
 });

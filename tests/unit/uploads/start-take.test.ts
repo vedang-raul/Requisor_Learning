@@ -3,7 +3,7 @@
 // mapped to what the recorder draws. Nothing goes on once the recorder has closed. 3.3c refuses a take over either of
 // the server's caps before the question and before anything starts. The steps are stand-ins that write down each
 // call, so the order is checked as a list, as choose-video.test.ts does for a file.
-import { startTake, type Take, type TakeDeps } from "@/lib/uploads/start-take";
+import { startTake, takeOverCap, type Take, type TakeDeps } from "@/lib/uploads/start-take";
 import type { CreateRefusal, StartJob, StartResult } from "@/lib/uploads/types";
 import { openUploadsLines, tooBigLines, tooLongLines } from "@/lib/uploads/upload-words";
 
@@ -40,7 +40,8 @@ function setUp(over: Partial<TakeDeps> = {}) {
     calls.push(`start ${job.source}`);
     return { ok: true, assetId: ASSET };
   });
-  const deps: TakeDeps = { lessonId: LESSON, limits: LIMITS, askReplace: null, replaces: null, isOpen: () => open, start, ...over };
+  // trim added on purpose for the TK design's T11: null is a take the tutor didn't trim, which every older case presses.
+  const deps: TakeDeps = { lessonId: LESSON, limits: LIMITS, askReplace: null, replaces: null, trim: null, isOpen: () => open, start, ...over };
   return { deps, calls, close, askReplace, start };
 }
 
@@ -129,6 +130,29 @@ describe("using a take for the lesson", () => {
     }
   });
 
+  it("puts the take's trim on the start it makes, and no trim key at all for a take not trimmed (the TK design's T11)", async () => {
+    // R2's trim of the mock's take (recorder-trim.html:396), and the start only, to the end of the take.
+    for (const trim of [Object.freeze({ startMs: 4000, endMs: 751_000 }), Object.freeze({ startMs: 4000, endMs: null })]) {
+      const trimmed = setUp({ trim });
+      await expect(startTake(MP4, trimmed.deps)).resolves.toEqual({ kind: "started", assetId: ASSET });
+      expect(trimmed.start.mock.calls).toEqual([[{ lessonId: LESSON, file: MP4.file, container: "mp4", source: "recording", replaces: null, trim }]]);
+      expect(trimmed.start.mock.calls[0][0].trim).toBe(trim);
+    }
+    // Not trimmed: today's start exactly, with no trim key, so the run's complete sends today's body (D4).
+    const whole = setUp({ replaces: ENDED_ASSET });
+    await startTake(WEBM, whole.deps);
+    expect(whole.start.mock.calls[0][0]).toStrictEqual({ lessonId: LESSON, file: WEBM.file, container: "webm", source: "recording", replaces: ENDED_ASSET });
+  });
+
+  it("a trim never lets a take over the length cap through: the whole take must be within it (D7, the owner's 11 Dec answer)", async () => {
+    // 30 minutes and a second on the clock, trimmed to its first minute: refused before U6 m, as untrimmed, and nothing starts.
+    const over = { file: MP4.file, seconds: 1801 };
+    const trimmed = setUp({ trim: Object.freeze({ startMs: 0, endMs: 60_000 }) });
+    await expect(startTake(over, { ...trimmed.deps, askReplace: trimmed.askReplace }))
+      .resolves.toEqual({ kind: "over_cap", lines: tooLongLines(1801, LIMITS) });
+    expect(trimmed.calls).toEqual([]);
+  });
+
   it("a take over a cap is refused before U6 m and before anything starts", async () => {
     // Caps a few bytes long, so a take can be a byte over the size cap; the length cap is the dev account's 30 minutes.
     const caps = { maxUploadBytes: 3000, maxDurationSeconds: 1800 };
@@ -154,5 +178,23 @@ describe("using a take for the lesson", () => {
     await expect(press(take(3001, 1801))).resolves.toEqual({ outcome: { kind: "over_cap", lines: tooBigLines(3001, caps) }, calls: [] });
     // An empty take, which onstop never makes, starts nothing and asks nothing, as a take naming no container.
     await expect(press({ file: new File([], "take.webm", { type: "video/webm" }), seconds: 0 })).resolves.toEqual({ outcome: { kind: "start_failed", refusal: null }, calls: [] });
+  });
+
+  // TK's fix (the spec review of 11 Dec): R1 opens no trim for a take the press will refuse over a cap, since a trim can't
+  // rescue it (D7), so the trim reads the press's own check rather than a copy of it.
+  it("takeOverCap is the press's own cap check: true exactly for a take the press refuses before asking or starting anything", async () => {
+    const caps = { maxUploadBytes: 3000, maxDurationSeconds: 1800 };
+    const take = (bytes: number, seconds: number): Take => ({ file: new File([new Uint8Array(bytes)], "pricing-bread-recording.webm", { type: "video/webm" }), seconds });
+    const empty: Take = { file: new File([], "take.webm", { type: "video/webm" }), seconds: 4 };
+    // Each cap's edge and a step past it, both caps at once, and the empty take, which onstop never makes.
+    const takes = [take(3000, 60), take(3001, 60), take(3000, 1800.5), take(3000, 1800.6), take(3000, 1801), take(3001, 1801), empty];
+    expect(takes.map((each) => takeOverCap(each, caps))).toEqual([false, true, false, true, true, true, true]);
+    // The same answer as the press: refused before U6 m with nothing started, or asked and started.
+    const refusedByPress = await Promise.all(takes.map(async (each) => {
+      const run = setUp({ limits: caps });
+      await startTake(each, { ...run.deps, askReplace: run.askReplace });
+      return run.calls.length === 0;
+    }));
+    expect(refusedByPress).toEqual(takes.map((each) => takeOverCap(each, caps)));
   });
 });

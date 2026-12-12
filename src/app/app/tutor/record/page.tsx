@@ -6,7 +6,8 @@ import { Recorder } from "./recorder";
 /**
  * The full-screen lesson recorder. Opened in its own tab from the lesson
  * wizard's Record tab, which passes the lesson title and a session id used to
- * hand the finished recording back (see src/components/tutor/video-recorder.tsx).
+ * hand the finished recording back (see record-studio.tsx and video-recorder.tsx
+ * in src/components/tutor).
  * The server decides the teleprompter's voice default on each request.
  */
 export default async function RecordPage() {

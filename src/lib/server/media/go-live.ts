@@ -3,8 +3,11 @@
 // The pending asset goes live only when every go-live check passes for its owner, asked again inside
 // this transaction, and a live video it replaces is audited detach in the owner's name, before the
 // attach; the live asset's edit render flips with no pointer change; an asset no row names
-// is made ready and left unlinked. Locks follow courses, lesson_media, media_assets, media_renders,
-// and a second call finds the render complete and changes nothing.
+// is made ready and left unlinked. A transcode completing on a ready asset is the full-length copy
+// of a take the recorder trimmed (copy-render.ts, the TK design's T9): it is only stored, for the
+// editor and automatic captions, and never moves the asset, so learners keep the trimmed version.
+// Locks follow courses, lesson_media, media_assets, media_renders, and a second call finds the
+// render complete and changes nothing.
 import type { PoolClient } from "pg";
 import { accessFor } from "@/lib/auth/roles";
 import { MIB } from "@/lib/media/rules";
@@ -12,7 +15,7 @@ import { ASSET_TRANSITIONS, type AssetTrigger } from "@/lib/media/state";
 import { db } from "@/lib/server/db";
 import { writeAudit, type AuditEntry, type GoLiveCheck } from "./audit";
 import { canUploadForLesson, type QueryClient, type Who } from "./authorization";
-import { courseSlugOf, idOrNull, lessonIdOf, textOf, textOrNull, uuidOf, uuidOrNull } from "./fields";
+import { checked, courseSlugOf, idOrNull, lessonIdOf, textOf, textOrNull, uuidOf, uuidOrNull } from "./fields";
 import { commit, rollBack, withTransaction, type Settled, type TransactionPool } from "./transaction";
 
 /** A render whose job completed, with the playlists the route read from S3 and checked. */
@@ -30,8 +33,9 @@ export type FinishedRender = {
   readonly posterKey: string | null;
 };
 
+/** copy_stored: a trimmed take's full-length copy completed and was stored, with the asset left on its current render. */
 export type GoLiveResult =
-  | { readonly ok: true; readonly outcome: "attached" | "render_flipped" | "unlinked" }
+  | { readonly ok: true; readonly outcome: "attached" | "render_flipped" | "unlinked" | "copy_stored" }
   | { readonly ok: true; readonly outcome: "attach_refused"; readonly check: GoLiveCheck }
   | { readonly ok: false; readonly reason: "lost_the_race" };
 
@@ -47,6 +51,8 @@ type Verdict =
   | { readonly failed: null; readonly ownerUserId: number }
   | { readonly failed: GoLiveCheck; readonly ownerUserId: number | null };
 type Finished = { readonly result: GoLiveResult; readonly lessonId: string | null };
+/** How steps (c) and (d) ended: the asset moved onto the render, the copy was stored alone, or another call moved first. */
+type Finish = "moved" | "copy_stored" | "lost";
 
 // No lock: this read only learns which course to lock first.
 const FIND_ROW_SQL = `SELECT lesson_id, course_slug, asset_id, pending_asset_id FROM lesson_media
@@ -55,6 +61,9 @@ const FIND_ROW_SQL = `SELECT lesson_id, course_slug, asset_id, pending_asset_id 
 const LOCK_COURSE_SQL = "SELECT slug FROM courses WHERE slug = $1 FOR SHARE";
 const LOCK_ROW_SQL = "SELECT course_slug, asset_id, pending_asset_id FROM lesson_media WHERE lesson_id = $1 FOR UPDATE";
 const LOCK_ASSET_SQL = "SELECT status FROM media_assets WHERE id = $1 AND deleted_at IS NULL FOR UPDATE";
+// The completing render's kind, bound to the asset as COMPLETE_RENDER_SQL binds it. No lock: a render's kind never
+// changes once it is inserted, and COMPLETE_RENDER_SQL's own condition still decides the race.
+const RENDER_KIND_SQL = "SELECT kind FROM media_renders WHERE id = $1 AND asset_id = $2";
 const MOVE_ASSET_SQL = `UPDATE media_assets SET status = $2, current_render_id = $3, duration_ms = $4, updated_at = NOW()
   WHERE id = $1 AND status = ANY($5::text[]) RETURNING id`;
 // state.ts job_complete_confirmed. Binding the asset keeps another asset's render from becoming this one's.
@@ -83,6 +92,10 @@ const LOST = Object.freeze({ ok: false, reason: "lost_the_race" } as const);
 const ATTACHED = Object.freeze({ ok: true, outcome: "attached" } as const);
 const FLIPPED = Object.freeze({ ok: true, outcome: "render_flipped" } as const);
 const UNLINKED = Object.freeze({ ok: true, outcome: "unlinked" } as const);
+const COPY_STORED = Object.freeze({ ok: true, outcome: "copy_stored" } as const);
+const RENDER_KIND_RULE = "must be transcode or edit";
+
+const isRenderKind = (value: unknown): value is "transcode" | "edit" => value === "transcode" || value === "edit";
 
 // readDeliveryText closes a reply over 1 MiB unread, so no playlist stored here is longer.
 const isPlaylistText = (value: unknown): value is string =>
@@ -163,26 +176,48 @@ async function lockLink(client: QueryClient, assetId: string): Promise<Link | nu
   return row.asset_id === assetId ? { lessonId, courseSlug, live: true, displacedAssetId: null } : null;
 }
 
-// A first render finds its asset processing (state.ts:52); an edit render finds it ready (57).
+// A first render finds its asset processing (state.ts:52); an edit render finds it ready (57), and so
+// does a trimmed take's full-length copy, a transcode, which finishRender tells apart by its kind.
 function completionEdge(status: unknown): AssetTrigger | null {
   if (status === "processing") return "first_render_complete";
   if (status === "ready") return "edit_render_completes";
   return null;
 }
 
-/** Steps (c) and (d): the asset ready on this render, and the render complete; false when either moved first. */
-async function finishRender(client: QueryClient, done: FinishedRender): Promise<boolean> {
-  const { rows } = await client.query(LOCK_ASSET_SQL, [done.assetId]);
-  const trigger = completionEdge(rows.length === 0 ? null : rows[0].status);
-  if (trigger === null) return false;
-  const edge = ASSET_TRANSITIONS[trigger];
-  const asset = await client.query(MOVE_ASSET_SQL, [done.assetId, edge.to, done.renderId, done.durationMs, [...edge.from]]);
-  if (asset.rows.length === 0) return false;
+/** The completing render's kind; null when the asset has no such render, which COMPLETE_RENDER_SQL would not find either. */
+async function renderKind(client: QueryClient, done: FinishedRender): Promise<"transcode" | "edit" | null> {
+  const { rows } = await client.query(RENDER_KIND_SQL, [done.renderId, done.assetId]);
+  // A kind no render may have is refused, never read as an edit, which would put learners on the copy.
+  return rows.length === 0 ? null : checked("kind", rows[0].kind, isRenderKind, RENDER_KIND_RULE);
+}
+
+/** The render complete, with its outputs (state.ts job_complete_confirmed); false when it was no longer submitted. */
+async function storeRender(client: QueryClient, done: FinishedRender): Promise<boolean> {
   const rendered = await client.query(COMPLETE_RENDER_SQL, [
     done.renderId, done.assetId, done.masterPlaylist, JSON.stringify(done.mediaPlaylists), JSON.stringify(done.renditions),
     done.durationMs, done.posterKey,
   ]);
   return rendered.rows.length > 0;
+}
+
+/**
+ * Steps (c) and (d): the asset ready on this render, and the render complete; lost when either moved first. A
+ * transcode completing on a ready asset is the full-length copy (the TK design's T9): its render is completed alone,
+ * so the asset keeps its current render and length. Every other render moves the asset as it always has.
+ */
+async function finishRender(client: QueryClient, done: FinishedRender): Promise<Finish> {
+  const { rows } = await client.query(LOCK_ASSET_SQL, [done.assetId]);
+  const trigger = completionEdge(rows.length === 0 ? null : rows[0].status);
+  if (trigger === null) return "lost";
+  if (trigger === "edit_render_completes") {
+    const kind = await renderKind(client, done);
+    if (kind === null) return "lost";
+    if (kind === "transcode") return (await storeRender(client, done)) ? "copy_stored" : "lost";
+  }
+  const edge = ASSET_TRANSITIONS[trigger];
+  const asset = await client.query(MOVE_ASSET_SQL, [done.assetId, edge.to, done.renderId, done.durationMs, [...edge.from]]);
+  if (asset.rows.length === 0) return "lost";
+  return (await storeRender(client, done)) ? "moved" : "lost";
 }
 
 /** The owner asked again, as they are now: their users row through accessFor, never whoever's request finished the job. */
@@ -226,7 +261,10 @@ async function attach(client: QueryClient, link: Link, assetId: string, ownerUse
 
 async function completeInTransaction(client: PoolClient, done: FinishedRender): Promise<Settled<Finished>> {
   const link = await lockLink(client, done.assetId);
-  if (!(await finishRender(client, done))) return rollBack({ result: LOST, lessonId: null });
+  const finished = await finishRender(client, done);
+  if (finished === "lost") return rollBack({ result: LOST, lessonId: null });
+  // The copy changes no pointer and no lesson, so it commits before the link's checks, whatever the link: no audit row.
+  if (finished === "copy_stored") return commit({ result: COPY_STORED, lessonId: null });
   if (link === null) return commit({ result: UNLINKED, lessonId: null });
   if (link.live) return commit({ result: FLIPPED, lessonId: link.lessonId });
   const verdict = await goLiveChecks(client, link, done.assetId);

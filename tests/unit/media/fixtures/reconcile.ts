@@ -7,7 +7,7 @@
 import type { StaticCredentials } from "@/lib/media/client-options";
 import type { ReconcileTarget } from "@/lib/server/media/reconcile";
 import { loose } from "./errors";
-import { ASSET_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, readPlaylist } from "./hls-playlists";
+import { ASSET_ID, RENDER_ID, RENDER_PREFIX, RENDITIONS, masterPlaylist, readPlaylist, variant } from "./hls-playlists";
 import { JOB_ID } from "./mediaconvert";
 import {
   COURSE, CREATED, LESSON, OWNER, UNI, UPDATED, fakeClient, fold, poolConnect, poolQuery, type Answers, type FakeClient, type Row,
@@ -32,6 +32,8 @@ export const SQL = Object.freeze({
   lockCourse: "SELECT slug FROM courses WHERE slug = $1 FOR SHARE",
   lockRow: "SELECT course_slug, asset_id, pending_asset_id FROM lesson_media WHERE lesson_id = $1 FOR UPDATE",
   lockAsset: "SELECT status FROM media_assets WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+  // go-live's read of the completing render's kind on a ready asset (the TK design's T9).
+  renderKind: "SELECT kind FROM media_renders WHERE id = $1 AND asset_id = $2",
   goLiveAsset: "UPDATE media_assets SET status = $2, current_render_id = $3",
   completeRender: "UPDATE media_renders SET status = 'complete'",
   checks: "SELECT EXISTS (SELECT 1 FROM course_lessons l",
@@ -121,6 +123,15 @@ export const outputReplies = (): readonly CannedResponse[] => [
   FOUND,
 ];
 
+/** The one rendition a trimmed take's full-length copy writes, its 360p rung (the TK design's T5 and T10). */
+export const COPY_RENDITION = "master_360p.m3u8";
+/** A copy's ingest reads, in order: its master, its one rendition and the audio. It writes no posters, so none are listed. */
+export const COPY_INGEST_READS: readonly string[] = Object.freeze([readOf(MASTER_KEY), readOf(`${RENDER_PREFIX}hls/${COPY_RENDITION}`), HEAD_AUDIO]);
+/** A copy's outputs, in COPY_INGEST_READS' order: a master naming the 360p rung alone, that rung, and the M4A. */
+export const copyOutputReplies = (): readonly CannedResponse[] => [
+  textReply(masterPlaylist(...variant(COPY_RENDITION))), textReply(readPlaylist(COPY_RENDITION)), FOUND,
+];
+
 /** The lesson_media row of a lesson whose pending upload is the render's asset. */
 export const PENDING_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: null, pending_asset_id: ASSET_ID });
 
@@ -146,6 +157,11 @@ export type DbSetup = {
   /** The asset's row, assetRow() unless given (the pending upload's first version); null for no row. */
   readonly asset?: Row | null;
   /**
+   * The completing render's kind, which go-live reads on a ready asset only (the TK design's T9): an edit unless
+   * given, as a new version is; a transcode there is a trimmed take's full-length copy. null for no row.
+   */
+  readonly renderKind?: "transcode" | "edit" | null;
+  /**
    * Answers matched before the reconcile's own: statements of the caller's, such as the status
    * route's read (2.6b), or one of the reconcile's answered another way.
    */
@@ -155,7 +171,7 @@ export type DbSetup = {
 const rowsIf = (when: boolean, row: Row): readonly Row[] => (when ? [row] : []);
 
 function answersFor({
-  claims = [true], limited = false, renderMoves = true, lessonRow = PENDING_ROW, asset = assetRow(), answers = [],
+  claims = [true], limited = false, renderMoves = true, lessonRow = PENDING_ROW, asset = assetRow(), renderKind = "edit", answers = [],
 }: DbSetup): Answers {
   const owner = { id: OWNER, email: "tutor7@example.edu", role: "tutor", university_id: UNI, university_status: "active" };
   return [
@@ -169,6 +185,7 @@ function answersFor({
     [SQL.findRow, lessonRow === null ? [] : [lessonRow]],
     [SQL.lockRow, lessonRow === null ? [] : [lessonRow]],
     [SQL.lockAsset, [{ status: "processing" }]],
+    [SQL.renderKind, renderKind === null ? [] : [{ kind: renderKind }]],
     [SQL.goLiveAsset, [{ id: ASSET_ID }]],
     [SQL.completeRender, rowsIf(renderMoves, { id: RENDER_ID })],
     [SQL.checks, [{ lesson_in_course: true, same_university: true, owner_user_id: OWNER }]],

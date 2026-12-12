@@ -10,7 +10,9 @@ export type FullLengthCopy = { readonly renderId: string; readonly durationMs: n
 
 // The oldest complete transcode: the copy render-edit.ts measures the original by (FIRST_LENGTH_SQL)
 // and editor-media.ts plays in the editor, and the one whose audio automatic captions read, so caption
-// files stay in the original's time. full-length-copy.test.ts pins the three to one rule.
+// files stay in the original's time. full-length-copy.test.ts pins the three to one rule. A take the
+// recorder trimmed goes live on an edit, so it has none until the copy the lesson status read queues
+// for it completes (copy-render.ts, the TK design's T10); its automatic captions wait until then.
 const COPY_SQL = `SELECT id, duration_ms FROM media_renders WHERE asset_id = $1 AND kind = 'transcode' AND status = 'complete'
   ORDER BY created_at, id LIMIT 1`;
 

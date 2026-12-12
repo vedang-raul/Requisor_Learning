@@ -3,20 +3,28 @@
 // compositions C-R1, C-R3, C-R4, C-R5 and C-R7, and every button calls back into the recorder. 3.3c adds R4 with
 // Retry (C-R12, C-R13), R2's Cancel upload with a refused cancel's line (C-R14) and the card for a take over a cap
 // (C-R15). Jest renders it to static markup in node; TakePanel calls no hooks, so the tests call it to read its
-// handlers from the tree it returns.
+// handlers from the tree it returns. TK (the trim mock of 11 Dec, recorder-trim.html, R1 to R3) adds the take's trim:
+// R1 draws TakeReview, the take beside its trim, in a wider card, and the trim mock's R2 and R3 lines say what a trim
+// keeps; the card now scrolls from its top when the window is shorter than it.
 import * as React from "react";
 import { createElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { firstScreenNote, TakePanel, type TakePanelProps } from "@/components/tutor/take-panel";
+import { TakeReview } from "@/components/tutor/take-review";
+import { openSlot, type TakeTrimHandle } from "@/components/tutor/take-trim-state";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES,
-  TAKE_CANCEL_SIGNED_OUT, TAKE_TRY_AGAIN,
+  lessonLine, learnersSeeLine, r4Line, trimLine, trimmedOnFinishLine, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME,
+  TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES, TAKE_CANCEL_SIGNED_OUT, TAKE_TRIM, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 import type { LessonStatus, UploadEntry } from "@/lib/uploads/types";
 import {
   openUploadsLines, progressLine, tooBigLines, tooLongLines, uploadedPercent, DISCARD_REFUSED, OPEN_UPLOADS_DRAFT_LINE, STOPPED_FRAME, UPLOADING_FRAME,
 } from "@/lib/uploads/upload-words";
+import type { Edit } from "@/lib/video/edit-cuts";
+import { EDITOR_WORDS } from "@/lib/video/editor-words";
+import { openTakeTrim } from "@/lib/video/take-trim-frame";
+import { moveTrim } from "@/lib/video/trim-input";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -31,7 +39,8 @@ const FOUND: LessonFind = { kind: "found", status: STATUS };
 const LINE = `12:41${DOT}284 MB`;
 const TAKE = { url: "blob:http://localhost:3000/5d1c7a2e-0f4b-4c8e-9a61-2b3c4d5e6f70", fileName: "pricing-bread-recording.webm", line: LINE };
 const HEAD = `${TAKE_FRAME.yourRecording}${DOT}${LINE}`;
-const R1: TakeFrame = { kind: "choose", find: FOUND, busy: false };
+// pressing joined R1's frame with TK's T12 (take-frame.ts), on purpose: no press is out in these frames.
+const R1: TakeFrame = { kind: "choose", find: FOUND, busy: false, pressing: false };
 const UPLOAD: UploadEntry = {
   assetId: "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607", lessonId: "intro-course-1764936000000", fileName: TAKE.fileName, sizeBytes: 284 * MIB,
   source: "recording", state: "sending", uploadedBytes: 108 * MIB, startBytes: 0, failure: null, done: [], startedAt: T, uploadedAt: null,
@@ -40,11 +49,13 @@ const LESSONS = [{ title: "Demand planning" }, { title: "Inventory basics" }, { 
 const OPEN_UPLOADS = openUploadsLines(LESSONS) ?? [];
 const NOTE_ID = "take-no-lesson";
 
+// trim joined the props with TK's T12, on purpose: null, a take under a second, draws today's frames, which the tests
+// before TK pin; the TK cases at the end hand one in.
 function propsWith(over: Partial<TakePanelProps> = {}): TakePanelProps {
   return {
     frame: R1, take: TAKE, now: T + 120_000, refusal: null, onUse: jest.fn(), onUseInstead: jest.fn(), onKeepOther: jest.fn(), onTryAgain: jest.fn(),
     onBack: jest.fn(), onRecordAgain: jest.fn(), onClose: jest.fn(), onRetry: jest.fn(), onCancelUpload: jest.fn(), discarding: false, cancelRefusal: null,
-    ...over,
+    trim: null, ...over,
   };
 }
 
@@ -121,7 +132,7 @@ describe("the recorder's review panel", () => {
 
   it("R1 while the lesson is being found, and when it can't be found", () => {
     // C-R1: being found, Use this take is off, with no handler, and the first screen's line sits under the buttons.
-    const finding = propsWith({ frame: { kind: "choose", find: { kind: "finding" }, busy: false } });
+    const finding = propsWith({ frame: { kind: "choose", find: { kind: "finding" }, busy: false, pressing: false } });
     const findingTree = treeOf(finding);
     const offFinding = elementReading(findingTree, TAKE_FRAME.use);
     expect([propsOf(offFinding)["aria-disabled"], propsOf(offFinding).onClick, propsOf(offFinding).disabled]).toEqual(["true", undefined, undefined]);
@@ -131,7 +142,7 @@ describe("the recorder's review panel", () => {
     ].join(" "));
     expect(markupOf(finding)).toMatch(/role="status"[^>]*><svg[^>]*animate-spin/);
     // Not found: the amber note, which the off button points at, and Download a copy as a button, the only way to keep the take.
-    const missing = propsWith({ frame: { kind: "choose", find: { kind: "missing" }, busy: false } });
+    const missing = propsWith({ frame: { kind: "choose", find: { kind: "missing" }, busy: false, pressing: false } });
     const missingTree = treeOf(missing);
     const note = elementsOf(missingTree).filter((element) => propsOf(element).role === "status");
     expect(note.map((element) => [textIn(element), propsOf(element).id, String(propsOf(element).className).includes("amber")])).toEqual([[TAKE_FRAME.noLesson, NOTE_ID, true]]);
@@ -232,7 +243,7 @@ describe("the recorder's review panel", () => {
     const endedRefused = propsWith({ frame: { kind: "ended", assetId: ENDED_ASSET, busy: false }, refusal: line });
     expect(rolesIn(treeOf(endedRefused), "alert")).toEqual([`${TAKE_ENDED_CARD.title}${TAKE_ENDED_CARD.body}`, line]);
     // C-R7: pressed, or waiting for a read since Stop, the button is off and spins, with no words of its own.
-    const busy = propsWith({ frame: { kind: "choose", find: FOUND, busy: true } });
+    const busy = propsWith({ frame: { kind: "choose", find: FOUND, busy: true, pressing: false } });
     const button = elementReading(treeOf(busy), TAKE_FRAME.use);
     expect([propsOf(button).disabled, propsOf(button)["aria-disabled"]]).toEqual([true, undefined]);
     expect(markupOf(busy)).toMatch(/<button[^>]* disabled=""[^>]*><svg[^>]*animate-spin[^>]*>.*?<\/svg>Use this take for the lesson<\/button>/);
@@ -299,5 +310,199 @@ describe("the recorder's review panel", () => {
       expect(textOf(markupOf(cap))).toBe([HEAD, ...lines, TAKE_FRAME.downloadCopy].join(" "));
       expect([amberAlerts(capTree), handlersIn(capTree), downloadsIn(capTree), ofType(capTree, "video")]).toEqual([[lines.join("")], [], [BUTTON], []]);
     }
+  });
+});
+
+/** R1 as the panel drew it before TK's T12 (take-panel.tsx as at 1dd9aa0), captured then, split before each opening tag. */
+const R1_BEFORE: readonly string[] = [
+  '<div class="flex flex-1 items-center justify-center overflow-y-auto p-4">',
+  '<div class="w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl">',
+  '<p class="text-sm font-semibold">Your recording',
+  `<span class="font-normal text-zinc-500">${DOT}12:41${DOT}284 MB</span></p>`,
+  `<video src="${TAKE.url}" controls="" preload="metadata" class="aspect-video w-full rounded-xl bg-black"></video>`,
+  '<div class="rounded-xl border border-primary/20 bg-primary/5 p-4 text-sm text-zinc-800">',
+  '<p class="font-semibold">Put it in your lesson</p>',
+  `<p class="mt-1 text-sm text-zinc-600">Supply chains basics${DOT}Operations 101</p>`,
+  '<div class="mt-3 flex flex-wrap gap-2">',
+  '<button class="focus-ring inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 bg-primary text-white shadow-glow-sm hover:bg-secondary active:scale-[0.98] h-10 px-4 text-sm" type="button">',
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-upload h-4 w-4" aria-hidden="true">',
+  '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>',
+  '<polyline points="17 8 12 3 7 8"></polyline>',
+  '<line x1="12" x2="12" y1="3" y2="15"></line></svg>Use this take for the lesson</button></div>',
+  '<p class="mt-2 text-xs text-zinc-600">It uploads from this tab, so keep the tab open until it finishes.</p></div>',
+  '<div class="flex flex-wrap items-center justify-between gap-2">',
+  '<div class="flex flex-wrap items-center gap-2">',
+  '<button class="focus-ring inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 border border-border text-zinc-800 hover:border-primary/60 hover:text-zinc-900 hover:bg-primary/10 h-8 px-3 text-xs" type="button">',
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-left h-3.5 w-3.5" aria-hidden="true">',
+  '<path d="m12 19-7-7 7-7"></path>',
+  '<path d="M19 12H5"></path></svg>Back to the lesson</button>',
+  '<button class="focus-ring inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-200 disabled:pointer-events-none disabled:opacity-50 text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 h-8 px-3 text-xs" type="button">',
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-rotate-ccw h-3.5 w-3.5" aria-hidden="true">',
+  '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>',
+  '<path d="M3 3v5h5"></path></svg>Record again</button></div>',
+  `<a href="${TAKE.url}" download="pricing-bread-recording.webm" class="focus-ring rounded text-xs font-medium text-primary hover:underline">Download a copy</a></div>`,
+  '<p class="text-xs text-zinc-500">Your recording only exists in this tab until it&#x27;s uploaded.</p></div></div>',
+];
+/** The wrapper and the card before T12: the card centred in the wrapper, which cut a tall card's top off. */
+const CENTRED = "flex flex-1 items-center justify-center overflow-y-auto p-4";
+const CARD_BEFORE = "w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl";
+/**
+ * Since T12 (the mock's R1 notes, D15): the wrapper scrolls, and the card's auto margins centre it while it fits and
+ * let it scroll from its top once it doesn't. The card is 1024 px wide for R1 with a trim, the take beside its trim
+ * (the mock's sheet wide), and 768 px for every other frame, as the approved recorder mock draws them.
+ */
+const WRAPPER = "flex flex-1 overflow-y-auto p-4";
+const NARROW = "m-auto w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl";
+const WIDE = "m-auto w-full max-w-5xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl";
+const piecesOf = (markup: string): readonly string[] => markup.split(/(?=<[a-zA-Z])/).filter((piece) => piece !== "");
+const classOf = (element: ReactElement): string => String(propsOf(element).className ?? "");
+const kidsOf = (element: ReactElement): readonly ReactElement[] =>
+  [propsOf(element).children].flat(Infinity).filter((child): child is ReactElement => isValidElement(child));
+
+/** The mock's take, 12:41, under the dev account's cap: whole, and trimmed to 0:04 and 12:31 (R2). */
+function opened(): Edit {
+  const edit = openTakeTrim(761, 1800);
+  if (edit === null) throw new Error("no trim for the mock's take");
+  return edit;
+}
+const trimmed = (): Edit => moveTrim(moveTrim(opened(), "start", 4), "end", 751);
+/** useTakeTrim's handle as VideoRecorder hands it on: the panel reads only the trim it draws, and calls nothing. */
+const handleOf = (edit: Edit): TakeTrimHandle => ({ edit, change: jest.fn(), reset: jest.fn(), wire: jest.fn() });
+/** The one TakeReview in the panel's tree, which the tree holds as an element: its props are what the panel hands it. */
+const reviewIn = (tree: ReactElement): Props => {
+  const found = elementsOf(tree).filter((element) => element.type === TakeReview);
+  if (found.length !== 1) throw new Error(`${found.length} TakeReviews`);
+  return propsOf(found[0]);
+};
+/** An element's children, with a fragment's own children in its place, as the page gets them. */
+const flatKids = (element: ReactElement): readonly ReactElement[] => kidsOf(element).flatMap((kid) => (kid.type === React.Fragment ? flatKids(kid) : [kid]));
+/** R1's put box, as the panel draws it for a take with no trim: the card's third element, after the head and the video. */
+const putIn = (tree: ReactElement): ReactElement => flatKids(kidsOf(tree)[0])[2];
+const FINDING_FRAME: TakeFrame = { kind: "choose", find: { kind: "finding" }, busy: false, pressing: false };
+const MISSING_FRAME: TakeFrame = { kind: "choose", find: { kind: "missing" }, busy: false, pressing: false };
+const UPLOADING: TakeFrame = { kind: "uploading", upload: UPLOAD, title: TITLES.title };
+const UPLOADED: TakeFrame = { kind: "uploaded", title: TITLES.title };
+
+describe("the take's trim in the panel (board row TK)", () => {
+  it("with no trim (a take under a second), R1 is today's to the byte, in the narrow card, which now scrolls from its top", () => {
+    const before = R1_BEFORE.join("");
+    expect(piecesOf(markupOf(propsWith()))).toEqual(piecesOf(before.replace(CENTRED, WRAPPER).replace(CARD_BEFORE, NARROW)));
+    // Today's video and put box, and no TakeReview.
+    const tree = treeOf(propsWith());
+    expect([flatKids(kidsOf(tree)[0]).map((kid) => kid.type), elementsOf(tree).filter((element) => element.type === TakeReview)]).toEqual([["p", "video", "div", "div", "p"], []]);
+  });
+
+  // TK's fix (the spec review of 11 Dec): the press refuses a take over a cap with C-R15's card, and a trim can't rescue
+  // it (D7), so the take gets no trim and R1 is today's, with no R2 line promising an upload; at each cap's edge, a take
+  // the press lets through, R1 draws the trim. The trim is the one VideoRecorder hands the panel: useTakeTrim's handle
+  // exactly when the take's slot opens one (take-trim-state.ts's openSlot).
+  it("a take over the length or the size cap gets no trim, so R1 is today's to the byte, in the narrow card; at each cap's edge it gets one", () => {
+    const limits = { maxUploadBytes: 3000, maxDurationSeconds: 1800 };
+    const trimFor = (seconds: number, bytes: number): TakeTrimHandle | null => {
+      const file = new File([new Uint8Array(bytes)], TAKE.fileName, { type: "video/webm" });
+      const edit = openSlot({ url: TAKE.url, seconds, file }, limits)?.edit ?? null;
+      return edit === null ? null : handleOf(edit);
+    };
+    const today = markupOf(propsWith());
+    expect([markupOf(propsWith({ trim: trimFor(1801, 3000) })), markupOf(propsWith({ trim: trimFor(60, 3001) }))]).toEqual([today, today]);
+    const edges = [trimFor(1800.5, 3000), trimFor(60, 3000)];
+    expect(edges.map((trim) => reviewIn(treeOf(propsWith({ trim }))).trim === trim && trim !== null)).toEqual([true, true]);
+  });
+
+  it("with a trim, R1 draws TakeReview in the wide card: the take and its trim, with today's put box handed in; the rows under it stay", () => {
+    const trim = handleOf(opened());
+    const props = propsWith({ trim });
+    const tree = treeOf(props);
+    // The take is TakeReview's to draw, with its trim, beside today's put box; the panel's own tree has no video.
+    const review = reviewIn(tree);
+    expect([review.url, review.trim, review.waiting, ofType(tree, "video")]).toEqual([TAKE.url, trim, false, []]);
+    const put = review.put as ReactElement;
+    expect(renderToStaticMarkup(put)).toBe(renderToStaticMarkup(putIn(treeOf(propsWith()))));
+    clickOn(put, TAKE_FRAME.use);
+    expect((props.onUse as jest.Mock).mock.calls).toEqual([[]]);
+    // The card: the head, TakeReview, then Back to the lesson, Record again and Download a copy, and the line under them.
+    const card = kidsOf(tree)[0];
+    expect([classOf(tree), classOf(card), flatKids(card).map((kid) => (kid.type === TakeReview ? "TakeReview" : kid.type))])
+      .toEqual([WRAPPER, WIDE, ["p", "TakeReview", "div", "p"]]);
+    expect(handlersIn(tree)).toEqual(["onClick", "onClick"]);
+    expect(downloadsIn(tree)).toEqual([LINK]);
+    // Rendered, every word in the mock's order: the ruler's, the trim's, the put box's, then the rows under it.
+    expect(textOf(markupOf(props))).toBe([
+      HEAD, "0:00 3:00 6:00 9:00 12:41", TAKE_TRIM.legend, EDITOR_WORDS.trimHelp,
+      EDITOR_WORDS.startAt, EDITOR_WORDS.nudgeEarlier, EDITOR_WORDS.nudgeLater, EDITOR_WORDS.setStartHere,
+      EDITOR_WORDS.endAt, EDITOR_WORDS.nudgeEarlier, EDITOR_WORDS.nudgeLater, EDITOR_WORDS.setEndHere, EDITOR_WORDS.playEdit, TAKE_TRIM.reset,
+      TAKE_FRAME.putInLesson, lessonLine(TITLES.title, TITLES.courseTitle), TAKE_FRAME.use, TAKE_FRAME.uploadsFromTab, TAKE_FRAME.back, TAKE_FRAME.recordAgain,
+      TAKE_FRAME.downloadCopy, TAKE_FRAME.onlyHere,
+    ].join(" "));
+  });
+
+  it("the card is 1024 px only for R1 with a trim, 768 px for R1 without one and every other frame, and m-auto in a wrapper that scrolls", () => {
+    const cardOf = (props: TakePanelProps): readonly string[] => {
+      const tree = treeOf(props);
+      return [classOf(tree), classOf(kidsOf(tree)[0])];
+    };
+    const trim = handleOf(trimmed());
+    expect([cardOf(propsWith({ trim })), cardOf(propsWith({ frame: FINDING_FRAME, trim })), cardOf(propsWith({ frame: MISSING_FRAME, trim }))])
+      .toEqual([[WRAPPER, WIDE], [WRAPPER, WIDE], [WRAPPER, WIDE]]);
+    const others: readonly TakeFrame[] = [
+      UPLOADING, UPLOADED, { kind: "conflict", otherAssetId: OTHER_ASSET }, { kind: "replaced" }, { kind: "too_many", lines: OPEN_UPLOADS },
+      { kind: "over_cap", lines: ["This video is 43 minutes long."] }, { kind: "stopped", assetId: ENDED_ASSET, why: "network", server: false, percent: 38, busy: false },
+      { kind: "ended", assetId: ENDED_ASSET, busy: false },
+    ];
+    expect([R1, ...others].map((frame) => cardOf(propsWith({ frame })))).toEqual([R1, ...others].map(() => [WRAPPER, NARROW]));
+    expect(others.map((frame) => cardOf(propsWith({ frame, trim })))).toEqual(others.map(() => [WRAPPER, NARROW]));
+  });
+
+  it("the trim mock's R2 line: under Use this take once something is trimmed, after a refused start's line; not once the lesson can't be found", () => {
+    const line = trimLine(4, 751);
+    expect(line).toBe("Uploads the whole take. Learners see it from 0:04 to 12:31. You can trim it again later in the lesson.");
+    const trim = handleOf(trimmed());
+    const putOf = (props: TakePanelProps): ReactElement => reviewIn(treeOf(props)).put as ReactElement;
+    const putText = (props: TakePanelProps): string => textOf(renderToStaticMarkup(putOf(props)));
+    // Found: under Use this take, before the keep-open line, in the mock's t-xs c-800 mt-8.
+    const found = putOf(propsWith({ trim }));
+    expect(textOf(renderToStaticMarkup(found))).toBe([TAKE_FRAME.putInLesson, lessonLine(TITLES.title, TITLES.courseTitle), TAKE_FRAME.use, line, TAKE_FRAME.uploadsFromTab].join(" "));
+    expect(classOf(elementReading(found, line))).toBe("mt-2 text-xs text-zinc-800");
+    // After a refused start's red line, which stays right under the button it explains.
+    expect(putText(propsWith({ trim, refusal: "Lecture video is switched off." }))).toContain(`${TAKE_FRAME.use} Lecture video is switched off. ${line} ${TAKE_FRAME.uploadsFromTab}`);
+    // While the lesson is being found the trim works, so the line shows under the waiting button (the design's section 5, item 3 a).
+    expect(putText(propsWith({ frame: FINDING_FRAME, trim }))).toBe([TAKE_FRAME.putInLesson, TAKE_FRAME.use, line, TAKE_FRAME.findingLesson].join(" "));
+    // Once it can't be found, nothing can be put in it: no line.
+    expect(putText(propsWith({ frame: MISSING_FRAME, trim }))).not.toContain(line);
+    // Nothing trimmed: no line, the put box exactly today's.
+    expect(renderToStaticMarkup(putOf(propsWith({ trim: handleOf(opened()) })))).toBe(renderToStaticMarkup(putIn(treeOf(propsWith()))));
+  });
+
+  it("the trim mock's R3 a and R3 b lines say what learners see once something is trimmed; with nothing trimmed, or no trim, today's frames", () => {
+    const trim = handleOf(trimmed());
+    // R3 a, uploading: under the progress row, in the put box, in the mock's t-xs c-800 mt-8.
+    const uploading = propsWith({ frame: UPLOADING, trim });
+    const onFinish = trimmedOnFinishLine(4, 751);
+    expect(onFinish).toBe("When the upload finishes, the trimmed version is made: learners see it from 0:04 to 12:31.");
+    expect(textOf(markupOf(uploading))).toBe([HEAD, uploadingTo(TITLES.title), progressLine(UPLOAD, uploading.now), UPLOADING_FRAME.cancel, onFinish, TAKE_FRAME.keepOpen, TAKE_FRAME.downloadCopy].join(" "));
+    expect(classOf(elementReading(treeOf(uploading), onFinish))).toBe("mt-2 text-xs text-zinc-800");
+    // A refused cancel's red line stays right under the progress row and its Cancel upload, with the line after it.
+    const refused = propsWith({ frame: UPLOADING, trim, cancelRefusal: DISCARD_REFUSED.failed });
+    expect(textOf(markupOf(refused))).toContain(`${UPLOADING_FRAME.cancel} ${DISCARD_REFUSED.failed} ${onFinish} ${TAKE_FRAME.keepOpen}`);
+    // R3 b, uploaded: in the green box, after "It's being prepared", read out with it.
+    const uploaded = propsWith({ frame: UPLOADED, trim });
+    const seen = learnersSeeLine(4, 751);
+    expect(seen).toBe("Learners see it from 0:04 to 12:31.");
+    expect(textOf(markupOf(uploaded))).toBe([HEAD, uploadedTo(TITLES.title), TAKE_FRAME.preparing, seen, TAKE_FRAME.closeTab, TAKE_FRAME.back, TAKE_FRAME.closeYourself].join(" "));
+    expect(rolesIn(treeOf(uploaded), "status")).toEqual([`${uploadedTo(TITLES.title)}${TAKE_FRAME.preparing}${seen}`]);
+    // Nothing trimmed, or no trim: the frames as they were.
+    for (const frame of [UPLOADING, UPLOADED]) {
+      const today = markupOf(propsWith({ frame }));
+      expect([markupOf(propsWith({ frame, trim: handleOf(opened()) })), today.includes("Learners see it")]).toEqual([today, false]);
+    }
+  });
+
+  it("the trim waits while a press is out and while the lesson can't be found; it works while the lesson is being found or a read since Stop is awaited", () => {
+    const trim = handleOf(trimmed());
+    const waitingIn = (find: LessonFind, busy: boolean, pressing: boolean): unknown => reviewIn(treeOf(propsWith({ frame: { kind: "choose", find, busy, pressing }, trim }))).waiting;
+    expect([
+      waitingIn(FOUND, false, false), waitingIn(FOUND, true, false), waitingIn(FOUND, true, true),
+      waitingIn({ kind: "finding" }, false, false), waitingIn({ kind: "finding" }, true, true), waitingIn({ kind: "missing" }, false, false),
+    ]).toEqual([false, false, true, false, true, true]);
   });
 });

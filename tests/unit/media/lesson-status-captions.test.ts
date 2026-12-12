@@ -110,6 +110,8 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       captions: [routeEntryFor(OTHER_RENDER), { ...routeEntryFor(OTHER_RENDER, fileIdOf(2)), language: "fr", label: "Fran\u00e7ais", cueCount: 7 }],
       edited: false,
       canEdit: true,
+      // Added on purpose (the TK design's T10): a first version is its own full-length copy, so Edit video doesn't wait.
+      editWaits: false,
       captionLengthMs: 754_000,
       canChangeCaptions: true,
       autoCaptions: null,

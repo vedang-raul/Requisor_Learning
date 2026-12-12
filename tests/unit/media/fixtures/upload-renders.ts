@@ -6,7 +6,8 @@
 // the resend window is read from latestRender's own SQL and held to that age, so the tests follow
 // the interval the code states, and the retry's daily quota (build 2.6c) reads the age too. An edit
 // render (E1) keeps its kind and its stored cut list, and a complete render its length; the edit's
-// own count of versions (E2a) reads the kind and the age.
+// own count of versions (E2a) reads the kind and the age. The resend and the retry read the newest
+// render's kind and cut list too, so a trimmed take's first version keeps its clips (the TK design's T7).
 import type { RenderStatus } from "@/lib/media/types";
 import type { Answers, Row } from "./repository";
 import type { WorldState } from "./upload-routes";
@@ -43,6 +44,8 @@ export const RENDER_SQL = Object.freeze({
   sourceLength: "AND kind = 'transcode' AND status = 'complete'",
   // Try again's read of the asset's newest render, and whether the asset plays it (E2a).
   newest: "SELECT r.id, r.kind, r.status, r.edit",
+  // The retry's read of the failed first version's kind and stored edit (the TK design's T7).
+  retryNewest: "SELECT kind, edit FROM media_renders WHERE asset_id = $1",
 });
 
 const ACTIVE: readonly RenderStatus[] = ["queued", "submitted"];
@@ -62,9 +65,10 @@ function resendWindowMs(sql: string): number {
   return Number(found[1]) * 1000;
 }
 
+// kind and edit as latestRender reads them since the recorder's trim (the TK design's T7), so a resend keeps an edit's clips.
 const latestRow = (render: RenderState, windowMs: number): Row => ({
   id: render.id, status: render.status, job_id: render.jobId, content_key_wrapped: Buffer.from(render.contentKeyWrapped),
-  resendable: render.status === "queued" && render.jobId === null && render.ageMs < windowMs,
+  kind: render.kind, edit: render.edit, resendable: render.status === "queued" && render.jobId === null && render.ageMs < windowMs,
 });
 
 // A wait runs until the oldest of the renders counted is 24 hours old, and is 1 when there is none,
@@ -72,11 +76,22 @@ const latestRow = (render: RenderState, windowMs: number): Row => ({
 const waitMs = (counted: readonly RenderState[]): number =>
   (counted.length === 0 ? 1 : Math.max(1, Math.ceil(DAY_MS - Math.max(...counted.map((render) => render.ageMs)))));
 
+// A trimmed take's first version or retry: an edit render whose stored edit is marked origin "take" (the TK design's T6).
+const isTakes = (render: RenderState): boolean =>
+  typeof render.edit === "object" && render.edit !== null && (render.edit as { readonly origin?: unknown }).origin === "take";
+
+// The clause by which the versions' count leaves a trimmed take's own renders out (the TK design's T8).
+const TAKE_LEFT_OUT = "(edit->>'origin') IS DISTINCT FROM 'take'";
+
 // The render counts as Postgres sends them: a COUNT is a bigint, so a string. The retry's are every
-// render of the last 24 hours; the versions' are the edit renders among them (E2a).
-function countsRow(renders: readonly RenderState[]): Row {
+// render of the last 24 hours; the versions' are the edit renders among them (E2a), less a trimmed
+// take's own only when the statement handed in says (edit->>'origin') IS DISTINCT FROM 'take' (T8).
+// So a statement that lost the clause counts them, as Postgres would, and a flow test sees it (TK's
+// fix, the server-tests review of 11 Dec: the count left them out whatever the statement said).
+function countsRow(renders: readonly RenderState[], sql: string): Row {
   const today = renders.filter((render) => render.ageMs < DAY_MS);
-  const asked = today.filter((render) => render.kind === "edit");
+  const leavesTakesOut = sql.includes(TAKE_LEFT_OUT);
+  const asked = today.filter((render) => render.kind === "edit" && !(leavesTakesOut && isTakes(render)));
   return {
     active: String(renders.filter((render) => ACTIVE.includes(render.status)).length),
     today: String(today.length),
@@ -90,7 +105,7 @@ function countsRow(renders: readonly RenderState[]): Row {
 export function renderReaders(now: () => WorldState): Answers {
   const newest = (assetId: unknown): RenderState | undefined => now().renders.filter((render) => render.assetId === assetId).at(-1);
   return [
-    [RENDER_SQL.counts, ([assetId]) => [countsRow(now().renders.filter((render) => render.assetId === assetId))]],
+    [RENDER_SQL.counts, ([assetId], _asked, sql) => [countsRow(now().renders.filter((render) => render.assetId === assetId), sql)]],
     [RENDER_SQL.latest, ([assetId], _asked, sql) => {
       const found = newest(assetId);
       return found ? [latestRow(found, resendWindowMs(sql))] : [];
@@ -109,6 +124,11 @@ export function renderReaders(now: () => WorldState): Answers {
       if (found === undefined) return [];
       const current = now().assets.find((asset) => asset.id === assetId)?.currentRenderId ?? null;
       return [{ id: found.id, kind: found.kind, status: found.status, edit: found.edit, is_current: found.id === current }];
+    }],
+    // The newest render's kind and stored edit, for the retry; no row for an asset with no render.
+    [RENDER_SQL.retryNewest, ([assetId]) => {
+      const found = newest(assetId);
+      return found === undefined ? [] : [{ kind: found.kind, edit: found.edit }];
     }],
   ];
 }

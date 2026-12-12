@@ -28,6 +28,8 @@ const FIND_ROW = "SELECT lesson_id, course_slug, asset_id, pending_asset_id FROM
 const LOCK_COURSE = "SELECT slug FROM courses WHERE slug = $1 FOR SHARE";
 const LOCK_ROW = "SELECT course_slug, asset_id, pending_asset_id FROM lesson_media WHERE lesson_id = $1 FOR UPDATE";
 const LOCK_ASSET = "SELECT status FROM media_assets WHERE id = $1 AND deleted_at IS NULL FOR UPDATE";
+// The completing render's kind, which a ready asset reads after its lock (the TK design's T9): a transcode there is the copy.
+const KIND = "SELECT kind FROM media_renders WHERE id = $1 AND asset_id = $2";
 const MOVE_ASSET = "UPDATE media_assets SET status = $2, current_render_id = $3, duration_ms = $4, updated_at = NOW() "
   + "WHERE id = $1 AND status = ANY($5::text[]) RETURNING id";
 const COMPLETE_RENDER = "UPDATE media_renders SET status = 'complete', completed_at = NOW(), master_playlist = $3, "
@@ -74,6 +76,8 @@ type World = {
   readonly locked?: Row | null;
   /** The asset's status under its lock; null when it is gone or deleted. */
   readonly status?: string | null;
+  /** The completing render's kind, as a ready asset reads it; null when the read finds no row. */
+  readonly kind?: unknown;
   readonly assetMoves?: boolean;
   readonly renderMoves?: boolean;
   readonly checks?: Row | null;
@@ -81,15 +85,20 @@ type World = {
   readonly course?: Row;
 };
 
-/** A database where the asset is LESSON's pending upload and every go-live check passes, as the test changes it. */
+/**
+ * A database where the asset is LESSON's pending upload and every go-live check passes, as the test changes it. The
+ * completing render is an edit unless the test says otherwise, as every render that completed on a ready asset was
+ * before the recorder's trim.
+ */
 function world({
-  found = pendingRow, locked = found, status = "processing", assetMoves = true, renderMoves = true, checks = facts(),
+  found = pendingRow, locked = found, status = "processing", kind = "edit", assetMoves = true, renderMoves = true, checks = facts(),
   owner = account(), course = ownedCourse,
 }: World = {}): FakeClient {
   return connectTo(fakeClient([
     [FIND_ROW, found === null ? [] : [found]],
     [LOCK_ROW, locked === null ? [] : [locked]],
     [LOCK_ASSET, status === null ? [] : [{ status }]],
+    [KIND, kind === null ? [] : [{ kind }]],
     [MOVE_ASSET, assetMoves ? [{ id: ASSET }] : []],
     [COMPLETE_RENDER, renderMoves ? [{ id: RENDER }] : []],
     [CHECKS, checks === null ? [] : [checks]],
@@ -157,6 +166,8 @@ describe("completeRender for the pending asset", () => {
     expect(await auditedActions({ found: { ...liveRow, pending_asset_id: OLD_ASSET }, status: "ready" })).toEqual([]);
     expect(await auditedActions({ found: null })).toEqual([]);
     expect(await auditedActions({ found: replacingRow, renderMoves: false })).toEqual([]);
+    // The full-length copy of a trimmed take, a transcode completing on the live asset (the TK design's T9).
+    expect(await auditedActions({ found: liveRow, status: "ready", kind: "transcode" })).toEqual([]);
   });
 
   it("refuses a locked row whose live asset id is not a UUID before it writes anything, and rolls back", async () => {
@@ -236,7 +247,10 @@ describe("completeRender for the pending asset", () => {
     const attached = world();
     await completeRender(render());
     expect(firstIndex(attached, TRANSCRIPT)).toBeGreaterThan(firstIndex(attached, ATTACH));
-    const others: readonly World[] = [{ found: liveRow, status: "ready" }, { found: null }, { checks: facts({ same_university: false }) }, { renderMoves: false }];
+    const others: readonly World[] = [
+      { found: liveRow, status: "ready" }, { found: null }, { checks: facts({ same_university: false }) }, { renderMoves: false },
+      { found: liveRow, status: "ready", kind: "transcode" }, // the full-length copy (the TK design's T9)
+    ];
     for (const changes of others) {
       const client = world(changes);
       await completeRender(render());
@@ -274,11 +288,122 @@ describe("completeRender for the pending asset", () => {
 
 describe("completeRender for the live asset (an edit render)", () => {
   it("flips the asset's current render and duration with no pointer change", async () => {
-    const client = world({ found: liveRow, status: "ready" });
+    const client = world({ found: liveRow, status: "ready", kind: "edit" });
     expect(await completeRender(render())).toEqual({ ok: true, outcome: "render_flipped" });
-    expect(statementsOf(client)).toEqual(["BEGIN", FIND_ROW, LOCK_COURSE, LOCK_ROW, LOCK_ASSET, MOVE_ASSET, COMPLETE_RENDER, "COMMIT"]);
+    // Changed on purpose (the TK design's T9): a ready asset reads the completing render's kind after its lock, since a
+    // transcode completing there is a trimmed take's full-length copy, which must never move the pointer. An edit flips as before.
+    expect(statementsOf(client)).toEqual(["BEGIN", FIND_ROW, LOCK_COURSE, LOCK_ROW, LOCK_ASSET, KIND, MOVE_ASSET, COMPLETE_RENDER, "COMMIT"]);
+    expect(callWith(client, KIND).params).toEqual([RENDER, ASSET]);
     expect(callWith(client, MOVE_ASSET).params).toEqual([ASSET, "ready", RENDER, DURATION, [...ASSET_TRANSITIONS.edit_render_completes.from]]);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+// The TK design's T9 and its risk 1: a transcode that completes on a ready asset is the full-length copy of a take the
+// recorder trimmed (copy-render.ts queues it). It is stored for the editor and automatic captions, and never shown to
+// learners: no pointer, length or lesson changes, and no audit row. This is the one thing that keeps the copy from them.
+describe("completeRender for the full-length copy (a transcode completing on a ready asset)", () => {
+  const COPY_RENDITIONS = Object.freeze(["master_360p.m3u8"]);
+  const COPY_PLAYLISTS = Object.freeze({ "master_360p.m3u8": "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-ENDLIST\n" });
+  const COPY_LENGTH = 761_000;
+  const copy = (): FinishedRender => render({
+    mediaPlaylists: COPY_PLAYLISTS, renditions: COPY_RENDITIONS, durationMs: COPY_LENGTH, posterKey: null,
+  });
+
+  it("stores the copy on the live asset: completes the render, moves no pointer, writes no audit row, and answers copy_stored", async () => {
+    const client = world({ found: liveRow, status: "ready", kind: "transcode" });
+    expect(await completeRender(copy())).toEqual({ ok: true, outcome: "copy_stored" });
+    expect(statementsOf(client)).toEqual(["BEGIN", FIND_ROW, LOCK_COURSE, LOCK_ROW, LOCK_ASSET, KIND, COMPLETE_RENDER, "COMMIT"]);
+    expect(callWith(client, KIND).params).toEqual([RENDER, ASSET]);
+    expect(callWith(client, COMPLETE_RENDER).params).toEqual([
+      RENDER, ASSET, MASTER, JSON.stringify(COPY_PLAYLISTS), JSON.stringify(COPY_RENDITIONS), COPY_LENGTH, null,
+    ]);
+    // No MOVE_ASSET_SQL, so current_render_id and duration_ms stay the trimmed version's.
+    expect(ran(client, "UPDATE media_assets")).toBe(false);
+    expect(lessonWrites(client)).toEqual([]);
+    expect(client.release).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("stores the copy the same way on a ready asset no row names", async () => {
+    const client = world({ found: null, status: "ready", kind: "transcode" });
+    expect(await completeRender(copy())).toEqual({ ok: true, outcome: "copy_stored" });
+    expect(statementsOf(client)).toEqual(["BEGIN", FIND_ROW, LOCK_ASSET, KIND, COMPLETE_RENDER, "COMMIT"]);
+    expect(lessonWrites(client)).toEqual([]);
+  });
+
+  it("commits before the link's checks: a ready asset still named as a lesson's pending upload is neither attached nor refused", async () => {
+    const client = world({ found: pendingRow, status: "ready", kind: "transcode" });
+    expect(await completeRender(copy())).toEqual({ ok: true, outcome: "copy_stored" });
+    expect([ran(client, CHECKS), ran(client, OWNER_ROW), lessonWrites(client)]).toEqual([false, false, []]);
+    expect(statementsOf(client).slice(-1)).toEqual(["COMMIT"]);
+  });
+
+  it("still flips an edit render completing on the ready asset: the copy rule is the render's kind, never the asset's", async () => {
+    const client = world({ found: liveRow, status: "ready", kind: "edit" });
+    expect(await completeRender(render())).toEqual({ ok: true, outcome: "render_flipped" });
+    expect(callWith(client, MOVE_ASSET).params).toEqual([ASSET, "ready", RENDER, DURATION, ["ready"]]);
+  });
+
+  it.each(["edit", "transcode"])(
+    "attaches a first version of kind %s completing on a processing asset with its own id and length, reading no kind",
+    async (kind) => {
+      // A take the recorder trimmed completes its first version as an edit (the TK design's T6), on the asset's processing edge.
+      const client = world({ kind });
+      expect(await completeRender(render())).toEqual({ ok: true, outcome: "attached" });
+      expect(callWith(client, MOVE_ASSET).params).toEqual([ASSET, "ready", RENDER, DURATION, ["processing"]]);
+      expect(ran(client, KIND)).toBe(false);
+      expect(lessonWrites(client)).toEqual([ATTACH, expect.stringContaining(AUDIT), TRANSCRIPT]);
+    },
+  );
+
+  it("is the same run twice as once: the second call finds the copy complete, rolls back and writes nothing", async () => {
+    const client = connectTo(fakeClient([
+      [FIND_ROW, [liveRow]], [LOCK_ROW, [liveRow]], [LOCK_ASSET, [{ status: "ready" }]], [KIND, [{ kind: "transcode" }]],
+      [COMPLETE_RENDER, (_params, asked) => (asked === 0 ? [{ id: RENDER }] : [])],
+    ]));
+    expect(await completeRender(copy())).toEqual({ ok: true, outcome: "copy_stored" });
+    expect(await completeRender(copy())).toEqual(LOST);
+    expect(statementsOf(client).filter((sql) => sql === "COMMIT" || sql === "ROLLBACK")).toEqual(["COMMIT", "ROLLBACK"]);
+    expect(ran(client, "UPDATE media_assets")).toBe(false);
+    expect(lessonWrites(client)).toEqual([]);
+    expect(client.release).toHaveBeenCalledTimes(2);
+  });
+
+  it("rolls back, moving nothing, when the kind read finds no render of this asset", async () => {
+    const client = world({ found: liveRow, status: "ready", kind: null });
+    expect(await completeRender(copy())).toEqual(LOST);
+    expect(statementsOf(client).slice(-2)).toEqual([KIND, "ROLLBACK"]);
+    expect([ran(client, "UPDATE media_assets"), ran(client, COMPLETE_RENDER)]).toEqual([false, false]);
+  });
+
+  it("rolls back when the copy is no longer submitted, moving nothing", async () => {
+    const client = world({ found: liveRow, status: "ready", kind: "transcode", renderMoves: false });
+    expect(await completeRender(copy())).toEqual(LOST);
+    expect(statementsOf(client).slice(-2)).toEqual([COMPLETE_RENDER, "ROLLBACK"]);
+    expect(ran(client, "UPDATE media_assets")).toBe(false);
+  });
+
+  // Fails closed: a kind no render may have is refused, never read as an edit that would flip learners onto it.
+  it.each<readonly [string, Row]>([["an asset's kind", { kind: "video" }], ["another case", { kind: "TRANSCODE" }], ["none", { kind: null }]])(
+    "refuses a damaged kind, %s, and rolls back with nothing written",
+    async (_label, row) => {
+      const client = connectTo(fakeClient([
+        [FIND_ROW, [liveRow]], [LOCK_ROW, [liveRow]], [LOCK_ASSET, [{ status: "ready" }]], [KIND, [row]],
+        [MOVE_ASSET, [{ id: ASSET }]], [COMPLETE_RENDER, [{ id: RENDER }]],
+      ]));
+      expect(isRefusalOf(await rejectionOf(() => completeRender(copy())), "kind")).toBe(true);
+      expect(statementsOf(client).slice(-1)).toEqual(["ROLLBACK"]);
+      expect([ran(client, "UPDATE media_assets"), ran(client, COMPLETE_RENDER)]).toEqual([false, false]);
+    },
+  );
+
+  it("locks courses, then lesson_media, then media_assets before it reads the kind and completes the render", async () => {
+    const client = world({ found: liveRow, status: "ready", kind: "transcode" });
+    await completeRender(copy());
+    const order = [LOCK_COURSE, LOCK_ROW, LOCK_ASSET, KIND, "UPDATE media_renders"].map((key) => firstIndex(client, key));
+    expect(order.every((index, at) => index > 0 && (at === 0 || index > order[at - 1]))).toBe(true);
+    expect(callWith(client, KIND).sql).not.toMatch(/FOR (UPDATE|SHARE)/);
   });
 });
 

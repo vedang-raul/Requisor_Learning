@@ -1,6 +1,7 @@
 import type { PutAnswer, PutPart } from "@/lib/media/part-put";
 import type { FetchFn, UploadLocks, UploadRoutes, UploadTimers } from "@/lib/media/part-uploader";
 import { bareEtagOrNull, type PartRecord, type PlannedPart } from "@/lib/media/parts";
+import { readTakeTrim } from "@/lib/media/take-trim";
 import { ASSET } from "./uploads";
 
 // Stand-ins for what the part uploader takes (plan task 3.1): the tab's Web Locks, S3's PUTs, the
@@ -260,6 +261,10 @@ const unique = (numbers: readonly number[]): boolean => new Set(numbers).size ==
 
 // The route's checks (upload-reports.ts): at most 16 reports, each of a part on the plan at its size
 // with an ETag, once; at most 8 wanted part numbers, each on the plan, once; and no other field.
+// Changed on purpose for the TK design's T11: complete may also carry a trim the core's readTakeTrim
+// takes, as upload-reports.ts's FIELDS let it since T6, so a run with completeFields can complete here.
+const completeFits = (body: Fields): boolean =>
+  hasKeys(body, ["reports"]) || (hasKeys(body, ["reports", "trim"]) && readTakeTrim(body.trim) !== null);
 function reportsFit(reports: unknown, plan: readonly PlannedPart[]): boolean {
   if (!Array.isArray(reports) || reports.length > 16) return false;
   const fit = reports.every((report: unknown) => isFields(report) && hasKeys(report, ["partNumber", "etag", "size"])
@@ -279,7 +284,7 @@ function wantFits(want: unknown, plan: readonly PlannedPart[]): boolean {
  * made-up https URL. Complete holds its reports to the same checks and records them. It answers
  * processing when the record covers every part of the plan; otherwise it answers rejected
  * missing_part, as the complete route does once S3 holds a part the record lacks
- * (complete/route.ts:176-181, parts.ts:218). So a run that completes has lost no report. Either
+ * (complete/route.ts:194-199, parts.ts:218). So a run that completes has lost no report. Either
  * route answers 400 to a body the real route would refuse. A handler may answer otherwise; a
  * call's reports are recorded only when its handler asks for the route's own answer. A held or
  * unanswered call rejects with the signal's reason once it aborts, as the browser's fetch does.
@@ -298,7 +303,7 @@ export function fakeRouter(
   });
   const routeAnswer = (route: RouteName, body: unknown): Response => {
     const fits = isFields(body) && reportsFit(body.reports, plan)
-      && (route === "parts" ? hasKeys(body, ["reports", "want"]) && wantFits(body.want, plan) : hasKeys(body, ["reports"]));
+      && (route === "parts" ? hasKeys(body, ["reports", "want"]) && wantFits(body.want, plan) : completeFits(body));
     if (!fits) return refused(400);
     ((body as Fields).reports as readonly Fields[]).forEach((report) => recorded.add(report.partNumber as number));
     if (route === "parts") return sign((body as Fields).want as number[]);

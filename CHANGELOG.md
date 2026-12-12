@@ -170,6 +170,19 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   isn't uploaded is lost; and a take longer or bigger than lecture video allows says so before
   anything uploads. With lecture video off, step 2, the recorder and the publish step look and
   save as before. No database change.
+- **Recorder: trim the start and end of a take before it uploads** (tutors, only while
+  `MEDIA_PIPELINE` is on, and in no production build for now): after Stop & review, a Trim before
+  upload area beside the take sets where the lesson's video starts and ends, with the video editor's
+  controls: handles on the timeline, typed times with 0.1 s nudges, and Set start here and Set end
+  here. Play the edit plays the trimmed part, and Reset puts both ends back. Once something is
+  trimmed, Use this take for the lesson says what will happen: the whole take uploads, and learners
+  see only the trimmed part, from the first version they see; the upload and done screens say the
+  same, and a Retry sends the same trim. A take left untrimmed uploads exactly as before. The whole
+  take is kept: once the trimmed version is live, the app makes a lower-quality full-length copy in
+  the background, for Edit video and automatic captions, so Edit video can bring trimmed seconds
+  back later. A take over the length or size cap gets no trim area and still can't be uploaded. No
+  database change: the trim is stored in the take's first version, and its copy is an ordinary
+  transcode render.
 - **Privacy policy page** (everyone, signed in or not, at `/privacy`): documents every category of
   data the Activity tab collects (sign-in events, page views, location, device, AI usage), who can
   see it, lawful basis, third-party services (ipapi.co and Google OAuth among them), user rights,
@@ -455,6 +468,17 @@ captions call it.
   list, with Show hidden; learners still see them.
 
 ### Changed
+- **The recorder's review card is wider** (tutors, only while `MEDIA_PIPELINE` is on, and in no
+  production build for now): after Stop & review, the take sits beside its trim in a card 1024 px
+  wide, with Use this take for the lesson right under the trim; in a window under about 900 px wide
+  it goes to one column. A take that can't be trimmed (under a second long, or over a cap) keeps the
+  narrower card. Every card after Stop & review now scrolls from its top when the window is shorter
+  than the card. No database change.
+- **Edit video waits for a trimmed take's copy** (tutors, same): on the Record and Upload video
+  tabs, while a take trimmed in the recorder is being made ready for editing, Edit video is switched
+  off, with the line "Getting the whole take ready for editing, usually a few minutes."; Record
+  again (Replace video on the Upload video tab) and Remove stay on. A copy that can't be made shows
+  the same line while the app tries again. No database change.
 - **Video editor: a better trim** (tutors, only while `MEDIA_PIPELINE` is on, and in no production
   build for now): the two Trim sliders are gone. Drag the start and end handles on the timeline,
   and the video shows that spot; a handle moves only once the pointer has moved, so pressing one

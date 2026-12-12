@@ -7,16 +7,25 @@
 // words from take-words.ts and upload-words.ts, and every button calls back into VideoRecorder, which keeps
 // video-recorder.tsx to its wiring. The look follows the approved recorder mock (requisor-lecture-video-1119b) in
 // Tailwind, as today's review card does, with the brand as the primary colour. The parts are plain functions that call
-// no hooks, so a test can call TakePanel itself and read every handler from the tree it returns.
+// no hooks, so a test can call TakePanel itself and read every handler from the tree it returns. TK (the trim mock of
+// 11 Dec, Open Design project requisor-feedback-1211, recorder-trim.html; the owner took every default that day) adds
+// the take's trim: R1 draws TakeReview, the take beside its Trim before upload box, in a card 1024 px wide, with the put
+// box handed in; once something is trimmed, the trim mock's R2 line under Use this take, and its R3 a and R3 b lines
+// in the upload's and the done screen's boxes, say what learners see. Every frame's card scrolls from its top when the
+// window is shorter than it.
 import type { ReactNode } from "react";
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, RotateCcw, Upload } from "lucide-react";
+import { TakeReview } from "@/components/tutor/take-review";
+import type { TakeTrimHandle } from "@/components/tutor/take-trim-state";
 import { Button } from "@/components/ui/button";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
-  lessonLine, r4Line, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME, TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES,
-  TAKE_TRY_AGAIN,
+  learnersSeeLine, lessonLine, r4Line, trimLine, trimmedOnFinishLine, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME,
+  TAKE_REPLACED_CARD, TAKE_SIGNED_OUT_LINES, TAKE_TRY_AGAIN,
 } from "@/lib/uploads/take-words";
 import { progressLine, uploadedPercent, STOPPED_FRAME, UPLOADING_FRAME } from "@/lib/uploads/upload-words";
+import type { Edit } from "@/lib/video/edit-cuts";
+import { trimTouched } from "@/lib/video/take-trim-frame";
 
 /** The take as the panel shows it: its object URL and file name, for Download a copy, and its length and size line. */
 export type TakeShown = { readonly url: string; readonly fileName: string; readonly line: string };
@@ -47,6 +56,11 @@ export type TakePanelProps = {
   readonly onBack: () => void;
   readonly onRecordAgain: () => void;
   readonly onClose: () => void;
+  /**
+   * The take's trim (board row TK), from useTakeTrim: R1 draws its trim area, and the lines once something is trimmed
+   * read it; null for a take under a second or one the press refuses over a cap, which R1 draws as before.
+   */
+  readonly trim: TakeTrimHandle | null;
 };
 
 /** The note's id, which R1's off buttons point at; one panel or first screen shows at a time, so it is never repeated. */
@@ -57,6 +71,11 @@ const AMBER_NOTE = "rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 tex
 const LINK = "focus-ring rounded text-xs font-medium text-primary hover:underline";
 const OUTLINE = "focus-ring inline-flex items-center justify-center gap-2 rounded-xl border border-border font-medium text-zinc-800 hover:border-primary/60 hover:bg-primary/10";
 const OUTLINE_SIZE = { sm: "h-8 px-3 text-xs", md: "h-10 px-4 text-sm" } as const;
+// The trim mock's lines in the put box, under the button or the progress row (its t-xs c-800 mt-8).
+const TRIM_LINE = "mt-2 text-xs text-zinc-800";
+// The card, centred while it fits and scrolled from its top once the window is shorter than it (the trim mock's R1
+// notes): 1024 px for R1 with a trim, the take beside its trim, and 768 px for every other frame (D15).
+const cardClass = (wide: boolean): string => `m-auto w-full ${wide ? "max-w-5xl" : "max-w-3xl"} space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl`;
 
 /** "Getting the lesson ready", read out as a status, with a spinner (recorder.html:373). */
 function findingLine(): ReactNode {
@@ -138,39 +157,80 @@ function useButton(find: LessonFind, busy: boolean, onUse: () => void): ReactNod
   );
 }
 
-/** R1, with the lesson's line once found, the note above the button once it can't be found, and the find's line under it while it is being found. */
-function chooseView({ find, busy }: Extract<TakeFrame, { readonly kind: "choose" }>, props: TakePanelProps): ReactNode {
-  const { take } = props;
+/**
+ * The take's trim once something is trimmed, which the trim mock's lines name; null while it is whole, or for no trim.
+ * The press sends a trim exactly then (wireTrim), and the trim can change only in R1, before a press, so a line after
+ * the press names what was sent.
+ */
+const trimmedOf = (trim: TakeTrimHandle | null): Edit | null => (trim !== null && trimTouched(trim.edit) ? trim.edit : null);
+
+/**
+ * R1's put box: the lesson's line once found, the note above the button once it can't be found, and the find's line
+ * under it while it is being found. Once something is trimmed, the trim mock's R2 line sits under the button, after a
+ * refused start's red line, which stays by the button it explains; not once the lesson can't be found, as nothing can
+ * be put in it then.
+ */
+function putBox({ find, busy }: Extract<TakeFrame, { readonly kind: "choose" }>, props: TakePanelProps): ReactNode {
+  const trimmed = find.kind === "missing" ? null : trimmedOf(props.trim);
+  return (
+    <div className={PUT}>
+      <p className="font-semibold">{TAKE_FRAME.putInLesson}</p>
+      {find.kind === "found" && <p className="mt-1 text-sm text-zinc-600">{lessonLine(find.status.lesson.title, find.status.lesson.courseTitle)}</p>}
+      {find.kind === "missing" && <div className="mt-2">{noLessonNote()}</div>}
+      <div className="mt-3 flex flex-wrap gap-2">{useButton(find, busy, props.onUse)}</div>
+      {refusalLine(props.refusal)}
+      {trimmed !== null && <p className={TRIM_LINE}>{trimLine(trimmed.trimStart, trimmed.trimEnd)}</p>}
+      {find.kind === "finding" && <div className="mt-2">{findingLine()}</div>}
+      {find.kind === "found" && <p className="mt-2 text-xs text-zinc-600">{TAKE_FRAME.uploadsFromTab}</p>}
+    </div>
+  );
+}
+
+/**
+ * R1. With no trim (a take under a second, or one over a cap), the take and the put box, as before TK. With one,
+ * TakeReview draws the take beside its trim and the put box. The trim waits while a press is out, since the press
+ * read it as it started, and once the lesson can't be found (D16); it works while the lesson is being found.
+ */
+function chooseView(frame: Extract<TakeFrame, { readonly kind: "choose" }>, props: TakePanelProps): ReactNode {
+  const { take, trim } = props;
+  const { find } = frame;
+  const rows = (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm" variant="outline" onClick={props.onBack}><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />{TAKE_FRAME.back}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={props.onRecordAgain}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />{TAKE_FRAME.recordAgain}</Button>
+      </div>
+      {downloadCopy(take, find.kind === "missing" ? "sm" : "link")}
+    </div>
+  );
+  const onlyHere = find.kind !== "missing" && <p className="text-xs text-zinc-500">{TAKE_FRAME.onlyHere}</p>;
+  if (trim === null) {
+    return (
+      <>
+        {video(take)}
+        {putBox(frame, props)}
+        {rows}
+        {onlyHere}
+      </>
+    );
+  }
   return (
     <>
-      {video(take)}
-      <div className={PUT}>
-        <p className="font-semibold">{TAKE_FRAME.putInLesson}</p>
-        {find.kind === "found" && <p className="mt-1 text-sm text-zinc-600">{lessonLine(find.status.lesson.title, find.status.lesson.courseTitle)}</p>}
-        {find.kind === "missing" && <div className="mt-2">{noLessonNote()}</div>}
-        <div className="mt-3 flex flex-wrap gap-2">{useButton(find, busy, props.onUse)}</div>
-        {refusalLine(props.refusal)}
-        {find.kind === "finding" && <div className="mt-2">{findingLine()}</div>}
-        {find.kind === "found" && <p className="mt-2 text-xs text-zinc-600">{TAKE_FRAME.uploadsFromTab}</p>}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={props.onBack}><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />{TAKE_FRAME.back}</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={props.onRecordAgain}><RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />{TAKE_FRAME.recordAgain}</Button>
-        </div>
-        {downloadCopy(take, find.kind === "missing" ? "sm" : "link")}
-      </div>
-      {find.kind !== "missing" && <p className="text-xs text-zinc-500">{TAKE_FRAME.onlyHere}</p>}
+      <TakeReview url={take.url} trim={trim} waiting={frame.pressing || find.kind === "missing"} put={putBox(frame, props)} />
+      {rows}
+      {onlyHere}
     </>
   );
 }
 
 /**
  * R2: the take uploading, with U2's bar, its progress line and Cancel upload, off while a Cancel's DELETE is out, a
- * refused cancel's red line under them (C-R14), and the keep-open note.
+ * refused cancel's red line under them (C-R14), and the keep-open note. Once something is trimmed, the trim mock's R3 a
+ * line under the progress row, after a refused cancel's line, which stays by the Cancel upload it explains.
  */
 function uploadingView({ upload, title }: Extract<TakeFrame, { readonly kind: "uploading" }>, props: TakePanelProps): ReactNode {
   const percent = uploadedPercent(upload);
+  const trimmed = trimmedOf(props.trim);
   return (
     <>
       {video(props.take)}
@@ -189,6 +249,7 @@ function uploadingView({ upload, title }: Extract<TakeFrame, { readonly kind: "u
           </Button>
         </div>
         {refusalLine(props.cancelRefusal)}
+        {trimmed !== null && <p className={TRIM_LINE}>{trimmedOnFinishLine(trimmed.trimStart, trimmed.trimEnd)}</p>}
       </div>
       <p role="status" className={AMBER_NOTE}>{TAKE_FRAME.keepOpen}</p>
       <p>{downloadCopy(props.take, "link")}</p>
@@ -196,8 +257,12 @@ function uploadingView({ upload, title }: Extract<TakeFrame, { readonly kind: "u
   );
 }
 
-/** R3: the take uploaded, in today's green box, with Close this tab and Back to the lesson, which both close the tab. */
+/**
+ * R3: the take uploaded, in today's green box, with Close this tab and Back to the lesson, which both close the tab.
+ * Once something is trimmed, the trim mock's R3 b line in the box says what learners see.
+ */
 function uploadedView({ title }: Extract<TakeFrame, { readonly kind: "uploaded" }>, props: TakePanelProps): ReactNode {
+  const trimmed = trimmedOf(props.trim);
   return (
     <>
       <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
@@ -206,6 +271,7 @@ function uploadedView({ title }: Extract<TakeFrame, { readonly kind: "uploaded" 
           <div className="min-w-0 flex-1 space-y-1">
             <p className="font-semibold">{uploadedTo(title)}</p>
             <p>{TAKE_FRAME.preparing}</p>
+            {trimmed !== null && <p>{learnersSeeLine(trimmed.trimStart, trimmed.trimEnd)}</p>}
           </div>
         </div>
       </div>
@@ -303,11 +369,11 @@ function frameView(frame: TakeFrame, props: TakePanelProps): ReactNode {
   return cardView(frame, props);
 }
 
-/** The panel, in today's review card. */
+/** The panel, in today's review card, or the wider one for R1 with a trim. */
 export function TakePanel(props: TakePanelProps) {
   return (
-    <div className="flex flex-1 items-center justify-center overflow-y-auto p-4">
-      <div className="w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl">
+    <div className="flex flex-1 overflow-y-auto p-4">
+      <div className={cardClass(props.frame.kind === "choose" && props.trim !== null)}>
         {head(props.take)}
         {frameView(props.frame, props)}
       </div>

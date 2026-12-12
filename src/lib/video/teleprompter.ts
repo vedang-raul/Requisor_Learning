@@ -1,6 +1,6 @@
 /**
  * Script handling for the lesson recorder's teleprompter
- * (src/components/tutor/video-recorder.tsx): parsing the tutor's plain-text script and
+ * (src/components/tutor/recorder-teleprompter.tsx): parsing the tutor's plain-text script and
  * following along as they speak it.
  */
 

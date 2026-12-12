@@ -1,11 +1,14 @@
 // The upload steps that hold the asset's lock (build 2.5b; plan task 2.5; pre-flight C28 and C32):
 // ending an open upload started 3 days ago or more, recording the browser's part reports with the
 // first-part move, and the one transaction that takes a completed upload to processing with its
-// queued render while its lesson still waits for it. None makes an AWS call: the routes call S3
-// before BEGIN and MediaConvert after the COMMIT (P15), so these load nothing from the AWS SDK
-// (repository-boundary.test.ts).
+// queued render while its lesson still waits for it. A take the recorder trimmed gets an edit render
+// of its kept span as that first version (the TK design's T6 and D3). None makes an AWS call: the
+// routes call S3 before BEGIN and MediaConvert after the COMMIT (P15), so these load nothing from
+// the AWS SDK (repository-boundary.test.ts).
+import { readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import type { PartRecord } from "@/lib/media/parts";
 import { ASSET_TRANSITIONS, isAssetStatus, type AssetTrigger } from "@/lib/media/state";
+import { takeEdit } from "@/lib/media/take-trim";
 import type { AssetStatus } from "@/lib/media/types";
 import { db } from "@/lib/server/db";
 import { writeAudit } from "./audit";
@@ -32,6 +35,12 @@ export type ProcessingStart = {
    * uploaded, so a resumed complete writes no second row.
    */
   readonly completedBy: { readonly userId: number } | null;
+  /**
+   * The one span of a take the recorder trimmed, as takeKeptSpan held it to the cap: the render is
+   * then an edit that stores it as the take's own (takeEdit). Null for an uncut first version, a
+   * transcode as before.
+   */
+  readonly kept: KeptSpan | null;
 };
 
 /**
@@ -111,6 +120,14 @@ function checkedCompleter(value: unknown): ProcessingStart["completedBy"] {
   return { userId: positiveOf("start.completedBy.userId", (value as Readonly<Record<string, unknown>>).userId) };
 }
 
+// The route sends only a span takeKeptSpan gave it, or null, so anything else is a bug.
+function checkedKept(value: unknown): KeptSpan | null {
+  if (value === null) return null;
+  const kept = readKeptSpans([value]);
+  if (kept === null) throw new TypeError("start.kept must be null or one span that readKeptSpans takes");
+  return kept[0];
+}
+
 function checkedStart(value: unknown): ProcessingStart {
   if (typeof value !== "object" || value === null) throw new TypeError("start must be an object");
   const fields = value as Readonly<Record<string, unknown>>;
@@ -121,7 +138,8 @@ function checkedStart(value: unknown): ProcessingStart {
     throw new TypeError(`start.contentKeyWrapped must be the ${WRAPPED_KEY_BYTES}-byte wrapped key`);
   }
   const lessonId = lessonIdOf("start.lessonId", fields.lessonId);
-  return { assetId, renderId, contentKeyWrapped: wrapped, lessonId, completedBy: checkedCompleter(fields.completedBy) };
+  const completedBy = checkedCompleter(fields.completedBy);
+  return { assetId, renderId, contentKeyWrapped: wrapped, lessonId, completedBy, kept: checkedKept(fields.kept) };
 }
 
 /**
@@ -130,10 +148,11 @@ function checkedStart(value: unknown): ProcessingStart {
  * queued render. An upload already uploaded (completedBy null) makes only the second half. When
  * the lock finds another status, such as deleting after a DELETE won the race (C31), nothing is
  * written; nor when the lesson no longer waits for the upload, which the gate checked before the
- * route's S3 calls, so a replace, a DELETE or a course save may have come since.
+ * route's S3 calls, so a replace, a DELETE or a course save may have come since. The render is a
+ * transcode, or for a trimmed take an edit of its kept span marked as the take's (kept).
  */
 export async function beginProcessing(start: ProcessingStart, pool: TransactionPool = db): Promise<ProcessingStarted> {
-  const { assetId, renderId, contentKeyWrapped, lessonId, completedBy } = checkedStart(start);
+  const { assetId, renderId, contentKeyWrapped, lessonId, completedBy, kept } = checkedStart(start);
   checkPool(pool);
   return withTransaction(async (client) => {
     const pending = await lockedPending(client, lessonId, assetId);
@@ -145,7 +164,9 @@ export async function beginProcessing(start: ProcessingStart, pool: TransactionP
       await writeAudit([{ userId: completedBy.userId, action: "upload_complete", assetId, lessonId }], client);
     }
     await moveLocked(assetId, "transcode_submitted", client);
-    await insertRender({ renderId, assetId, kind: "transcode", edit: null, contentKeyWrapped }, client);
+    // The take's edit is the server's own object, never the browser's (the TK design's D3).
+    const render = kept === null ? { kind: "transcode", edit: null } as const : { kind: "edit", edit: takeEdit(kept) } as const;
+    await insertRender({ renderId, assetId, ...render, contentKeyWrapped }, client);
     return commit<ProcessingStarted>({ ok: true });
   }, pool);
 }

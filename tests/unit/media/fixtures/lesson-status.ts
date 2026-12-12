@@ -5,13 +5,16 @@
 // through its answers field. The live video is another asset, unless newVersionRow makes the
 // reconcile fixtures' asset live with a new version. Task 5.1f and E2a add the permission read that
 // every read with a live video makes, once: canManageAsset's statement, and the live asset's row for it.
+// The TK design's T10 adds a take the recorder trimmed: live on an edit with no full-length copy, which
+// the read queues (copy-render.ts) and follows; every other live video here has its copy.
 import { createHash } from "node:crypto";
 import type { KeptSpan } from "@/lib/media/clips";
 import { CAPTION_SQL } from "./captions";
 import { OTHER_RENDER_ID } from "./hls-playlists";
 import { getRequest } from "./playback";
-import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, steps, type Run } from "./reconcile";
+import { ASSET_ID, JOB_ID, RENDER_ID, SOURCE_KEY, SQL, steps, type Run } from "./reconcile";
 import { CREATED, LESSON, LIVE_ASSET, OTHER_RENDER, OWNER, UNI, type Answer, type Answers, type Row } from "./repository";
+import type { CannedResponse } from "./s3";
 
 export { LESSON };
 
@@ -66,13 +69,14 @@ export const NO_PENDING: Row = Object.freeze({
 
 /**
  * The status read's row: the lesson's live video is a ready recording of its own on its first
- * version, a transcode, with no new version, and its pending upload's newest render is submitted
- * with its claim free, so a read reconciles it.
+ * version, a transcode, which is its full-length copy, with no new version, and its pending upload's
+ * newest render is submitted with its claim free, so a read reconciles it.
  */
 export const stateRow = (changes: Row = {}): Row => Object.freeze({
   title: "Week 1", course_title: "Intro",
   live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 754_000,
   live_id: LIVE_ASSET, live_source_key: LIVE_SOURCE_KEY, live_current_render_id: OTHER_RENDER, live_current_kind: "transcode",
+  live_has_copy: true,
   ...NO_NEW_VERSION,
   pending_id: ASSET_ID, pending_status: "processing", pending_source: "file", pending_file_name: "lecture.mp4",
   pending_size_bytes: "6442450944", pending_created_at: CREATED, pending_owner_user_id: OWNER, pending_source_key: SOURCE_KEY,
@@ -98,6 +102,66 @@ export const newVersionRow = (changes: Row = {}): Row => stateRow({
   live_id: ASSET_ID, live_source_key: SOURCE_KEY, live_current_render_id: OTHER_RENDER_ID,
   ...LIVE_EDIT, live_render_id: RENDER_ID, live_render_job_id: JOB_ID, ...NO_PENDING, ...changes,
 });
+
+/** A take the recorder trimmed to 0:04-12:31, as its first version, an edit, stores it (the TK design's T6). */
+export const TAKE_EDIT = Object.freeze({ kept: Object.freeze([Object.freeze({ startMs: 4_000, endMs: 751_000 })]), origin: "take" });
+
+/**
+ * The read once a take the recorder trimmed went live (the TK design's T10): the pending upload's
+ * asset is the lesson's video, on its first version, an edit, with no full-length copy, and nothing
+ * newer, so the read queues the copy.
+ */
+export const trimmedLiveRow = (changes: Row = {}): Row => stateRow({
+  live_status: "ready", live_source: "recording", live_file_name: "take 2.webm", live_duration_ms: 747_000,
+  live_id: ASSET_ID, live_source_key: SOURCE_KEY, live_current_render_id: RENDER_ID, live_current_kind: "edit", live_has_copy: false,
+  live_render_id: RENDER_ID, live_render_kind: "edit", live_render_status: "complete", live_render_job_id: JOB_ID,
+  live_render_created_at: CREATED, live_render_edit: TAKE_EDIT, live_render_claimable: false, live_render_queued_too_long: false,
+  ...NO_PENDING, ...changes,
+});
+
+/**
+ * The read of a trimmed take live on OTHER_RENDER_ID whose newest render is its full-length copy:
+ * the reconcile fixtures' render and job, a transcode, submitted with its claim free, so a read
+ * checks it as setUp's GetJob and ingest answers serve it.
+ */
+export const copyRow = (changes: Row = {}): Row => trimmedLiveRow({
+  live_current_render_id: OTHER_RENDER_ID, live_render_kind: "transcode", live_render_status: "submitted", live_render_edit: null,
+  live_render_claimable: true, ...changes,
+});
+
+/** The copy's statements (copy-render.ts), each by a part no other statement the route runs holds, as allSteps names them. */
+export const COPY_SQL = Object.freeze({
+  lockLesson: "SELECT lm.lesson_id, (lm.asset_id = $1) IS TRUE AS live FROM lesson_media lm",
+  lockAsset: "SELECT status, source_key, current_render_id, owner_user_id FROM media_assets",
+  counts: "COUNT(*) FILTER (WHERE kind = 'transcode' AND status = 'complete') AS copies",
+  insert: "INSERT INTO media_renders",
+});
+const COPY_STEPS: readonly (readonly [string, string])[] = [
+  [COPY_SQL.lockLesson, "COPY_LESSON"], [COPY_SQL.lockAsset, "COPY_ASSET"], [COPY_SQL.counts, "COPY_COUNTS"], [COPY_SQL.insert, "COPY_INSERT"],
+];
+/** MediaConvert's CreateJob, as the reconcile fixtures' timeline labels it. */
+export const CREATE_JOB = "mc:POST /2017-08-29/jobs";
+/** The copy's job, apart from the reconcile fixtures' render's. */
+export const COPY_JOB_ID = "1671476818694-copy01";
+/** CreateJob's answer for the copy's job. */
+export const COPY_JOB_CREATED: CannedResponse = {
+  status: 201, headers: { "content-type": "application/json" }, body: JSON.stringify({ job: { id: COPY_JOB_ID } }),
+};
+/** The copy queued in one transaction, then its job started after the COMMIT, as allSteps names each step. */
+export const QUEUE_COPY: readonly string[] = Object.freeze([
+  "BEGIN", "COPY_LESSON", "COPY_ASSET", "COPY_COUNTS", "COPY_INSERT", SQL.audit, "COMMIT", SQL.markChecked, CREATE_JOB, SQL.markSubmitted,
+]);
+/** The asset's renders as the copy's counts read them, by default the trimmed version alone: each COUNT is a bigint, so text. */
+export const copyCounts = (changes: Row = {}): Row => Object.freeze({
+  copies: "0", rendering: "0", over_cap: "0", copies_today: "0", copies_lately: "0", ...changes,
+});
+/** The database answering the copy's queue for the trimmed take, live and ready: the lesson's row, the asset, the counts given, and the job id adopted. */
+export const copyAnswers = (counts: Row = copyCounts()): Answers => [
+  [COPY_SQL.lockLesson, [{ lesson_id: LESSON, live: true }]],
+  [COPY_SQL.lockAsset, [{ status: "ready", source_key: SOURCE_KEY, current_render_id: RENDER_ID, owner_user_id: OWNER }]],
+  [COPY_SQL.counts, [counts]],
+  [SQL.markSubmitted, (params) => [{ id: params[0] }]],
+];
 
 /** The status read giving each row in turn, then the last again; null gives no row, as for a lesson gone. */
 export const reads = (...rows: readonly (Row | null)[]): Answer => (_params, asked) => {
@@ -128,13 +192,15 @@ export const paramsFor = (lessonId: string = LESSON): { readonly params: Promise
   ({ params: Promise.resolve({ lessonId }) });
 
 /**
- * The run's steps, with the status read, the caption list, the permission read and go-live's
- * refusal named as well as the reconcile's statements.
+ * The run's steps, with the status read, the caption list, the permission read, go-live's refusal
+ * and the copy's statements named as well as the reconcile's statements.
  */
 export const allSteps = (run: Run): readonly string[] => steps(run).map((step) => {
   if (step.startsWith(STATE)) return "STATE";
   if (step.startsWith(CAPTIONS)) return "CAPTIONS";
   if (step === MANAGE_ASSET) return "MANAGE_ASSET";
+  const copy = COPY_STEPS.find(([key]) => step.includes(key));
+  if (copy !== undefined) return copy[1];
   return step.startsWith(REFUSE) ? "REFUSE" : step;
 });
 

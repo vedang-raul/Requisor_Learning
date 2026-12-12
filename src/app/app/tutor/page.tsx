@@ -9,7 +9,7 @@ import {
   Activity, BarChart3, BookPlus, Check, CheckCircle2, Download, Eye, EyeOff, FileText, GraduationCap, Image as ImageIcon, Inbox, LayoutGrid, Paperclip, Upload,
   GripVertical, ListChecks, Loader2, Pencil, Plus, RotateCcw, Send, Star, Terminal, Trash2, TrendingUp, Users, X,BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, Layers, Sparkles, Video, Youtube
 } from "lucide-react";
-import { RecordStudio } from "@/components/tutor/video-recorder";
+import { RecordStudio } from "@/components/tutor/record-studio";
 import { AiVideoStudio } from "@/components/tutor/ai-video-studio";
 import { QuizBuilder, emptyQuiz } from "@/components/tutor/quiz-builder";
 import { checkQuiz, type Quiz } from "@/lib/quiz/quiz";

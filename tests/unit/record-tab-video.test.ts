@@ -26,7 +26,7 @@ import {
   COURSE_CHANGED_CARD, DRAFT_FAILED_CARD, KEPT_FRAME, PROCESSING_FRAME, READY_FRAME, REPLACEMENT_FRAME, UPLOADING_FRAME, VIDEO_BUTTONS,
 } from "@/lib/uploads/upload-words";
 import {
-  doneLine, makingLengthLine, makingLine, versionLimitLines, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
+  doneLine, makingLengthLine, makingLine, versionLimitLines, EDIT_WAITS_LINE, VERSION_BUTTONS, VERSION_FAILED, VERSION_MAKING,
 } from "@/lib/uploads/version-words";
 import { REMOVAL_WORDS } from "@/lib/uploads/video-removal";
 
@@ -36,7 +36,9 @@ import { REMOVAL_WORDS } from "@/lib/uploads/video-removal";
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 const VIEW = join(__dirname, "..", "..", "src", "components", "tutor", "record-tab-video.tsx");
-const RECORDER = "@/components/tutor/video-recorder";
+// Changed on purpose for 3.3-L10 (TK's T1): RecorderLink left video-recorder.tsx with RecordStudio, for record-studio.tsx,
+// so the one import of it names that module.
+const RECORDER = "@/components/tutor/record-studio";
 const ASSET = "3f2a1b4c-5d6e-4f70-8a91-b2c3d4e5f607";
 // Built from a local time, so the head reads Nov 19 in any time zone, as the mock writes it.
 const CREATED = new Date(2026, 10, 19, 12, 0).toISOString();
@@ -67,6 +69,8 @@ const MAKING: Ready = { kind: "versionMaking", ...LIVE_BOX, keptMs: 736_000, sta
 const FAILED: Ready = { kind: "versionFailed", ...LIVE_BOX };
 /** U5 with E4's Done: the new version went live, 12:16 down from 12:41. */
 const DONE: Ready = { kind: "ready", ...LIVE_BOX, durationMs: 736_000, done: { afterMs: 736_000, beforeMs: 761_000 } };
+/** U5 for a take trimmed in the recorder while its full-length copy is made: Edit video waits (the TK design's T13). */
+const WAITS: Ready = { ...READY, editWaits: true };
 const FAILED_CARD: RecordTabFrame = { kind: "card", stale: false };
 const [UPLOADED, CHECKED, PREPARING, WATCH] = PROCESSING_FRAME.steps;
 
@@ -334,6 +338,33 @@ describe("the lesson's recording on the Record tab", () => {
     expect([off(READY, { busy: true }), off(READY, { discarding: true }), off(MAKING), off(FAILED), off(DONE)]).toEqual([true, true, true, false, false]);
   });
 
+  it("while the whole take is made ready for editing, Edit video is off with the owner's line under the buttons, Record again and Remove stay on, and the chip reads Ready (T13)", () => {
+    const onEditVideo = jest.fn();
+    const props = propsWith({ frame: WAITS, onEditVideo });
+    const tree = treeOf(props);
+    const markup = markupOf(props);
+    // The owner's answer of 11 Dec (2a) to the TK design's section 5, item 1: U5's box, its chip Ready, as learners watch
+    // it, Edit video off as frame E3 draws it while a version is made, and the line under the buttons, before the publish one.
+    const shown = ["12:41", RECORDING_FRAME.head, READY_FRAME.chip, "12:41", VERSION_BUTTONS.edit, RECORDING_FRAME.recordAgain, VIDEO_BUTTONS.remove];
+    expect(textOf(markup)).toBe([...shown, EDIT_WAITS_LINE, READY_FRAME.whenPublished].join(" "));
+    expect(markup).toMatch(/emerald[^"]*">Ready</);
+    expect(markup).toContain(`</div><p class="mt-2 text-xs text-zinc-500">${EDIT_WAITS_LINE}</p><p class="mt-2 text-xs text-zinc-500">`);
+    expect(textOf(markupOf(propsWith({ frame: WAITS, onEditVideo, lessonPublished: true })))).toBe([...shown, EDIT_WAITS_LINE].join(" "));
+    const edit = buttonNamed(tree, VERSION_BUTTONS.edit);
+    expect([propsOf(edit).disabled, propsOf(buttonNamed(tree, VIDEO_BUTTONS.remove)).disabled]).toEqual([true, false]);
+    // Record again is still the recorder's own link, and Remove asks the wizard; nothing opens the editor.
+    expect(linksIn(tree)).toEqual([{ href: HREF, target: "_blank", rel: "opener", onClick: props.link.onOpen, text: RECORDING_FRAME.recordAgain }]);
+    click(buttonNamed(tree, VIDEO_BUTTONS.remove));
+    expect([(props.onRemoveVideo as jest.Mock).mock.calls, onEditVideo.mock.calls]).toEqual([[[]], []]);
+    // Only while editWaits: once the copy is made, the box is U5 again, with Edit video on and no line.
+    const made = treeOf(propsWith({ frame: READY, onEditVideo }));
+    expect([markupOf(propsWith({ frame: READY, onEditVideo })).includes(EDIT_WAITS_LINE), propsOf(buttonNamed(made, VERSION_BUTTONS.edit)).disabled])
+      .toEqual([false, false]);
+    // With no Edit video drawn (no handler, or someone who may not edit), there is nothing waiting to explain: no line.
+    expect([propsWith({ frame: WAITS }), propsWith({ frame: { ...WAITS, canEdit: false }, onEditVideo })].map((over) => markupOf(over).includes(EDIT_WAITS_LINE)))
+      .toEqual([false, false]);
+  });
+
   it("E3 and E4 on the Record tab: the Upload tab's own version block, between the head and the buttons", () => {
     // E3 (editor.html:521-535): the chip, both lengths, the step and what learners see.
     const making = markupOf(propsWith({ frame: MAKING, onEditVideo: jest.fn() }));
@@ -368,12 +399,14 @@ describe("the lesson's recording on the Record tab", () => {
       READY_FRAME.whenPublished,
     ].join(" "));
     // The block is the Upload tab's versionBlock, called and never copied: the view imports it, declares none of its own,
-    // and takes only Edit video from the version views, whose other parts the block draws.
+    // and takes only Edit video and its waiting line from the version views, whose other parts the block draws.
     const source = parsePage(VIEW);
     expect(importedNames(source, "@/components/tutor/upload-video-tab")).toContain("versionBlock");
     expect(nodesOf(source).filter(ts.isCallExpression).map((call) => call.expression.getText(source))).toContain("versionBlock");
     expect(functionsNamed(source, source, "versionBlock")).toEqual([]);
-    expect(importedNames(source, "@/components/tutor/upload-version-views")).toEqual(["editVideoButton"]);
+    // Changed on purpose for the TK design's T13: the line while Edit video waits for a take's full-length copy is the
+    // shared view's too, so the two tabs draw it alike.
+    expect(importedNames(source, "@/components/tutor/upload-version-views")).toEqual(["editVideoButton", "editWaitsLine"]);
   });
 
   it("Record again waits while a new version is made: a switched-off button in the link's place, as frame E3 draws it", () => {
@@ -480,6 +513,8 @@ describe("the lesson's recording on the Record tab", () => {
     const frames: ReadonlyArray<readonly [name: string, frame: Ready, limited: Partial<Pick<RecordTabVideoProps, "versionLimit">>]> = [
       ["ready", READY, {}], ["done", DONE, {}], ["making", MAKING, {}], ["making, length unknown", { ...MAKING, keptMs: null }, {}],
       ["failed", FAILED, {}], ["failed, daily limit", FAILED, { versionLimit: limit }],
+      // Added on purpose for the TK design's T13: while the whole take is made ready for editing, both tabs draw it alike.
+      ["ready, Edit video waiting", WAITS, {}],
     ];
     const rows = frames.flatMap(([name, frame, limited]) => editors.flatMap(({ canEdit, handler }) => ([null, "ready", "youtube"] as const).flatMap((keeps) =>
       [false, true].flatMap((lessonPublished) => [{}, { busy: true }, { discarding: true }].flatMap((wait) => [null, SLOT].map((captions) => {
@@ -493,7 +528,8 @@ describe("the lesson's recording on the Record tab", () => {
           record: textOf(record), upload: textOf(upload).replace(VIDEO_BUTTONS.replace, RECORDING_FRAME.recordAgain), recordBox: boxIn(record), uploadBox: boxIn(upload),
         };
       }))))));
-    expect(rows).toHaveLength(648);
+    // 756, not 648, with T13's frame: 108 rows for each frame.
+    expect(rows).toHaveLength(756);
     expect(rows.filter((row) => row.record !== row.upload).map((row) => [row.name, row.record, row.upload])).toEqual([]);
     expect(rows.filter((row) => !row.recordBox.includes("[again]") || row.recordBox !== row.uploadBox).map((row) => row.name)).toEqual([]);
   });
@@ -567,8 +603,8 @@ describe("the lesson's recording on the Record tab", () => {
     const calls = nodesOf(source).filter(ts.isCallExpression).map((call) => call.expression.getText(source));
     expect(calls.filter((name) => /^(React\.)?use[A-Z]/.test(name))).toEqual([]);
     expect(calls).toContain("processingSteps");
-    // The recorder's link comes in as a type alone: a value import would load the recorder, and the store behind it,
-    // with every page that draws this tab's box.
+    // The recorder's link comes in as a type alone: a value import would load the Record tab's launcher, and the two
+    // video editors behind it, with every page that draws this tab's box.
     const naming = source.statements.filter(ts.isImportDeclaration)
       .filter(({ moduleSpecifier }) => ts.isStringLiteral(moduleSpecifier) && moduleSpecifier.text === RECORDER);
     expect(naming.map((declaration) => declaration.getText(source))).toEqual([`import type { RecorderLink } from "${RECORDER}";`]);

@@ -1,7 +1,9 @@
 // A render's records for the job helper (build 2.5b; plan task 2.5; pre-flight C27 and C30): the
-// asset's newest render, and the one transaction that fails a render and moves a processing asset
-// with it. No AWS call runs here: render-jobs.ts calls CreateJob between these, outside any
-// transaction (P15), so this module loads nothing from the AWS SDK (repository-boundary.test.ts).
+// asset's newest render, with the kept spans an edit's job clips to (the TK design's T7), and the
+// one transaction that fails a render and moves a processing asset with it. No AWS call runs here:
+// render-jobs.ts calls CreateJob between these, outside any transaction (P15), so this module loads
+// nothing from the AWS SDK (repository-boundary.test.ts).
+import { readKeptSpans, type KeptSpan } from "@/lib/media/clips";
 import { isRenderStatus, type AssetTrigger, type JobEventKind } from "@/lib/media/state";
 import type { RenderStatus } from "@/lib/media/types";
 import { db } from "@/lib/server/db";
@@ -26,6 +28,12 @@ export type LatestRender = {
    * starting a second one.
    */
   readonly resendable: boolean;
+  /**
+   * The kept spans the render's job clips the original to: null for a transcode; for an edit, the
+   * list it stored, a trimmed take's one span or a version's many. A resend sends them again, so
+   * it is the job the render was made for.
+   */
+  readonly kept: readonly KeptSpan[] | null;
 };
 
 /**
@@ -46,7 +54,7 @@ export type FailedRender = {
 
 // 38 seconds to start a resend, plus render-jobs.ts's 12-second bound on CreateJob, leave 10 of
 // MediaConvert's 60 as a margin for the clocks and the request's travel.
-const LATEST_SQL = `SELECT id, status, job_id, content_key_wrapped,
+const LATEST_SQL = `SELECT id, status, job_id, content_key_wrapped, kind, edit,
     (status = 'queued' AND job_id IS NULL AND created_at > NOW() - INTERVAL '38 seconds') AS resendable
   FROM media_renders WHERE asset_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`;
 // The asset first, then the render the update locks: the media lock order (lesson-uploads.ts).
@@ -66,6 +74,16 @@ function wrappedOf(value: unknown): Buffer {
   return Buffer.from(value);
 }
 
+// A render's kept spans: none for a transcode; for an edit, its stored cut list's kept key, a take's
+// edit and a version's alike. Only lists readKeptSpans took were stored, so one it can't read is a fault.
+function keptOf(kind: unknown, edit: unknown): readonly KeptSpan[] | null {
+  if (kind === "transcode") return null;
+  if (kind !== "edit") throw new TypeError("kind must be transcode or edit");
+  const kept = typeof edit === "object" && edit !== null && !Array.isArray(edit) ? readKeptSpans((edit as Row).kept) : null;
+  if (kept === null) throw new TypeError("edit must be an edit render's cut list, with kept spans that readKeptSpans takes");
+  return kept;
+}
+
 function readRender(row: Row): LatestRender {
   return Object.freeze({
     renderId: uuidOf("id", row.id),
@@ -73,6 +91,7 @@ function readRender(row: Row): LatestRender {
     jobId: row.job_id === null ? null : jobIdOf("job_id", row.job_id),
     contentKeyWrapped: wrappedOf(row.content_key_wrapped),
     resendable: checked("resendable", row.resendable, (value): value is boolean => typeof value === "boolean", "must be true or false"),
+    kept: keptOf(row.kind, row.edit),
   });
 }
 

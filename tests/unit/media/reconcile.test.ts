@@ -15,10 +15,13 @@ import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { isRefusalOf, loose } from "./fixtures/errors";
 import { captureConsole, useRouteEnvironment } from "./fixtures/playback";
 import {
-  ASSET_ID, GET_JOB, JOB_ID, MC_REFUSED, RENDER_ID, SQL, getJobReply, paramsOf, requestsInTransactions, setUp, steps, target,
-  type ClientOptionsHolder,
+  ASSET_ID, COPY_INGEST_READS, COPY_RENDITION, DELETE_ORIGINAL, DELETE_OUTPUTS, GET_JOB, JOB_ID, LIST_POSTERS, LIST_RENDER, MASTER_KEY,
+  MC_REFUSED, RENDER_ID, RENDER_PREFIX, SQL, assetRow, completeJob, copyOutputReplies, deleteReply, getJobReply, listReply, outputReplies,
+  paramsOf, requestsInTransactions, setUp, steps, target, type ClientOptionsHolder,
 } from "./fixtures/reconcile";
-import { OLD_ASSET, OTHER_RENDER, fakeClient, poolConnect, poolQuery, rejectionOf, resetPool, statementsOf } from "./fixtures/repository";
+import {
+  COURSE, LESSON, OLD_ASSET, OTHER_RENDER, fakeClient, poolConnect, poolQuery, rejectionOf, resetPool, statementsOf, type Answers, type Row,
+} from "./fixtures/repository";
 import { isolateAwsEnvironment, type CannedResponse } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 
@@ -216,6 +219,10 @@ describe("reconcileRender: what it refuses before it claims", () => {
     ["a source key that isn't text", { sourceKey: 7 }, "target.sourceKey"],
     ["another asset's original", { sourceKey: `dev-test/assets/${OLD_ASSET}/source.mp4` }, "target.sourceKey"],
     ["an original with an extension no upload has", { sourceKey: `dev-test/assets/${ASSET_ID}/source.exe` }, "target.sourceKey"],
+    // A full-length copy's flag (the TK design's T10) is true or left out.
+    ["a copy flag that is false", { copy: false }, "target.copy"],
+    ["a copy flag given as text", { copy: "true" }, "target.copy"],
+    ["a copy flag given as null", { copy: null }, "target.copy"],
   ])("refuses %s", async (_label, changes, field) => {
     const bad = changes === null ? loose<ReconcileTarget>(null) : target(changes as Partial<Record<keyof ReconcileTarget, unknown>>);
     const run = setUp(mockClientOptions, [getJobReply("PROGRESSING")]);
@@ -235,5 +242,53 @@ describe("reconcileRender: what it refuses before it claims", () => {
     const run = setUp(mockClientOptions, [getJobReply("PROGRESSING")]);
     expect(await rejectionOf(() => reconcile())).toEqual(new Error("The render reconcile needs MEDIA_PIPELINE=on"));
     expect(run.timeline).toEqual([]);
+  });
+});
+
+// A take the recorder trimmed goes live on an edit render; its full-length copy, a transcode with the 360p rung and the
+// M4A alone (copy-render.ts), completes later on the ready live asset (the TK design's T9 and T10).
+describe("reconcileRender: a trimmed take's full-length copy", () => {
+  // The lesson's row names the asset as its live video, ready on the trimmed version under its lock.
+  const LIVE_ROW: Row = Object.freeze({ lesson_id: LESSON, course_slug: COURSE, asset_id: ASSET_ID, pending_asset_id: null });
+  const READY: Answers = [[SQL.lockAsset, [{ status: "ready" }]]];
+  const STORE_COPY = ["BEGIN", SQL.findRow, SQL.lockCourse, SQL.lockRow, SQL.lockAsset, SQL.renderKind, SQL.completeRender, "COMMIT"];
+
+  it("T9: answers changed once the copy completes, stored with no move of the asset and no request inside the transaction", async () => {
+    const run = setUp(mockClientOptions, [completeJob(), ...outputReplies()], { lessonRow: LIVE_ROW, renderKind: "transcode", answers: READY });
+    expect(await reconcile()).toEqual({ changed: true });
+    expect(steps(run).slice(-STORE_COPY.length)).toEqual(STORE_COPY);
+    expect(steps(run)).not.toContain(SQL.goLiveAsset);
+    expect(paramsOf(run, SQL.renderKind)).toEqual([RENDER_ID, ASSET_ID]);
+    expect(requestsInTransactions(run)).toEqual([]);
+  });
+
+  it("T10: ingests a copy target's outputs without the poster pick: no list of posters it never writes, no poster stored, no log line", async () => {
+    const run = setUp(mockClientOptions, [completeJob(), ...copyOutputReplies()], { lessonRow: LIVE_ROW, renderKind: "transcode", answers: READY });
+    expect(await reconcile(target({ copy: true }))).toEqual({ changed: true });
+    expect(steps(run)).toEqual([SQL.markChecked, SQL.limit, GET_JOB, ...COPY_INGEST_READS, ...STORE_COPY]);
+    expect(run.timeline).not.toContain(LIST_POSTERS);
+    const [, , master, playlists, renditions, durationMs, posterKey] = paramsOf(run, SQL.completeRender) ?? [];
+    expect([String(master).split("\n").slice(-2), Object.keys(JSON.parse(String(playlists))), JSON.parse(String(renditions)), durationMs, posterKey])
+      .toEqual([[COPY_RENDITION, ""], [COPY_RENDITION], [COPY_RENDITION], 180_041, null]);
+    expect(output.lines()).toEqual([]);
+  });
+
+  it("T10: still logs a copy's missing M4A, which automatic captions need, as for any render", async () => {
+    const [master, rendition] = copyOutputReplies();
+    setUp(mockClientOptions, [completeJob(), master, rendition, { status: 404 }], { lessonRow: LIVE_ROW, renderKind: "transcode", answers: READY });
+    expect(await reconcile(target({ copy: true }))).toEqual({ changed: true });
+    expect(logged()).toEqual([{ event: "media_audio_missing", route: ROUTE }]);
+  });
+
+  it("an over-cap copy deletes its own outputs and fails alone as duration_over_cap, which copy-render.ts never queues again", async () => {
+    // Ready on the trimmed version, as the live asset is: no current render is this copy, so the original stays.
+    const live = assetRow({ status: "ready", current_render_id: OTHER_RENDER, duration_ms: 747_000, source: "recording" });
+    const run = setUp(mockClientOptions, [completeJob(1_800_501), listReply(RENDER_PREFIX, [MASTER_KEY]), deleteReply()], { asset: live });
+    expect(await reconcile(target({ copy: true }))).toEqual({ changed: true });
+    expect(steps(run)).toEqual([SQL.markChecked, SQL.limit, GET_JOB, SQL.getAsset, LIST_RENDER, DELETE_OUTPUTS, ...FAIL_STEPS]);
+    expect(run.timeline).not.toContain(DELETE_ORIGINAL);
+    expect(paramsOf(run, SQL.moveRender)).toEqual(renderMove("job_error", "duration_over_cap"));
+    // The job-error edge, from processing only, which the ready asset can't match; never the rejection.
+    expect(paramsOf(run, SQL.moveAsset)).toEqual(assetMove("job_error_or_canceled"));
   });
 });
