@@ -27,7 +27,7 @@ let now = 1_000_000;
 beforeEach(() => {
   now = 1_000_000;
   resetTranslateCacheForTests();
-  useStepClockForTests({ now: () => now, sleep: async () => undefined });
+  useStepClockForTests({ now: () => now, sleep: async () => undefined, every: () => () => undefined });
 });
 afterAll(() => resetTranslateCacheForTests());
 
@@ -187,5 +187,24 @@ describe("the clock and the reset for tests", () => {
     expect(Math.abs(stepClock().now() - before)).toBeLessThan(1_000);
     await stepClock().sleep(5);
     expect(Date.now() - before).toBeGreaterThanOrEqual(4);
+  });
+
+  // Review finding K2: the run renews its lease by the clock's timer while a slow put runs, and stops it once the put is done.
+  it("puts back the system clock, whose timer calls its tick until the function it gave back stops it", async () => {
+    resetTranslateCacheForTests();
+    let ticks = 0;
+    let ticked: () => void = () => undefined;
+    const first = new Promise<void>((resolve) => {
+      ticked = resolve;
+    });
+    const stop = stepClock().every(1, () => {
+      ticks += 1;
+      ticked();
+    });
+    await first;
+    stop();
+    const seen = ticks;
+    await stepClock().sleep(20);
+    expect([seen > 0, ticks]).toEqual([true, seen]);
   });
 });

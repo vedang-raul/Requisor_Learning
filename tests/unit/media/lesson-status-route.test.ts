@@ -271,8 +271,12 @@ describe("GET /api/media/lessons/<lessonId>/: what it answers", () => {
 
   it.each<readonly [string, () => void, Row | null, Answers, readonly string[], readonly unknown[] | undefined]>([
     ["a settled read, captions off", () => undefined, settled(), [], [...READ_ONLY, "MANAGE_ASSET"], [LIVE_ASSET]],
-    // Captions on, with one file, as the C42 test sets them up.
-    ["captions on, with one file", () => useSettingsInProcessEnv(), settled(), [[CAPTIONS, [captionRow()]]], [...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"], [LIVE_ASSET]],
+    // Captions on, with one file, as the C42 test sets them up. Changed on purpose (the staged review's fact-check, 12 Dec):
+    // under captions upload the list is now followed by its files' translation marks, as under auto.
+    [
+      "captions on, with one file", () => useSettingsInProcessEnv(), settled(), [[CAPTIONS, [captionRow()]]],
+      [...READ_ONLY, "MANAGE_ASSET", "CAPTIONS", "MARKS"], [LIVE_ASSET],
+    ],
     [
       "a lesson with no live video", () => undefined, stateRow({ live_status: null, live_source: null, live_file_name: null, live_duration_ms: null, ...NO_PENDING }),
       [], READ_ONLY, undefined,

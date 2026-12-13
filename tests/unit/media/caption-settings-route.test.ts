@@ -52,7 +52,7 @@ import { callWith, fakeClient, fold, poolConnect, poolQuery, resetPool, type Ans
 import { TEST_CREDENTIALS, isolateAwsEnvironment, type CannedResponse, type CapturingHandler } from "./fixtures/s3";
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { SOURCE_TEXT } from "./fixtures/translate";
-import { awsScript, SOURCE_CHARS, sourceReply, type AwsScript } from "./fixtures/translate-step";
+import { awsScript, SOURCE_CHARS, sourceReply, stillClock, type AwsScript } from "./fixtures/translate-step";
 
 const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
 jest.mock("@/lib/media/s3-client", () => {
@@ -269,7 +269,7 @@ beforeEach(() => {
   scripts = [];
   resetPool();
   resetTranslateCacheForTests();
-  useStepClockForTests({ now: () => 1_000_000, sleep: async () => undefined });
+  useStepClockForTests(stillClock(() => 1_000_000));
   (getServerSession as jest.Mock).mockReset();
   signIn(owner);
   useSettingsInProcessEnv(TRANSLATION_ON);

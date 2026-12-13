@@ -48,6 +48,10 @@ const RECORD = { language: "en", label: "English", fileId: CAPTION_FILE, cueCoun
 const ESPANOL = `Espa${String.fromCodePoint(0xf1)}ol`;
 // What a settings statement that moved its row answers.
 const MOVED: readonly Row[] = [{ asset_id: ASSET }];
+// Changed on purpose (review finding S1, 12 Dec): every save now ends a translation running into its language, last in
+// its transaction, after the upsert and whatever the save settles (caption-records-running.test.ts pins why and how).
+// Each save pin below that ends in END_RUN, "COMMIT" gained that statement for this reason alone.
+const END_RUN = LINEAGE.endRunning;
 
 const caption =(changes: Partial<Record<keyof NewCaption, unknown>> = {}): NewCaption =>
   loose<NewCaption>({ assetId: ASSET, language: "en", label: "English", fileId: CAPTION_FILE, cueCount: 2, userId: OWNER, ...changes });
@@ -110,7 +114,7 @@ describe("saveCaption", () => {
   it("locks the asset, reads its captions, then saves the row: a first save replaces no file", async () => {
     const client = captionWorld();
     expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: null });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, END_RUN, "COMMIT"]);
     expect([LOCK_ASSET, HELD].map((sql) => callWith(client, sql).params)).toEqual([[ASSET], [ASSET]]);
     expect(callWith(client, SAVE).params).toEqual(SAVE_PARAMS);
     expect(client.release).toHaveBeenCalledTimes(1);
@@ -122,7 +126,7 @@ describe("saveCaption", () => {
   it("saves over a language's row and returns the file it replaced, for the route to delete after the commit", async () => {
     const client = captionWorld({ held: [{ language: "de", file_id: fileIdOf(1) }, { language: "en", file_id: OLD_CAPTION_FILE }] });
     expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: OLD_CAPTION_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemovedFirst, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemovedFirst, END_RUN, "COMMIT"]);
     expect(callWith(client, SAVE).params).toEqual(SAVE_PARAMS);
   });
 
@@ -183,7 +187,7 @@ describe("saveCaption", () => {
   it("saves when the language still holds the expected file, and gives that file back for the route to delete", async () => {
     const client = captionWorld({ held: [{ language: "de", file_id: fileIdOf(1) }, { language: "en", file_id: OLD_CAPTION_FILE }] });
     expect(await saveCaption(caption({ expectedFileId: OLD_CAPTION_FILE }))).toEqual({ kind: "saved", replacedFileId: OLD_CAPTION_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, END_RUN, "COMMIT"]);
     // The row takes the new file's id, never the expected one.
     expect(callWith(client, SAVE).params).toEqual(SAVE_PARAMS);
   });
@@ -195,7 +199,7 @@ describe("saveCaption", () => {
     const client = captionWorld({ held: [{ language: "en", file_id: fileIdOf(1) }, { language: "es", file_id: SPANISH_FILE }], carried: [{ id: ATTEMPT }] });
     const saved = await saveCaption(caption({ language: "es", label: ESPANOL, expectedFileId: SPANISH_FILE }));
     expect(saved).toEqual({ kind: "saved", replacedFileId: SPANISH_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, END_RUN, "COMMIT"]);
     expect(callWith(client, LINEAGE.carry).params).toEqual([ASSET, "es", SPANISH_FILE, CAPTION_FILE]);
     expect(callWith(client, SAVE).params).toEqual([ASSET, "es", ESPANOL, "upload", CAPTION_FILE, 2, OWNER]);
   });
@@ -206,7 +210,7 @@ describe("saveCaption", () => {
   it("carries no lineage for a save that names no expected file, as an Add or a Replace", async () => {
     const client = captionWorld({ held: [{ language: "es", file_id: SPANISH_FILE }], carried: [{ id: ATTEMPT }] });
     expect(await saveCaption(caption({ language: "es", label: ESPANOL }))).toEqual({ kind: "saved", replacedFileId: SPANISH_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, END_RUN, "COMMIT"]);
     expect(ran(client, LINEAGE.carry)).toBe(false);
   });
 
@@ -240,7 +244,7 @@ describe("saveCaption", () => {
   it("gives no replaced file when a language is saved again under the file id it already has", async () => {
     const client = captionWorld({ held: [{ language: "en", file_id: CAPTION_FILE }] });
     expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: null });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, END_RUN, "COMMIT"]);
   });
 
   it.each<readonly [string, () => Promise<unknown>, string]>([
@@ -284,7 +288,7 @@ describe("saveCaption: a Replace in the spoken language", () => {
     async (newestJob, moved) => {
       const client = captionWorld({ held: ENGLISH_HELD, settings: settingsRow(), newestJob });
       expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: OLD_CAPTION_FILE });
-      expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemoved, "COMMIT"]);
+      expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemoved, END_RUN, "COMMIT"]);
       expect(callWith(client, SETTINGS.markRemoved).params).toEqual([ASSET, "en", OWNER]);
       const index = statementsOf(client).indexOf(SETTINGS.markRemoved);
       expect((await (client.query.mock.results[index].value as Promise<{ rowCount: number }>)).rowCount).toBe(moved);
@@ -294,7 +298,7 @@ describe("saveCaption: a Replace in the spoken language", () => {
   it("with no settings row, writes the made-before reading with the flag set, as a Remove does", async () => {
     const client = captionWorld({ held: ENGLISH_HELD, newestJob: "complete" });
     expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: OLD_CAPTION_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemovedFirst, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, SETTINGS.markRemovedFirst, END_RUN, "COMMIT"]);
     expect(callWith(client, SETTINGS.markRemovedFirst).params).toEqual([ASSET, "en", '["en"]', "[]", OWNER]);
   });
 
@@ -302,7 +306,7 @@ describe("saveCaption: a Replace in the spoken language", () => {
     const spanish = settingsRow({ spoken_language: "es", languages: ["en", "es"], due: ["en"] });
     const english = captionWorld({ held: ENGLISH_HELD, settings: spanish, newestJob: "complete" });
     await saveCaption(caption());
-    expect(statementsOf(english)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, "COMMIT"]);
+    expect(statementsOf(english)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, END_RUN, "COMMIT"]);
     const replaced = captionWorld({ held: [{ language: "es", file_id: SPANISH_FILE }], settings: spanish, newestJob: "complete" });
     await saveCaption(caption({ language: "es", label: ESPANOL }));
     expect(callWith(replaced, SETTINGS.markRemoved).params).toEqual([ASSET, "es", OWNER]);
@@ -316,7 +320,9 @@ describe("saveCaption: a Replace in the spoken language", () => {
     const french = captionWorld({ held: [{ language: "fr", file_id: TUTOR_FILE }], settings: settingsRow(), newestJob: "complete" });
     expect(await saveCaption(caption({ language: "fr", label: "French" }))).toEqual({ kind: "saved", replacedFileId: TUTOR_FILE });
     expect([editor, added, french].map(statementsOf)).toEqual([
-      ["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, "COMMIT"], ["BEGIN", LOCK_ASSET, HELD, SAVE, "COMMIT"], ["BEGIN", LOCK_ASSET, HELD, SAVE, "COMMIT"],
+      ["BEGIN", LOCK_ASSET, HELD, SAVE, LINEAGE.carry, END_RUN, "COMMIT"],
+      ["BEGIN", LOCK_ASSET, HELD, SAVE, END_RUN, "COMMIT"],
+      ["BEGIN", LOCK_ASSET, HELD, SAVE, END_RUN, "COMMIT"],
     ]);
   });
 
@@ -324,7 +330,7 @@ describe("saveCaption: a Replace in the spoken language", () => {
     const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
     const client = captionWorld({ held: ENGLISH_HELD, settings: settingsRow({ languages: ["es"] }), newestJob: "complete" });
     expect(await saveCaption(caption())).toEqual({ kind: "saved", replacedFileId: OLD_CAPTION_FILE });
-    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, "COMMIT"]);
+    expect(statementsOf(client)).toEqual(["BEGIN", LOCK_ASSET, HELD, SAVE, SETTINGS.lock, END_RUN, "COMMIT"]);
     expect(errors.mock.calls).toEqual([[JSON.stringify({ event: "media_caption_settings_unreadable", step: "save", error: "TypeError" })]]);
     errors.mockRestore();
   });

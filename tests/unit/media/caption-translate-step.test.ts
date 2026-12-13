@@ -47,7 +47,8 @@ import { isolateAwsEnvironment, s3ErrorReply, TEST_CREDENTIALS, type CannedRespo
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { SOURCE_TEXT, TRANSLATED_TEXT } from "./fixtures/translate";
 import {
-  awsScript, DELETE_DONE, gate, PUT_DONE, READ_SOURCE, settle, SOURCE_CHARS, sourceReply, TRANSLATE, translatedReply, type AwsScript,
+  awsScript, DELETE_DONE, gate, PUT_DONE, READ_SOURCE, settle, SOURCE_CHARS, sourceReply, stillClock, TRANSLATE, translatedReply,
+  type AwsScript,
 } from "./fixtures/translate-step";
 
 const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
@@ -155,7 +156,7 @@ beforeEach(() => {
   aws = [];
   resetPool();
   resetTranslateCacheForTests();
-  useStepClockForTests({ now: () => now, sleep: async () => undefined });
+  useStepClockForTests(stillClock(() => now));
   jest.mocked(after).mockReset();
   jest.mocked(createTranslateClient).mockClear();
   for (const standIn of [captionSettingsFor, latestTranslations, daySum, createTranslation, restartTranslation, deferRestart, endStoppedTranslation,
@@ -291,7 +292,7 @@ describe("translationStep: no S3 read for what the read's own data refuses", () 
   it("too long from the persisted row also after a server restart forgot every count", async () => {
     keepCount(SOURCE_FILE, 600_000);
     resetTranslateCacheForTests();
-    useStepClockForTests({ now: () => now, sleep: async () => undefined });
+    useStepClockForTests(stillClock(() => now));
     const run = setUp([], { translations: [entry(TOO_LONG)] });
     expect(await statesOf()).toEqual([{ language: "es", state: "failed", rule: "too_long", room: true }]);
     expect(await runScheduled()).toBe(0);

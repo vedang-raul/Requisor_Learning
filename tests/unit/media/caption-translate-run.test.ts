@@ -16,9 +16,11 @@ import { readCaptionCues, type CaptionCue } from "@/lib/media/caption-cues";
 import { translationChars } from "@/lib/media/caption-translation";
 import type { StaticCredentials } from "@/lib/media/client-options";
 import type { MediaConfig, MediaEnv } from "@/lib/media/types";
-import { resetTranslateCacheForTests, useStepClockForTests } from "@/lib/server/media/caption-translate-cache";
-import { runTranslation, type PreparedSource } from "@/lib/server/media/caption-translate-run";
-import { failTranslation, finishTranslation, refreshLease, type TranslationFinish, type TranslationRecord } from "@/lib/server/media/caption-translations";
+import { resetTranslateCacheForTests, useStepClockForTests, type StepClock } from "@/lib/server/media/caption-translate-cache";
+import { LEASE_RENEW_MS, runTranslation, type PreparedSource } from "@/lib/server/media/caption-translate-run";
+import {
+  failTranslation, finishTranslation, refreshLease, TRANSLATION_LEASE_MS, type TranslationFinish, type TranslationRecord,
+} from "@/lib/server/media/caption-translations";
 import { fullLengthCopy, type FullLengthCopy } from "@/lib/server/media/full-length-copy";
 import { resetMediaSettingsForTests } from "@/lib/server/media/settings";
 import { NEW_FILE, SPANISH_FILE } from "./fixtures/caption-translation";
@@ -31,7 +33,8 @@ import { isolateAwsEnvironment, s3ErrorReply, TEST_CREDENTIALS, type CannedRespo
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { TRANSLATED_TEXT, wireError } from "./fixtures/translate";
 import {
-  askedOf, awsScript, batchesOf, cuesOf, DELETE_DONE, keyOf, PUT_DONE, SOURCE_CHARS, SOURCE_CUES, TRANSLATE, translatedReply, type AwsScript,
+  askedOf, awsScript, batchesOf, cuesOf, DELETE_DONE, gate, keyOf, PUT_DONE, settle, SOURCE_CHARS, SOURCE_CUES, TRANSLATE, translatedReply,
+  type AwsScript,
 } from "./fixtures/translate-step";
 
 const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
@@ -78,18 +81,46 @@ const repliesFor = (cues: readonly CaptionCue[]): readonly CannedResponse[] =>
   batchesOf(cues).map((batch) => replyFor(cues.slice(batch.first, batch.first + batch.count).map((cue) => cue.text)));
 
 type World = {
-  /** refreshLease's answer for each call, by the characters it was given and how many refreshes came before. */
-  readonly refresh?: (sent: number, call: number) => boolean;
+  /** refreshLease's answer for each call, by the characters it was given and how many refreshes came before, or the error it throws. */
+  readonly refresh?: (sent: number, call: number) => boolean | Error;
   readonly finished?: TranslationFinish | Error;
   readonly copy?: FullLengthCopy | null;
   /** How many limiter turns are refused before one is allowed. */
   readonly limited?: number;
+  /** AWS requests held open, by their index, until the test lets each go. */
+  readonly holds?: ReadonlyMap<number, Promise<void>>;
 };
-type Run = { readonly timeline: string[]; readonly aws: AwsScript; readonly waits: number[] };
+type Timer = { readonly ms: number; readonly tick: () => void; next: number; stopped: boolean };
+/** The step's clock for one test: time passes only when the run sleeps or the test lets it, and a timer fires each time it comes due. */
+type FakeClock = StepClock & { readonly pass: (ms: number) => void };
+type Run = { readonly timeline: string[]; readonly aws: AwsScript; readonly waits: number[]; readonly clock: FakeClock };
 
 let scripts: AwsScript[] = [];
 
-function setUp(replies: readonly CannedResponse[], { refresh = () => true, finished = SAVED, copy = COPY, limited = 0 }: World = {}): Run {
+function fakeClock(waits: number[]): FakeClock {
+  let now = 1_000_000;
+  const timers: Timer[] = [];
+  const nextDue = (): Timer | undefined => timers.filter((timer) => !timer.stopped).sort((a, b) => a.next - b.next)[0];
+  const pass = (ms: number): void => {
+    const until = now + ms;
+    for (let due = nextDue(); due !== undefined && due.next <= until; due = nextDue()) {
+      now = due.next;
+      due.next += due.ms;
+      due.tick();
+    }
+    now = until;
+  };
+  const every = (ms: number, tick: () => void): (() => void) => {
+    const timer: Timer = { ms, tick, next: now + ms, stopped: false };
+    timers.push(timer);
+    return () => {
+      timer.stopped = true;
+    };
+  };
+  return { now: () => now, sleep: async (ms) => (waits.push(ms), pass(ms)), every, pass };
+}
+
+function setUp(replies: readonly CannedResponse[], { refresh = () => true, finished = SAVED, copy = COPY, limited = 0, holds }: World = {}): Run {
   const timeline: string[] = [];
   const waits: number[] = [];
   let refreshes = 0;
@@ -97,7 +128,9 @@ function setUp(replies: readonly CannedResponse[], { refresh = () => true, finis
   jest.mocked(refreshLease).mockImplementation(async (_id, sent) => {
     timeline.push(`db:refreshLease ${sent}`);
     refreshes += 1;
-    return refresh(sent, refreshes - 1);
+    const answer = refresh(sent, refreshes - 1);
+    if (answer instanceof Error) throw answer;
+    return answer;
   });
   jest.mocked(failTranslation).mockImplementation(async (_id, code) => (timeline.push(`db:failTranslation ${code}`), true));
   jest.mocked(finishTranslation).mockImplementation(async () => {
@@ -112,15 +145,20 @@ function setUp(replies: readonly CannedResponse[], { refresh = () => true, finis
     turns += 1;
     return { rows: turns <= limited ? [] : [{ allowed: true, retry_ms: 0 }] };
   });
-  useStepClockForTests({ now: () => 1_000_000, sleep: async (ms) => void waits.push(ms) });
-  const script = awsScript(timeline, replies);
+  const clock = fakeClock(waits);
+  useStepClockForTests(clock);
+  const script = awsScript(timeline, replies, holds);
   mockClientOptions.current = { credentials: TEST_CREDENTIALS, requestHandler: script.handler };
   scripts.push(script);
   resetMediaSettingsForTests();
-  return { timeline, aws: script, waits };
+  return { timeline, aws: script, waits, clock };
 }
 
 const putOf = (run: Run) => run.aws.requests.find((request) => request.method === "PUT");
+/** Lets the run go on until it has sent the request named, as the timeline's short step names it. */
+async function sentOut(run: Run, step: string): Promise<void> {
+  for (let turns = 0; turns < 200 && !shortSteps(run.timeline).includes(step); turns += 1) await settle();
+}
 const shortSteps = (timeline: readonly string[]): readonly string[] => timeline.map((step) => step.replace(/^(s3:[A-Z]+) .*$/, "$1"));
 const logged = (): readonly unknown[] => output.lines().map((line) => JSON.parse(line));
 
@@ -216,14 +254,69 @@ describe("runTranslation: the batches", () => {
     expect(run.timeline.slice(0, 7)).toEqual([`db:refreshLease ${SOURCE_CHARS}`, "limit", "limit", "limit", "limit", "limit", TRANSLATE]);
   });
 
-  it("fails translate_failed after 10 waits for a turn, with nothing sent", async () => {
+  // Changed on purpose (review finding K3, 12 Dec): this pinned a count, 10 waits, after which the run failed and threw
+  // away the batches it had already paid for, though only the app's own limiter held it back, which many runs at once
+  // make likely. The wait is now bounded by time, a minute by the step's clock, with the lease renewed every 30 s
+  // meanwhile; only past that minute does the run fail translate_failed. Each limited turn here waits 400 ms.
+  it("fails translate_failed only once a minute of waiting brought no turn, renewing the lease at 30 s, with nothing sent", async () => {
     const { translation, prepared: source } = prepared();
-    const run = setUp([], { limited: 11 });
+    const run = setUp([], { limited: Infinity });
     await runTranslation({ translation, prepared: source });
-    expect(run.waits).toHaveLength(10);
+    expect([run.waits.length, run.waits.reduce((sum, wait) => sum + wait, 0)]).toEqual([150, 60_000]);
+    expect(run.timeline.filter((step) => step.startsWith("db:refreshLease"))).toEqual(Array(2).fill(`db:refreshLease ${SOURCE_CHARS}`));
     expect(run.timeline.slice(-1)).toEqual(["db:failTranslation translate_failed"]);
     expect(logged()).toEqual([{ event: "media_translate_failed", step: "translate_limit" }]);
   });
+
+  // Changed on purpose (review findings H1 and R1, 12 Dec): this pinned two refreshes before the call, at 0 s and at
+  // 30 s, so the batch went on a refresh 28.8 s old, and an untick, a Remove, a save or a replaced video in that gap
+  // let it out. A turn that comes 5 s or more after the last refresh now refreshes once more before the call.
+  it("sends its batch when a turn comes after 59 s of waiting, where 10 waits used to fail it, renewing the lease at 30 s and again before the call", async () => {
+    const { translation, prepared: source } = prepared();
+    const run = setUp([translatedReply(), PUT_DONE], { limited: 147 });
+    await runTranslation({ translation, prepared: source });
+    expect(run.waits.reduce((sum, wait) => sum + wait, 0)).toBe(58_800);
+    const sent = run.timeline.indexOf(TRANSLATE);
+    expect(run.timeline.slice(0, sent).filter((step) => step.startsWith("db:refreshLease"))).toEqual(Array(3).fill(`db:refreshLease ${SOURCE_CHARS}`));
+    expect(run.timeline.slice(-1)).toEqual(["db:finishTranslation"]);
+    expect(failTranslation).not.toHaveBeenCalled();
+  });
+
+  it("stops waiting, sending nothing, when the renewal while it waits finds the attempt ended", async () => {
+    const { translation, prepared: source } = prepared();
+    const run = setUp([], { limited: Infinity, refresh: (_sent, call) => call === 0 });
+    await runTranslation({ translation, prepared: source });
+    expect(run.waits.reduce((sum, wait) => sum + wait, 0)).toBe(30_000);
+    expect(run.timeline.slice(-1)).toEqual([`db:refreshLease ${SOURCE_CHARS}`]);
+    expect(failTranslation).not.toHaveBeenCalled();
+  });
+
+  // Review findings H1 and R1 (12 Dec): the attempt ended during the wait, before any renewal was due, and the turn
+  // came 20 s after the refresh before the wait. The refresh before the call finds that, so the batch never goes.
+  it("refreshes again before a turn that came 20 s after the last refresh, and sends nothing once that refresh finds the attempt ended", async () => {
+    const { translation, prepared: source } = prepared();
+    const run = setUp([], { limited: 50, refresh: (_sent, call) => call === 0 });
+    await runTranslation({ translation, prepared: source });
+    expect(run.waits.reduce((sum, wait) => sum + wait, 0)).toBe(20_000);
+    expect(run.timeline.filter((step) => step.startsWith("db:refreshLease"))).toEqual(Array(2).fill(`db:refreshLease ${SOURCE_CHARS}`));
+    expect(run.timeline).not.toContain(TRANSLATE);
+    expect(failTranslation).not.toHaveBeenCalled();
+  });
+
+  // The edge: a turn under 5 s after the last refresh goes on it, as the short waits above do; one at 5 s or more
+  // refreshes first. Each limited turn waits 400 ms.
+  it.each<readonly [number, number, number]>([[12, 4_800, 1], [13, 5_200, 2]])(
+    "after %i limited turns, %i ms of waiting, refreshes %i times before the batch goes",
+    async (limited, waited, refreshes) => {
+      const { translation, prepared: source } = prepared();
+      const run = setUp([translatedReply(), PUT_DONE], { limited });
+      await runTranslation({ translation, prepared: source });
+      expect(run.waits.reduce((sum, wait) => sum + wait, 0)).toBe(waited);
+      const sent = run.timeline.indexOf(TRANSLATE);
+      expect(run.timeline.slice(0, sent).filter((step) => step.startsWith("db:refreshLease"))).toEqual(Array(refreshes).fill(`db:refreshLease ${SOURCE_CHARS}`));
+      expect(run.timeline.slice(-1)).toEqual(["db:finishTranslation"]);
+    },
+  );
 });
 
 describe("runTranslation: the reply", () => {
@@ -398,5 +491,72 @@ describe("runTranslation: the file and the finish", () => {
     resetMediaSettingsForTests();
     await expect(runTranslation({ translation, prepared: source })).rejects.toThrow(/^The translation run needs the media settings$/);
     expect(run.timeline).toEqual([]);
+  });
+});
+
+// Review finding K2 (12 Dec): the finished file's put can take 99 s (3 attempts of a 3 s connection and a 30 s idle
+// socket, s3-client.ts), past the 90-second lease, after which a status read would end or restart the run and the
+// whole paid file would be thrown away. So the lease is renewed every 30 s by the step's clock while the put runs, and
+// the timer is cleared once the put is done, whether it was stored or not. Request 1 is the put: request 0 is the batch.
+describe("runTranslation: the lease while the finished file is put (review finding K2)", () => {
+  const RENEWED = `db:refreshLease ${SOURCE_CHARS}`;
+
+  it("renews every 30 s, three times inside one 90-second lease, so a renewal can be late or fail and the lease still holds", () => {
+    expect([LEASE_RENEW_MS, LEASE_RENEW_MS * 3 <= TRANSLATION_LEASE_MS]).toEqual([30_000, true]);
+  });
+
+  it("renews the lease every 30 s by the step's clock while a slow put runs, and stops once the put is done", async () => {
+    const { translation, prepared: source } = prepared();
+    const put = gate();
+    const run = setUp([translatedReply(), PUT_DONE], { holds: new Map([[1, put.until]]) });
+    const running = runTranslation({ translation, prepared: source });
+    await sentOut(run, "s3:PUT");
+    run.clock.pass(99_000);
+    put.open();
+    await running;
+    run.clock.pass(90_000);
+    expect(shortSteps(run.timeline).slice(-7)).toEqual([RENEWED, "s3:PUT", RENEWED, RENEWED, RENEWED, RENEWED, "db:finishTranslation"]);
+    expect(jest.mocked(finishTranslation)).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs a renewal that fails by the error's name alone, and the put and the finish go on", async () => {
+    const { translation, prepared: source } = prepared();
+    const put = gate();
+    const run = setUp([translatedReply(), PUT_DONE], { holds: new Map([[1, put.until]]), refresh: (_sent, call) => (call === 2 ? new Error("connection lost") : true) });
+    const running = runTranslation({ translation, prepared: source });
+    await sentOut(run, "s3:PUT");
+    run.clock.pass(30_000);
+    put.open();
+    await running;
+    expect(shortSteps(run.timeline).slice(-4)).toEqual(["s3:PUT", RENEWED, RENEWED, "db:finishTranslation"]);
+    expect(logged()).toEqual([{ event: "media_translate_failed", step: "renew_lease", error: "Error" }]);
+  });
+
+  it("stops renewing once the put fails, and the attempt fails store_failed", async () => {
+    const { translation, prepared: source } = prepared();
+    const put = gate();
+    const run = setUp([translatedReply(), s3ErrorReply(403, "AccessDenied")], { holds: new Map([[1, put.until]]) });
+    const running = runTranslation({ translation, prepared: source });
+    await sentOut(run, "s3:PUT");
+    run.clock.pass(30_000);
+    put.open();
+    await running;
+    run.clock.pass(90_000);
+    expect(shortSteps(run.timeline).slice(-3)).toEqual(["s3:PUT", RENEWED, "db:failTranslation store_failed"]);
+    expect(logged()).toEqual([{ event: "media_translate_failed", step: "put_caption", error: "AccessDenied" }]);
+  });
+
+  // An untick, a Remove, a save or a replaced video ended it during the put: the refresh before the finish finds that too.
+  it("puts the file and deletes it again when a renewal finds the attempt ended", async () => {
+    const { translation, prepared: source } = prepared();
+    const put = gate();
+    const run = setUp([translatedReply(), PUT_DONE, DELETE_DONE], { holds: new Map([[1, put.until]]), refresh: (_sent, call) => call < 2 });
+    const running = runTranslation({ translation, prepared: source });
+    await sentOut(run, "s3:PUT");
+    run.clock.pass(30_000);
+    put.open();
+    await running;
+    expect(shortSteps(run.timeline).slice(-4)).toEqual(["s3:PUT", RENEWED, RENEWED, "s3:DELETE"]);
+    expect(finishTranslation).not.toHaveBeenCalled();
   });
 });

@@ -12,9 +12,10 @@
 // FB-LANGS (design 3.2 to 3.4): every statement that writes media_captions is here, a machine
 // translation's too, whose insert and Translate again's swap write source 'transcribe' and no
 // uploader in their own SQL. The editor's save carries a translation's lineage onto its new file, a
-// Replace over the spoken language's file records that what its job made is gone, as a removal does, and
-// a removal settles the video's caption languages in its own transaction. caption-settings.ts and
-// caption-lineage.ts hold those statements and load no other caption module, so no import cycle forms.
+// Replace over the spoken language's file records that what its job made is gone, as a removal does, every
+// save ends a translation running into its language (review finding S1), and a removal settles the video's
+// caption languages in its own transaction. caption-settings.ts and caption-lineage.ts hold those statements
+// and load no other caption module, so no import cycle forms.
 import type { PoolClient } from "pg";
 import { isAutoLanguage } from "@/lib/media/auto-languages";
 import { isAssetStatus } from "@/lib/media/state";
@@ -233,6 +234,11 @@ async function saveInTransaction(client: PoolClient, caption: NewCaption): Promi
   // An Add or a Replace names none, so its file is the tutor's own; over a file it takes that file away.
   if (expectedFileId !== undefined) await carryLineage(client, assetId, language, expectedFileId, fileId);
   else if (replaced !== undefined) await settleReplaced(client, caption);
+  // Review finding S1: a translation running into this language could never place its file now (a first one finds
+  // this file there, a Translate again finds the file it replaces gone), so it ends here, as an untick or a Remove
+  // ends it, and stops at its next lease refresh. Last, so the locks come in Remove's order: asset, caption row,
+  // settings row, then the attempt's.
+  await endRunningTranslation(client, assetId, language);
   return commit<CaptionSave>({ kind: "saved", replacedFileId: replaced?.fileId ?? null });
 }
 
@@ -251,8 +257,9 @@ async function settleReplaced(client: PoolClient, { assetId, language, userId }:
  * Lists a tutor's caption file against its asset in one transaction: the asset's row locked first
  * and refused unless it is ready and not deleted, then its captions read, refused as stale when the
  * caption names an expected file the language doesn't hold, and refused when 10 other languages
- * have one, then the row saved, replacing any file the language had. The route puts the object
- * before this runs, and deletes the replaced one once this has committed.
+ * have one, then the row saved, replacing any file the language had, and a translation running into
+ * the language ended, held. The route puts the object before this runs, and deletes the replaced one
+ * once this has committed.
  */
 export async function saveCaption(caption: NewCaption, pool: TransactionPool = db): Promise<CaptionSave> {
   const checkedInput = checkedCaption(caption);

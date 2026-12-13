@@ -260,8 +260,8 @@ describe("GET /api/media/lessons/<lessonId>/: automatic captions (5.3b)", () => 
   });
 
   // A guard, green from the start, moved from lesson-status-captions.test.ts: auto allows uploads as
-  // upload does, and both auto steps are stand-ins here, so the read's own steps are upload's, and since
-  // FB-LANGS C2 the translations' marks of the listed files (see READ_ONLY's note).
+  // upload does, and both auto steps are stand-ins here, so the read's own steps are upload's: the list and,
+  // since FB-LANGS C2 (under upload too since the fact-check of 12 Dec), the translations' marks of the listed files.
   it("lists the captions under auto as under upload", async () => {
     const run = withState(settled());
     expect(await liveOf(await get())).toMatchObject({ captions: [entryFor(OTHER_RENDER)], captionLengthMs: 754_000 });

@@ -44,9 +44,28 @@ describe("the run's statements: refreshLease and failTranslation", () => {
     expect(pool.calls.map((call) => call.params)).toEqual([[ATTEMPT, 4_500], [ATTEMPT, 4_500]]);
   });
 
+  // Extended on purpose (review finding K1, 12 Dec): a refresh that finds no row now asks once more whether the video is
+  // gone, by a statement that also needs a starting attempt, so an attempt that already ended stays as it is.
   it("refreshLease answers false once the attempt is no longer starting: unticked, removed, or its lease lost", async () => {
-    poolAnswers([[SQL.refresh, []]]);
+    const pool = poolAnswers([[SQL.refresh, []], [SQL.gone, []]]);
     expect(await refreshLease(ATTEMPT, 0)).toBe(false);
+    expect(pool.calls).toEqual([{ sql: SQL.refresh, params: [ATTEMPT, 0] }, { sql: SQL.gone, params: [ATTEMPT] }]);
+  });
+
+  // Review finding K1 (12 Dec): replacing a lecture video only detaches the old one (go-live.ts: it stays ready), so a run
+  // on it would send every batch and save onto a video no lesson shows. Its refresh needs the video to be a lesson's live
+  // video still, ready and not deleted; lesson_media's unique asset_id serves the read.
+  it("refreshLease moves the lease only while the attempt's video is still a lesson's live video, ready and not deleted", async () => {
+    expect(SQL.refresh).toContain("AND $2 <= char_count AND EXISTS (SELECT 1 FROM lesson_media m JOIN media_assets a ON a.id = m.asset_id "
+      + "WHERE m.asset_id = media_caption_translations.asset_id AND a.status = 'ready' AND a.deleted_at IS NULL) RETURNING id");
+  });
+
+  it("refreshLease ends the attempt failed video_gone, keeping only what it sent, once its video is no longer live, and answers false", async () => {
+    const pool = poolAnswers([[SQL.refresh, []], [SQL.gone, [{ id: ATTEMPT }]]]);
+    expect(await refreshLease(ATTEMPT, 4_500)).toBe(false);
+    expect(pool.calls).toEqual([{ sql: SQL.refresh, params: [ATTEMPT, 4_500] }, { sql: SQL.gone, params: [ATTEMPT] }]);
+    expect(SQL.gone).toContain("SET status = 'failed', error_code = 'video_gone', char_count = LEAST(char_count, sent_chars), completed_at = NOW()");
+    expect(SQL.gone).toContain("WHERE id = $1 AND status = 'starting' AND NOT EXISTS (SELECT 1 FROM lesson_media m");
   });
 
   it.each(TRANSLATION_ERRORS.filter((code) => code !== "too_long"))("failTranslation stores %s on a starting attempt and lowers its char_count to sent_chars, never raising it", async (code) => {

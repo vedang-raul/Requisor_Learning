@@ -29,6 +29,10 @@ const ATTEMPT_COLUMNS = "t.id, t.asset_id, t.language, t.source_language, t.sour
   + "(t.status = 'starting' AND t.checked_at IS NOT NULL AND t.checked_at <= NOW() - INTERVAL '90 seconds') AS lease_expired";
 // What ends an attempt that isn't complete: its reservation lowered to what it sent, never raised.
 const LOWERED = "char_count = LEAST(char_count, sent_chars), completed_at = NOW()";
+// Review finding K1: a refresh requires a lesson_media row that names the run's video, ready and not deleted, a
+// looser test than getLiveMedia's (review finding R2).
+const LIVE_VIDEO = "EXISTS (SELECT 1 FROM lesson_media m JOIN media_assets a ON a.id = m.asset_id "
+  + "WHERE m.asset_id = media_caption_translations.asset_id AND a.status = 'ready' AND a.deleted_at IS NULL)";
 
 export const CAPTION_TRANSLATION_SQL = Object.freeze({
   anyJob: "SELECT 1 FROM media_caption_jobs WHERE asset_id = $1 LIMIT 1",
@@ -52,7 +56,9 @@ export const CAPTION_TRANSLATION_SQL = Object.freeze({
   fromSource: `SELECT DISTINCT ON (t.language) ${ATTEMPT_COLUMNS} `
     + "FROM media_caption_translations t WHERE t.asset_id = $1 AND t.source_file_id = $2 ORDER BY t.language, t.created_at DESC, t.id DESC",
   refresh: "UPDATE media_caption_translations SET checked_at = NOW(), sent_chars = GREATEST(sent_chars, $2) "
-    + "WHERE id = $1 AND status = 'starting' AND $2 <= char_count RETURNING id",
+    + `WHERE id = $1 AND status = 'starting' AND $2 <= char_count AND ${LIVE_VIDEO} RETURNING id`,
+  gone: `UPDATE media_caption_translations SET status = 'failed', error_code = 'video_gone', ${LOWERED} `
+    + `WHERE id = $1 AND status = 'starting' AND NOT ${LIVE_VIDEO} RETURNING id`,
   fail: `UPDATE media_caption_translations SET status = 'failed', error_code = $2, ${LOWERED} WHERE id = $1 AND status = 'starting' RETURNING id`,
   attemptAsset: "SELECT asset_id FROM media_caption_translations WHERE id = $1",
   endStopped: `UPDATE media_caption_translations SET status = 'failed', error_code = 'timed_out', ${LOWERED} `

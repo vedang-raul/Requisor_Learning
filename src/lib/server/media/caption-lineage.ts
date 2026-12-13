@@ -1,12 +1,12 @@
 // The statements other caption transactions run on a video's machine translations (FB-LANGS, design 3.2 and
 // 3.4), kept apart from caption-translations.ts so caption-records.ts and the settings change can import them
 // without a cycle: caption-translations.ts loads caption-records.ts, so this module loads no caption module.
-// An editor save carries the lineage onto the translation whose file it replaced; an untick or a Remove ends
-// the language's running translation, so its run stops at its next lease refresh; and the marks tell a row
-// a translation made (class 1) and a translation the tutor then saved in the editor (class 2) from the
-// tutor's own file (class 3), by file id. The writes run in their caller's transaction, after the caller
-// has locked the asset's row (caption-records.ts's lockReadyAsset). Nothing here calls AWS, loads the AWS
-// SDK (repository-boundary.test.ts) or logs.
+// An editor save carries the lineage onto the translation whose file it replaced; an untick, a Remove or a
+// tutor's save into the language ends its running translation, so its run stops at its next lease refresh;
+// and the marks tell a row a translation made (class 1) and a translation the tutor then saved in the editor
+// (class 2) from the tutor's own file (class 3), by file id. The writes run in their caller's transaction,
+// after the caller has locked the asset's row (caption-records.ts's lockReadyAsset). Nothing here calls AWS,
+// loads the AWS SDK (repository-boundary.test.ts) or logs.
 import { type AutoLanguage, isAutoLanguage } from "@/lib/media/auto-languages";
 import { db } from "@/lib/server/db";
 import type { QueryClient } from "./authorization";
@@ -71,7 +71,8 @@ export async function carryLineage(client: QueryClient, assetId: string, languag
 /**
  * Ends the language's running translation, held, its reservation lowered to what it sent (design 3.4): the
  * run's next lease refresh finds no starting row and sends nothing more. True when one was running. For an
- * untick or a Remove, in their transaction under the asset's lock.
+ * untick, a Remove or a tutor's save into the language (review finding S1), in their transaction under the
+ * asset's lock.
  */
 export async function endRunningTranslation(client: QueryClient, assetId: string, language: string): Promise<boolean> {
   checkClient(client);

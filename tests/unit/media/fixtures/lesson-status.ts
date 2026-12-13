@@ -28,7 +28,7 @@ export const REFUSE = "UPDATE lesson_media SET pending_asset_id = NULL";
 export const CAPTIONS = CAPTION_SQL.list;
 /**
  * translationMarks' statement (caption-lineage.ts), which the status read runs once the list holds a file, with
- * captions auto, whatever translation's switch says (FB-LANGS design 3.2: one query per status read).
+ * captions auto or upload, whatever translation's switch says (FB-LANGS design 3.2: one query per status read).
  */
 export const MARKS = CAPTION_LINEAGE_SQL.marks;
 /**

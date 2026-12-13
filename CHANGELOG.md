@@ -38,30 +38,37 @@ only. How to cut a release is in [docs/RELEASING.md](docs/RELEASING.md).
   each other ticked language is then translated from them by Amazon Translate, in us-east-2, the
   same US region as the video, caption by caption, each sent as its own line and never joined with
   the next, so each keeps its times. A Spanish file the tutor adds always wins, even one added while
-  Spanish is being translated. A translated row is marked "Translated", with a reminder to check it
-  in the editor, and learners see it as "Español (translated)" until a tutor saves it in the caption
-  editor or replaces it; on an edited video, where uploading or editing captions still waits, the
-  label stays and Translate again waits too. When the English captions change, the Spanish row
-  offers Translate again, and nothing is translated again until a tutor asks. Unticking Spanish, or
-  removing it, removes the translated Spanish after asking, even once a tutor has corrected it in
-  the caption editor (ticking it again makes a new translation). Unticking keeps a Spanish file the
-  tutor added; Remove removes it, as before, and unticks Spanish too, so nothing is translated in
-  its place until Spanish is ticked again. If a translation fails, the video's uploader or a
-  university admin sees a card with Try again while a try is left today and the day's characters
-  allow it; once not, it says to try again tomorrow or, except on an edited video, add your own .vtt
-  or .srt file. Each language can be translated 3 times per video in any 24 hours, failed tries
-  included, and at most 500,000 characters are translated in any 24 hours, counted in the app's own
-  database, so each database on the same AWS key gets its own 500,000. English captions longer than
-  that are not translated, and Spanish waits while a video already has captions in 10 languages.
-  Translations start, and resume after an interruption, while someone who manages the lesson has its
-  video step open. Switching `MEDIA_CAPTION_TRANSLATE` off stops new translations but keeps the
-  Spanish captions already made: learners still see them as "Español (translated)", also with
-  `MEDIA_CAPTIONS` set to `upload`. Switch it on only once the app's AWS key may call Amazon
-  Translate in us-east-2 and the account's AI services opt-out covers all services. It is read at
-  start-up, so a change needs a restart, and it takes exactly `on` or `off`: any other value is
-  refused like any bad media setting, which switches lecture video off. While `MEDIA_CAPTIONS` isn't
-  `auto` or `AWS_REGION` isn't `us-east-2`, it stays off and the server log says so once after each
-  start. Database change below.
+  Spanish is being translated. Adding, replacing or editing the Spanish captions then ends that
+  translation at once: nothing goes to Amazon Translate after the part already on its way, and only
+  what was sent or on its way counts toward the day's characters. A translated row is marked
+  "Translated", with a reminder to check it in the editor, and learners see it as "Español
+  (translated)" until a tutor saves it in the caption editor or replaces it; on an edited video,
+  where uploading or editing captions still waits, the label stays and Translate again waits too.
+  When the English captions change, the Spanish row offers Translate again, and nothing is
+  translated again until a tutor asks. Unticking Spanish, or removing it, removes the translated
+  Spanish after asking, even once a tutor has corrected it in the caption editor (ticking it again
+  makes a new translation). Unticking keeps a Spanish file the tutor added; Remove removes it, as
+  before, and unticks Spanish too, so nothing is translated in its place until Spanish is ticked
+  again. If a translation fails, the video's uploader or a university admin sees a card with Try
+  again while a try is left today and the day's characters allow it; once not, it says to try again
+  tomorrow or, except on an edited video, add your own .vtt or .srt file. Each language can be
+  translated 3 times per video in any 24 hours, failed tries included, and at most 500,000
+  characters are translated in any 24 hours, counted in the app's own database, so each database on
+  the same AWS key gets its own 500,000. English captions longer than that are not translated, and
+  Spanish waits while a video already has captions in 10 languages. Translations start, and resume
+  after an interruption, while someone who manages the lesson has its video step open. Replacing the
+  lecture video, or taking it off its lesson, stops a translation still running on the old video. A
+  slow upload of the finished Spanish file to storage, or many translations running at once, doesn't
+  throw away a translation already paid for: a translation waits up to a minute for its turn among
+  the app's own calls to Amazon Translate before it counts as failed. Switching
+  `MEDIA_CAPTION_TRANSLATE` off stops new translations but keeps the Spanish captions already made:
+  learners still see them as "Español (translated)" and tutors still see their "Translated" mark and
+  the reminder to check them, also with `MEDIA_CAPTIONS` set to `upload`. Switch it on only once the
+  app's AWS key may call Amazon Translate in us-east-2 and the account's AI services opt-out covers
+  all services. It is read at start-up, so a change needs a restart, and it takes exactly `on` or
+  `off`: any other value is refused like any bad media setting, which switches lecture video off.
+  While `MEDIA_CAPTIONS` isn't `auto` or `AWS_REGION` isn't `us-east-2`, it stays off and the server
+  log says so once after each start. Database change below.
 - **Caption editor** (tutors, in the Captions area above): Edit on a language's captions opens
   them beside the lesson's video. Change the words and times, add a caption where the video
   stands, delete one, and play from any caption; the video shows your changes before you save.

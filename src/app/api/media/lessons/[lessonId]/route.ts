@@ -20,8 +20,8 @@
 // design's T10): once any reconcile is done, and before the caption step, which hears the copy, a
 // read queues the copy and sends its job (copy-jobs.ts), logged by the error's name when that fails;
 // a later read follows the copy as it follows a new version, and every read says whether Edit video
-// waits for it (editWaits). Board row FB-LANGS (task C2, design 3.6): with captions auto, each listed file a
-// translation made carries its mark, whatever translation's switch says, and while translation is on the
+// waits for it (editWaits). Board row FB-LANGS (task C2, design 3.6): with captions on (auto or upload), each listed
+// file a translation made carries its mark, whatever translation's switch says, and while translation is on the
 // caption part says how the caption languages stand: the translation step decides from the read's own data
 // before the answer and schedules its work with after(), so the answer waits for no S3 read and no locked
 // transaction. A damaged settings or translation row costs only these new keys, never the list.
@@ -84,8 +84,8 @@ type CaptionEntry = {
   readonly source: CaptionSource;
   /**
    * A translation's mark (FB-LANGS design 3.2), on a file a translation made (class 1) or the tutor then saved from it
-   * in the editor (class 2), whenever captions are auto, so a translated row never shows the automatic captions'
-   * words. Left out for any other file, and when the marks can't be read.
+   * in the editor (class 2), whenever captions are on, auto or upload, so a translated row never shows the automatic
+   * captions' words. Left out for any other file, and when the marks can't be read.
    */
   readonly translation?: TranslationMarkBody;
 };
@@ -268,19 +268,23 @@ type JobRead = { readonly job: CaptionJobRecord | null; readonly autoCaptions: A
 // same function as the PUT's bound. canEdit is the caller's canManageAsset, read once already.
 // With captions auto, the list is followed by the newest job, the files' marks and then, from the
 // same data, the translation step (FB-LANGS C2), each in its own try. The step runs only once the job
-// and the marks have read, since the caption languages are built from both.
+// and the marks have read, since the caption languages are built from both. With captions upload, the
+// list is followed by the marks alone (the fact-check's upload-mode note, 12 Dec): a translation made
+// earlier keeps its Translated chip and reminder, as learners keep its translated label.
 async function captionPart(settings: MediaSettings, live: LiveVideoState | null, canEdit: boolean): Promise<CaptionPart> {
   if (settings.media.captions === "off" || live === null || live.status !== "ready" || live.currentRenderId === null) return NO_CAPTION_PART;
   const renderId = live.currentRenderId;
   const files = await listedFiles(live.assetId, renderId);
   if (files === null) return NO_CAPTION_PART;
   const shared = { captionLengthMs: live.edited ? null : captionBoundMs(live.durationMs), canChangeCaptions: canEdit };
-  if (settings.media.captions !== "auto") return { captions: files.map((file) => captionEntry(file, null)), ...shared, autoCaptions: null };
   const records = files.map((file) => file.record);
-  const job = await newestJob(live.assetId, canEdit, records);
   const held: readonly HeldFile[] = records.map(({ language, fileId }) => ({ language, fileId }));
+  const marked = (marks: ReadonlyMap<string, TranslationMark> | null): readonly CaptionEntry[] =>
+    files.map((file) => captionEntry(file, markOf(marks, file.record, held)));
+  if (settings.media.captions !== "auto") return { captions: marked(await marksOf(live.assetId, records)), ...shared, autoCaptions: null };
+  const job = await newestJob(live.assetId, canEdit, records);
   const marks = await marksOf(live.assetId, records);
-  const captions = files.map((file) => captionEntry(file, markOf(marks, file.record, held)));
+  const captions = marked(marks);
   const part: CaptionPart = { captions, ...shared, autoCaptions: job === null ? null : job.autoCaptions };
   if (job === null || marks === null) return part;
   const video: StepVideo = {
@@ -305,8 +309,9 @@ async function newestJob(assetId: string, canChangeCaptions: boolean, records: r
 }
 
 // The marks of the listed files (FB-LANGS design 3.2): one statement per read, none for an empty list,
-// whatever translation's switch says, in its own try. A damaged translation row costs the marks and the
-// caption languages, never the list, and is logged by the error's name alone. Null when the read fails.
+// whatever translation's switch says and under either captions setting, auto or upload, in its own try. A
+// damaged translation row costs the marks and the caption languages, never the list, and is logged by the
+// error's name alone. Null when the read fails.
 async function marksOf(assetId: string, records: readonly CaptionRecord[]): Promise<ReadonlyMap<string, TranslationMark> | null> {
   if (records.length === 0) return NO_MARKS;
   try {

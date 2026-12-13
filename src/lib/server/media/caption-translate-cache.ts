@@ -32,14 +32,25 @@ export const IN_FLIGHT_WORST_MS = SOURCE_READ_WORST_MS + START_WORST_MS;
  */
 export const IN_FLIGHT_LAPSE_MS = Math.ceil(IN_FLIGHT_WORST_MS / 60_000) * 60_000;
 
-/** The step's clock: the time now in milliseconds, and a wait. */
-export type StepClock = { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> };
+/**
+ * The step's clock: the time now in milliseconds, a wait, and a timer that calls its tick every so many milliseconds
+ * until the function it gives back stops it (the run renews its lease by it while a slow put runs: review finding K2).
+ */
+export type StepClock = {
+  readonly now: () => number;
+  readonly sleep: (ms: number) => Promise<void>;
+  readonly every: (ms: number, tick: () => void) => () => void;
+};
 
 type Mark = { readonly token: number; readonly until: number };
 
 const SYSTEM_CLOCK: StepClock = Object.freeze({
   now: () => Date.now(),
   sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  every: (ms: number, tick: () => void) => {
+    const timer = setInterval(tick, ms);
+    return () => clearInterval(timer);
+  },
 });
 
 let clock: StepClock = SYSTEM_CLOCK;

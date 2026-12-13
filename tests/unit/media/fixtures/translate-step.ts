@@ -7,6 +7,7 @@
 import { captionVtt, type CaptionCue } from "@/lib/media/caption-cues";
 import { TRANSLATE_BATCH_BYTES, translationBatches, type TranslationBatch } from "@/lib/media/caption-translation";
 import { captionKey } from "@/lib/media/keys";
+import type { StepClock } from "@/lib/server/media/caption-translate-cache";
 import { SOURCE_FILE } from "./caption-translation";
 import { TEST_MEDIA_CONFIG } from "./config";
 import { textReply } from "./reconcile";
@@ -93,6 +94,12 @@ export function gate(): { readonly until: Promise<void>; readonly open: () => vo
 /** What Translate was asked in each request: the body's three fields. */
 export const askedOf = (requests: readonly CapturedRequest[]): readonly unknown[] =>
   requests.filter((request) => request.hostname.startsWith("translate.")).map((request) => JSON.parse(request.body ?? "{}"));
+
+/**
+ * A step clock on which no time passes: it reads the time given, its waits end at once and its timers never fire, so
+ * a run's lease renewal (review finding K2) stays out of the timeline unless a test moves the time on itself.
+ */
+export const stillClock = (now: () => number): StepClock => ({ now, sleep: async () => undefined, every: () => () => undefined });
 
 /** Lets every pending promise and timer callback queued so far run. */
 export const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));

@@ -135,6 +135,8 @@ const STATEMENTS = Object.freeze({
   remove: CAPTION_SQL.remove,
   // FB-LANGS B8: the editor save's lineage UPDATE.
   carry: CAPTION_LINEAGE_SQL.carry,
+  // Review finding S1: every save ends a translation running into its language, last in its transaction.
+  endRunning: CAPTION_LINEAGE_SQL.endRunning,
   // Review finding RS-2: a Replace in the spoken language locks the caption settings and records spoken_removed.
   settings: CAPTION_SETTINGS_SQL.lock,
   removedFirst: CAPTION_SETTINGS_SQL.markRemovedFirst,
@@ -471,9 +473,10 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
     // Changed on purpose (review finding RS-2; design 3.6, fromSound): a Replace in the spoken language now also
     // records, after the upsert in the same transaction, that what its job made is gone, as a Remove does. This video
     // has no settings row, so the made-before reading goes in, by a statement that tests its job completed itself.
+    // Changed on purpose (review finding S1, 12 Dec): the save then ends any translation running into its language.
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
-      "BEGIN", "lock", "held", "save", "settings", "removedFirst", "COMMIT", `s3:DELETE test-delivery ${keyOf(OLD_CAPTION_FILE)}`,
+      "BEGIN", "lock", "held", "save", "settings", "removedFirst", "endRunning", "COMMIT", `s3:DELETE test-delivery ${keyOf(OLD_CAPTION_FILE)}`,
     ]);
     expect(callWith(world.client, STATEMENTS.removedFirst).params).toEqual([ASSET_ID, "en", '["en"]', "[]", owner.userId]);
     const [put, deleted] = world.requests;
@@ -491,7 +494,8 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/", () => {
   it("deletes nothing after a first save", async () => {
     const world = setUp({}, [PUT_DONE]);
     expect((await putCaption()).status).toBe(200);
-    expect(steps(world).slice(-5)).toEqual(["BEGIN", "lock", "held", "save", "COMMIT"]);
+    // Changed on purpose (review finding S1, 12 Dec): a first save also ends any translation running into its language.
+    expect(steps(world).slice(-6)).toEqual(["BEGIN", "lock", "held", "save", "endRunning", "COMMIT"]);
     expect(world.requests.map((request) => request.method)).toEqual(["PUT"]);
     expect(output.lines()).toEqual([]);
   });
@@ -694,7 +698,8 @@ describe("PUT /api/media/lessons/<lessonId>/captions/<language>/: the editor's r
     expect(await answerOf(response)).toEqual([200, NO_STORE, { language: "en", label: "English", cueCount: 2, leftOutAfterEnd: 0, leftOutNoLength: 0, revision: revisionOf(fileId) }]);
     expect(steps(world)).toEqual([
       "manageLesson", "limit", "live", "manageAsset", "find", "asset", `s3:PUT test-delivery ${keyOf(fileId)}`,
-      "BEGIN", "lock", "held", "save", "carry", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,
+      // Changed on purpose (review finding S1, 12 Dec): after the lineage, the save ends any translation running into its language.
+      "BEGIN", "lock", "held", "save", "carry", "endRunning", "COMMIT", `s3:DELETE test-delivery ${keyOf(CAPTION_FILE)}`,
     ]);
     expect(callWith(world.client, STATEMENTS.find).params).toEqual([ASSET_ID, "en"]);
     // SAVE's $5 is the new file's id: the expected one is compared in code under the lock, never sent.

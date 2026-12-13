@@ -1,12 +1,15 @@
 // A machine translation's run (FB-LANGS design 3.4, Run and Finish), after the answer that scheduled it: each
 // batch of caption lines goes to Amazon Translate once, under a lease the run refreshes before every call, retries
-// included, before the put and before the finish. Each refresh raises sent_chars to the batches sent so far, the
-// one about to go included, so a throttled re-send never counts its batch again and the last refresh writes
-// exactly the reservation. A refresh that finds no starting row means an untick, a Remove or a restart ended the
-// attempt: the run sends nothing more. Line i of a reply takes caption i's times exactly, a line over a caption's
-// limit is split inside them, and output past the file's caps stops the run at that batch. The cleaned file goes
-// under a new id, and the finish lists it or the object is deleted again. Logs hold fixed event names, the step and
-// an error's name only: never caption text, translated text or AWS's message, which can name the account.
+// included, before the put and before the finish, and also every 30 s while the put runs or a batch waits for a
+// limiter turn (LEASE_RENEW_MS), and again before a call whose turn came 5 s or more after the last refresh
+// (TURN_FRESH_MS). Each refresh raises sent_chars to the batches sent so far, the one about to go included, so a
+// throttled re-send never counts its batch again and the last refresh writes exactly the reservation. A refresh
+// that finds no starting row means an untick, a Remove, a tutor's save into the language or a restart ended the
+// attempt, or its video is no longer live, which ends it video_gone (review finding K1): the run sends nothing
+// more. Line i of a reply takes caption i's times exactly, a line over a caption's limit is split inside them, and
+// output past the file's caps stops the run at that batch. The cleaned file goes under a new id, and the finish
+// lists it or the object is deleted again. Logs hold fixed event names, the step and an error's name only: never
+// caption text, translated text or AWS's message, which can name the account.
 import { randomUUID } from "node:crypto";
 import { captionVtt, type CaptionCue } from "@/lib/media/caption-cues";
 import { deleteCaptionFile, putCaptionFile } from "@/lib/media/captions";
@@ -34,12 +37,27 @@ export type Runnable = { readonly translation: TranslationRecord; readonly prepa
 // calls in a one-second window.
 const translateLimiter = createRateLimiter(5, 1000, "media:translate");
 const TRANSLATE_KEY = "account";
-/** A limited turn waits its retry time, at most this many times, and then the run fails. */
-const LIMIT_WAITS = 10;
+/**
+ * A run waits for a limiter turn at most this long by the step's clock, and only then fails (review finding K3): a count
+ * of waits failed runs that had paid for their earlier batches whenever many ran at once.
+ */
+const LIMIT_WAIT_MS = 60_000;
 // A throttled call is not processed, so it is sent again (I), at most this many times, after 1 s, 2 s and 4 s.
 const THROTTLE_RETRIES = 3;
 const THROTTLE_WAIT_MS = 1_000;
 const THROTTLED: readonly string[] = ["TooManyRequestsException", "ThrottlingException"];
+/**
+ * While the finished file's put runs (review finding K2: a put can take 99 s, 3 attempts of a 3 s connection and a 30 s
+ * idle socket, s3-client.ts) or a batch waits for a limiter turn (K3), the lease is renewed this often, a third of its
+ * 90 seconds.
+ */
+export const LEASE_RENEW_MS = 30_000;
+/**
+ * A turn that comes this long or more after the lease's last refresh refreshes it once more before its call (review
+ * findings H1 and R1): an untick, a Remove, a save or a replaced video that ended the attempt during the wait then
+ * stops the run before it sends, as when 10 waits of at most a second bounded the wait. A shorter wait adds nothing.
+ */
+const TURN_FRESH_MS = 5_000;
 const ENDED = Symbol("ended");
 const MOVED: TranslationFinish = Object.freeze({ kind: "moved" });
 
@@ -62,13 +80,24 @@ async function refused(translation: TranslationRecord, code: TranslationError, r
   return ENDED;
 }
 
-// One limiter turn, waiting a limited turn's retry time at most LIMIT_WAITS times; false when no turn came.
-async function limiterTurn(): Promise<boolean> {
-  for (let waits = 0; ; waits += 1) {
+// One limiter turn, waiting each limited turn's retry time for at most LIMIT_WAIT_MS by the step's clock, with the lease
+// renewed with `sent` every LEASE_RENEW_MS meanwhile (K3) and once more before a turn that came TURN_FRESH_MS or more
+// after the last refresh (H1, R1): "turn" when one came, "limited" when none came in time, or ENDED when a refresh
+// found the attempt ended, so nothing more is sent.
+async function limiterTurn(id: string, sent: number): Promise<"turn" | "limited" | Ended> {
+  const clock = stepClock();
+  const started = clock.now();
+  let renewed = started;
+  for (;;) {
     const { limited, retryAfterMs } = await translateLimiter.check(TRANSLATE_KEY);
-    if (!limited) return true;
-    if (waits === LIMIT_WAITS) return false;
-    await stepClock().sleep(retryAfterMs);
+    const now = clock.now();
+    if (!limited) return now - renewed < TURN_FRESH_MS || (await refreshLease(id, sent)) ? "turn" : ENDED;
+    if (now - started >= LIMIT_WAIT_MS) return "limited";
+    if (now - renewed >= LEASE_RENEW_MS) {
+      if (!(await refreshLease(id, sent))) return ENDED;
+      renewed = now;
+    }
+    await clock.sleep(retryAfterMs);
   }
 }
 
@@ -77,7 +106,9 @@ async function limiterTurn(): Promise<boolean> {
 async function sentBatch(client: TranslateSender, translation: TranslationRecord, batch: TranslationBatch, sent: number): Promise<string | Ended> {
   for (let retry = 0; ; retry += 1) {
     if (!(await refreshLease(translation.id, sent))) return ENDED;
-    if (!(await limiterTurn())) {
+    const turn = await limiterTurn(translation.id, sent);
+    if (turn === ENDED) return ENDED;
+    if (turn === "limited") {
       log("media_translate_failed", { step: "translate_limit" });
       await failTranslation(translation.id, "translate_failed");
       return ENDED;
@@ -137,6 +168,20 @@ async function finished(translation: TranslationRecord, fileId: string, cueCount
   }
 }
 
+// The work, with the lease renewed every LEASE_RENEW_MS by the step's clock meanwhile and the timer cleared once it is
+// done, whatever it did (K2). A renewal that fails is logged by the error's name alone; one that finds the attempt ended
+// changes nothing here, since the refresh before the finish finds that too.
+async function whileRenewing<T>({ id, charCount }: TranslationRecord, work: () => Promise<T>): Promise<T> {
+  const stop = stepClock().every(LEASE_RENEW_MS, () => {
+    void refreshLease(id, charCount).catch((error: unknown) => log("media_translate_failed", { step: "renew_lease", error: errorNameOf(error) }));
+  });
+  try {
+    return await work();
+  } finally {
+    stop();
+  }
+}
+
 // The cleaned file under a new id, then the finish; the object a finish didn't list goes, and so does the file a
 // Translate again replaced, after the commit.
 async function stored(cfg: MediaConfig, s3: S3Sender, translation: TranslationRecord, vtt: string, cueCount: number): Promise<void> {
@@ -145,7 +190,7 @@ async function stored(cfg: MediaConfig, s3: S3Sender, translation: TranslationRe
   // A new id for every file, made here.
   const fileId = randomUUID();
   try {
-    await putCaptionFile(cfg, s3, assetId, fileId, vtt);
+    await whileRenewing(translation, () => putCaptionFile(cfg, s3, assetId, fileId, vtt));
   } catch (error) {
     log("media_translate_failed", { step: "put_caption", error: errorNameOf(error) });
     await failTranslation(id, "store_failed");

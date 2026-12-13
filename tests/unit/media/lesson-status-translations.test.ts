@@ -1,8 +1,9 @@
 // GET /api/media/lessons/<lessonId>/ with caption translation (FB-LANGS C2, design 3.6). Once the caption part's rows
 // are read, the translation step decides from the same data, before the answer, and schedules what it decided with
 // after(); the part then shows what the step does next, as captionLanguages, only while translation is on. Each
-// translated file carries its mark whenever captions are auto, whatever translation's switch says. No answer waits
-// for S3 or a locked transaction, and a damaged settings or translation row costs only the new part, never the list.
+// translated file carries its mark whenever captions are on, auto or upload, whatever translation's switch says. No
+// answer waits for S3 or a locked transaction, and a damaged settings or translation row costs only the new part, never
+// the list.
 // The read's own statements run against a scripted pool; the step's records are stand-ins (their own tests and
 // caption-translate-step.test.ts pin them), each writing its step on the timeline; the real clients.ts gets made-up
 // credentials and a scripted handler, so nothing can reach AWS. RS-1's test runs the real job step, job read and
@@ -33,7 +34,9 @@ jest.mock("@/lib/server/media/caption-translations", () => ({
 import { after } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { GET } from "@/app/api/media/lessons/[lessonId]/route";
+import { emptyCaptionsArea, stepCaptionsArea, type AreaRead } from "@/lib/captions/captions-area";
 import { readsTooLong, translatePress, type TranslateButton } from "@/lib/captions/captions-area-languages";
+import { captionsAreaView } from "@/lib/captions/captions-area-view";
 import type { StaticCredentials } from "@/lib/media/client-options";
 import { captionKey } from "@/lib/media/keys";
 import type { MediaConfig, MediaEnv } from "@/lib/media/types";
@@ -62,7 +65,7 @@ import { TEST_CREDENTIALS, isolateAwsEnvironment, type CannedResponse, type Capt
 import { restoreSettingsVariables, useSettingsInProcessEnv } from "./fixtures/settings";
 import { CAPTION_JOB_SQL, READY } from "./fixtures/transcribe";
 import { SOURCE_TEXT } from "./fixtures/translate";
-import { awsScript, gate, settle, SOURCE_CHARS, sourceReply, type AwsScript } from "./fixtures/translate-step";
+import { awsScript, gate, settle, SOURCE_CHARS, sourceReply, stillClock, type AwsScript } from "./fixtures/translate-step";
 
 const mockClientOptions: { current: { credentials?: StaticCredentials; requestHandler?: CapturingHandler["handler"] } } = { current: {} };
 jest.mock("@/lib/media/s3-client", () => {
@@ -115,6 +118,11 @@ const LIVE_KEYS = [
 ];
 const ENTRY_KEYS = ["language", "label", "cueCount", "updatedAt", "revision", "source"];
 const MACHINE_MARK = { from: "en", machine: true, stale: false };
+// The area's words for a row (the approved mocks' A2, A8 c, C5 a and L3 a), written out, never read from the modules under test.
+const NUDGE = "Made from the video's sound, so names and terms can be wrong. Check them in the editor.";
+const REMINDER = "Translated by machine from the English captions, so names and terms can be wrong. Check them in the editor.";
+const FIRST = "Learners who open the lesson from now on won't see them.";
+const NOT_AGAIN = "Automatic captions won't be made for this video again.";
 
 const wire = (state: string, due: boolean, canTryAgain = false, noTries = false) => ({ language: "es", state, due, canTryAgain, noTries });
 const TRANSLATING = wire("translating", true);
@@ -224,7 +232,7 @@ beforeEach(() => {
   scripts = [];
   resetPool();
   resetTranslateCacheForTests();
-  useStepClockForTests({ now: () => now, sleep: async () => undefined });
+  useStepClockForTests(stillClock(() => now));
   (getServerSession as jest.Mock).mockReset();
   signIn(owner);
   useSettingsInProcessEnv(TRANSLATION_ON);
@@ -255,13 +263,38 @@ describe("translation off: the answer is today's, and a translated file keeps it
     expect(after).not.toHaveBeenCalled();
   });
 
-  it("reads no marks with captions upload, and lists the files as today", async () => {
+  // Changed on purpose (the staged review's fact-check, 12 Dec): with captions upload this read sent no marks, so a
+  // machine translation reached the tutor as "Automatic", with the nudge that it was made from the video's sound and
+  // A8 c's Remove sentence, none of it true of a translation, while learners see it as translated (the owner's decision
+  // of 12 Dec). The marks are now read under any captions setting but off, as the playback session reads them; still no
+  // job read, no step and no caption languages.
+  it("reads the marks with captions upload too, so a translated file keeps its mark, and reads nothing more", async () => {
     useSettingsInProcessEnv({ MEDIA_CAPTIONS: "upload", MEDIA_CAPTION_TRANSLATE: undefined });
     const run = setUp({ captions: [ENGLISH_ROW, SPANISH_ROW], marks: [MARK_ROW] });
     const live = await liveOf();
-    expect(live.captions?.map((file) => Object.keys(file))).toEqual([ENTRY_KEYS, ENTRY_KEYS]);
+    expect(live.captions?.map((file) => Object.keys(file))).toEqual([ENTRY_KEYS, [...ENTRY_KEYS, "translation"]]);
+    expect(live.captions?.[1].translation).toEqual(MACHINE_MARK);
     expect([live.autoCaptions, live.captionLanguages]).toEqual([null, undefined]);
-    expect(run.timeline).toEqual(["COURSE", "LIMIT", "STATE", "MANAGE_ASSET", "CAPTIONS"]);
+    expect(run.timeline).toEqual(["COURSE", "LIMIT", "STATE", "MANAGE_ASSET", "CAPTIONS", "MARKS"]);
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  // The answer through the browser's reader (D2) and the area's rules and view (D3, D4), as the tutor's page reads it: the
+  // translation keeps its Translated chip and reminder, and its Remove question stops after its first sentence, as while
+  // the switch is off (U1), while the automatic English keeps its own chip, nudge and A8 c's sentence.
+  it("draws a translated row under captions upload with its Translated chip and reminder, and Remove's first sentence alone", async () => {
+    useSettingsInProcessEnv({ MEDIA_CAPTIONS: "upload", MEDIA_CAPTION_TRANSLATE: undefined });
+    setUp({ captions: [ENGLISH_ROW, SPANISH_ROW], marks: [MARK_ROW] });
+    const live = await readLive();
+    const read: AreaRead = {
+      assetId: live.assetId, captions: live.captions, canChangeCaptions: live.canChangeCaptions, autoCaptions: live.autoCaptions,
+      captionLengthMs: live.captionLengthMs, durationMs: live.durationMs, versionBeingMade: false, sentAt: now,
+    };
+    const view = captionsAreaView(stepCaptionsArea(emptyCaptionsArea(), { type: "read", read }).state, now);
+    const rows = "rows" in view ? view.rows : [];
+    expect(rows.map(({ language, chip, nudge, question }) => [language, chip, nudge, question.message])).toEqual([
+      ["en", "Automatic", NUDGE, `${FIRST} ${NOT_AGAIN}`], ["es", "Translated", REMINDER, FIRST],
+    ]);
   });
 });
 

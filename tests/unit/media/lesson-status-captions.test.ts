@@ -64,6 +64,10 @@ afterEach(() => jest.restoreAllMocks());
 
 const NO_STORE = "private, no-store";
 const READ_ONLY = [SQL.lessonCourse, SQL.limit, "STATE"];
+// Changed on purpose (the staged review's fact-check, 12 Dec): with captions upload, these tests' setting, a read that lists
+// files now reads their translations' marks right after the list, as with captions auto, so a machine translation keeps its
+// Translated chip (lesson-status-translations.test.ts). Each pin that ends in ...LISTED gained the MARKS step for this alone.
+const LISTED = ["CAPTIONS", "MARKS"];
 const ENTRY_KEYS = ["language", "label", "cueCount", "updatedAt", "revision", "source"];
 // The furthest a live video reaches when its length isn't stored: (14,400 s, the highest cap,
 // + 1 s of clip margin) x 1000 + 500 ms of slack, as the PUT cuts an upload at.
@@ -117,7 +121,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       autoCaptions: null,
     });
     expect(live?.captions?.map((entry) => Object.keys(entry))).toEqual([ENTRY_KEYS, ENTRY_KEYS]);
-    expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+    expect(routeSteps(run)).toEqual([...READ_ONLY, ...LISTED]);
     expect(paramsOf(run, CAPTIONS)).toEqual([LIVE_ASSET]);
     expect(run.requests).toEqual([]);
     // A list that works logs nothing: the uploads provider reads this every 5 seconds.
@@ -173,7 +177,7 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
   it("asks once, about the live video, before the caption list", async () => {
     const run = withState(settled());
     expect((await get()).status).toBe(200);
-    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", "CAPTIONS"]);
+    expect(allSteps(run)).toEqual([...READ_ONLY, "MANAGE_ASSET", ...LISTED]);
     expect(paramsOf(run, MANAGE_ASSET)).toEqual([LIVE_ASSET]);
   });
 
@@ -208,11 +212,11 @@ describe("GET /api/media/lessons/<lessonId>/: the live video's captions (5.2s)",
       assetId: ASSET_ID, durationMs: 180_041, captions: [entryFor(RENDER_ID)], captionLengthMs: 180_041, canChangeCaptions: true,
     });
     const steps = routeSteps(run);
-    expect([steps.filter((step) => step === "CAPTIONS").length, steps.slice(-3)]).toEqual([1, ["COMMIT", "STATE", "CAPTIONS"]]);
+    expect([steps.filter((step) => step === "CAPTIONS").length, steps.slice(-4)]).toEqual([1, ["COMMIT", "STATE", ...LISTED]]);
     expect(paramsOf(run, CAPTIONS)).toEqual([ASSET_ID]);
     // The permission read comes once too, before the list, about the video this read made live, not the one it replaced.
     const all = allSteps(run);
-    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-4)]).toEqual([1, ["COMMIT", "STATE", "MANAGE_ASSET", "CAPTIONS"]]);
+    expect([all.filter((step) => step === "MANAGE_ASSET").length, all.slice(-5)]).toEqual([1, ["COMMIT", "STATE", "MANAGE_ASSET", ...LISTED]]);
     expect(paramsOf(run, MANAGE_ASSET)).toEqual([ASSET_ID]);
   });
 
@@ -310,7 +314,7 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
     expect(live).toMatchObject({
       durationMs: NEW_LENGTH, newVersion: null, captions: [entryFor(RENDER_ID)], captionLengthMs: null, canChangeCaptions: true,
     });
-    expect(routeSteps(run).slice(-3)).toEqual(["COMMIT", "STATE", "CAPTIONS"]);
+    expect(routeSteps(run).slice(-4)).toEqual(["COMMIT", "STATE", ...LISTED]);
   });
 
   it("is read by the uploads provider after an edit goes live: the list, and no length", async () => {
@@ -334,7 +338,7 @@ describe("GET /api/media/lessons/<lessonId>/: an edited live video's captions (5
     const run = withState(newVersionRow({ live_current_kind: kind, live_render_claimable: false }));
     const live = await liveOf(await get());
     expect(live).toMatchObject({ newVersion: { renderStatus: "submitted" }, captions: [entryFor(OTHER_RENDER_ID)], captionLengthMs: length });
-    expect(routeSteps(run)).toEqual([...READ_ONLY, "CAPTIONS"]);
+    expect(routeSteps(run)).toEqual([...READ_ONLY, ...LISTED]);
   });
 
   // The browser's reader on the route's real answer while an edit renders (plan task E2d): the new version beside the

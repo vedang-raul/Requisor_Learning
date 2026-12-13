@@ -7,8 +7,9 @@
 // (5303, 2), so caption files, settings and translations keep one lock order. Each attempt reserves its
 // characters (char_count) against the day's 500,000; sent_chars, raised before each call, is what it may
 // have been billed for, and an attempt that ends without completing keeps only that. A run holds a 90-second
-// lease (checked_at); one whose lease ran out has stopped, and is ended by a compare-and-set on that lease,
-// then restarted, put back on due, or only ended. error_code holds only TRANSLATION_ERRORS, never AWS's text.
+// lease (checked_at), refreshed only while its video is a lesson's live video (else it ends video_gone); one
+// whose lease ran out has stopped, and is ended by a compare-and-set on that lease, then restarted, put back
+// on due, or only ended. error_code holds only TRANSLATION_ERRORS, never AWS's text.
 // Nothing here logs. A language's starting attempt is always its newest: createTranslation inserts a row only
 // while none is starting (step 6 comes before too long's insert), and the one-starting index holds it.
 import { randomUUID } from "node:crypto";
@@ -47,7 +48,10 @@ export const NO_TRY_AGAIN_ERRORS: readonly TranslationError[] = Object.freeze(["
 export const TRANSLATIONS_PER_LANGUAGE_PER_DAY = 3;
 /** At most this many characters reserved in any 24 hours, counted in this database (risk 7). */
 export const TRANSLATION_CHARS_PER_DAY = 500_000;
-/** A run refreshes its lease before every call, the put and the finish; one this long unrefreshed has stopped. */
+/**
+ * A run refreshes its lease before every call, the put and the finish, and also every 30 s while the put runs or a
+ * batch waits for a limiter turn (caption-translate-run.ts's LEASE_RENEW_MS); one this long unrefreshed has stopped.
+ */
 export const TRANSLATION_LEASE_MS = 90_000;
 
 /** A media_caption_translations row as the app reads it, with the lease flag the database's clock works out. */
@@ -188,10 +192,23 @@ const LATEST_SQL = `SELECT DISTINCT ON (t.language) ${ATTEMPT_COLUMNS},
   FROM media_caption_translations t WHERE t.asset_id = $1 ORDER BY t.language, t.created_at DESC, t.id DESC`;
 const FROM_SOURCE_SQL = `SELECT DISTINCT ON (t.language) ${ATTEMPT_COLUMNS}
   FROM media_caption_translations t WHERE t.asset_id = $1 AND t.source_file_id = $2 ORDER BY t.language, t.created_at DESC, t.id DESC`;
+// Review finding K1: the attempt's video is still a lesson's video, by a looser form of getLiveMedia's test (review
+// finding R2): a lesson_media row names it and it is ready and not deleted, with no check of the lesson, the course,
+// the university or the render, so a run on a video the app still shows is never ended. Replacing a lecture video only
+// detaches the old one (go-live.ts: it stays ready), and a course save that drops the lesson deletes its lesson_media
+// row, so the row is what tells; its unique asset_id serves the read. Not covered: a row a course save left behind
+// for a deleted lesson (lesson-uploads.ts's C34) still counts, so a run on that video is not stopped.
+const LIVE_VIDEO = `EXISTS (SELECT 1 FROM lesson_media m JOIN media_assets a ON a.id = m.asset_id
+    WHERE m.asset_id = media_caption_translations.asset_id AND a.status = 'ready' AND a.deleted_at IS NULL)`;
 // GREATEST: a retry's refresh writes the same total and moves the lease alone, and no refresh ever lowers
-// what was counted. Never past char_count, the batches' sum, which the last batch's refresh reaches.
+// what was counted. Never past char_count, the batches' sum, which the last batch's refresh reaches. Only
+// while the video is live (K1), so a run on a replaced or detached video sends nothing more.
 const REFRESH_SQL = `UPDATE media_caption_translations SET checked_at = NOW(), sent_chars = GREATEST(sent_chars, $2)
-  WHERE id = $1 AND status = 'starting' AND $2 <= char_count RETURNING id`;
+  WHERE id = $1 AND status = 'starting' AND $2 <= char_count AND ${LIVE_VIDEO} RETURNING id`;
+// A refresh that found no row because the video is no longer live (K1) ends the attempt video_gone, as the finish
+// would, keeping only what it sent. An attempt that already ended stays as it is.
+const GONE_SQL = `UPDATE media_caption_translations SET status = 'failed', error_code = 'video_gone', ${LOWERED}
+  WHERE id = $1 AND status = 'starting' AND NOT ${LIVE_VIDEO} RETURNING id`;
 const FAIL_SQL = `UPDATE media_caption_translations SET status = 'failed', error_code = $2, ${LOWERED} WHERE id = $1 AND status = 'starting' RETURNING id`;
 // Read before any lock, so the transaction can lock the asset's row first; an attempt's asset never changes.
 const ATTEMPT_ASSET_SQL = "SELECT asset_id FROM media_caption_translations WHERE id = $1";
@@ -576,15 +593,18 @@ export async function daySum(client: QueryClient = db): Promise<number> {
 
 /**
  * Refreshes a running attempt's lease and raises sent_chars to the batches sent so far, the one about to go
- * included (design 3.4, Run): only while it is starting, never past char_count, and never lowered. True when
- * it moved; false once the attempt ended (unticked, removed, or restarted after a lost lease), so the run
- * sends nothing more.
+ * included (design 3.4, Run): only while it is starting and its video is still a lesson's live video, never
+ * past char_count, and never lowered. True when it moved; false once the attempt ended (unticked, removed,
+ * saved over, or restarted after a lost lease), so the run sends nothing more. A video no longer live (replaced
+ * or detached: review finding K1) ends the attempt here, failed video_gone, its reservation lowered to what it sent.
  */
 export async function refreshLease(id: string, sentChars: number, client: QueryClient = db): Promise<boolean> {
   checkClient(client);
   const attempt = uuidOf("id", id);
   const { rows } = await client.query(REFRESH_SQL, [attempt, wholeCount("sentChars", sentChars)]);
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+  await client.query(GONE_SQL, [attempt]);
+  return false;
 }
 
 /**
