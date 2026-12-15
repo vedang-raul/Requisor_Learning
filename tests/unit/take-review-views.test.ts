@@ -16,6 +16,7 @@ import type { Edit } from "@/lib/video/edit-cuts";
 import { EDITOR_WORDS } from "@/lib/video/editor-words";
 import { openTakeTrim, takeTrimFrame } from "@/lib/video/take-trim-frame";
 import { moveTrim } from "@/lib/video/trim-input";
+import { trimsAcross, widerThanRoom } from "./video/fixtures/held-room";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -50,10 +51,21 @@ const TICKS = ["absolute top-0", "absolute top-0 -translate-x-1/2", "absolute to
 const BOX = "rounded-xl border border-border bg-white px-4 py-3.5";
 /** Play the edit and Reset's row (the mock's row mt-12), and the length line under it (t-xs c-500 mt-8). */
 const BUTTONS = "mt-3 flex flex-wrap items-center gap-2";
-// Changed on purpose by TK's fix (the wiring review of 11 Dec): the length line's row is always drawn, a text-xs line
-// high (min-h-4) while it is empty, so the first trim, a time typed and committed by the blur of a click on Use this take,
-// changes only its text and never moves the button 24 px down under that click (D9). It was drawn only once trimmed.
-const LENGTH = "mt-2 min-h-4 text-xs text-zinc-500";
+// Changed on purpose by TK's fix (the wiring review of 11 Dec): the length line's row is always drawn, so the first
+// trim, a time typed and committed by the blur of a click on Use this take, changes only its text and never moves the
+// button 24 px down under that click (D9). It was drawn only once trimmed. Changed on purpose again by the D9 fix of
+// 14 Dec (board row TK-L7, check 7 of the browser checks that day): the row's one-line min-h-4 let a line that wraps
+// under Larger text at phone widths add a line on the first trim, moving the button 19 px. The row now holds the room
+// of the take's widest length line instead (heldLine): one grid cell, as tall as that line is at the window's width
+// and text size, the line over the room once there is one. Changed on purpose by TKFIX-5 (15 Dec): the row sets the
+// tabular digits for both cells; they were on the room alone.
+const LENGTH = "grid tabular-nums mt-2 text-xs text-zinc-500";
+/** A held row's room: invisible, hidden from screen readers, in the row's one cell, its digits the row's. */
+const ROOM = "invisible col-start-1 row-start-1";
+/** The line over its room, in the same cell. */
+const OVER_ROOM = "col-start-1 row-start-1";
+/** The mock's take's length line's room: both times its length, the widest a trim of it can show. */
+const ROOM_TEXT = "Edit runs 12:41 of the original 12:41";
 /**
  * Play the edit, the mock's btn-sm btn-dark: the editor's dark button at the small size. Off by aria-disabled, as the
  * trim's nudges are (the review of 11 Dec), so a press that turns it off keeps its focus; disabled dims it too while
@@ -86,8 +98,21 @@ const one = (found: readonly ReactElement[]): ReactElement => {
 };
 const ofType = (tree: ReactElement, type: unknown): readonly ReactElement[] => elementsOf(tree).filter((element) => element.type === type);
 const withRole = (tree: ReactElement, role: string): readonly ReactElement[] => elementsOf(tree).filter((element) => propsOf(element).role === role);
-/** The markup's text, tags left out, so lines split across elements read as they show. */
-const visibleText = (tree: ReactElement): string => renderToStaticMarkup(tree).replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+/** A held row's room in the markup, which shows nothing (it is invisible) and says nothing (it is aria-hidden). */
+const HIDDEN_ROOM = /<span aria-hidden="true" class="invisible [^"]*">[^<]*<\/span>/g;
+/**
+ * The markup's text, tags left out, so lines split across elements read as they show. Changed on purpose by the D9 fix
+ * of 14 Dec: a held row's room is left out, as it neither shows nor reads.
+ */
+const visibleText = (tree: ReactElement): string =>
+  renderToStaticMarkup(tree).replace(HIDDEN_ROOM, " ").replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+/** A held row's cells: its room, then the line over it once there is one; each its tag, class, aria-hidden, text. */
+const cellsOf = (row: ReactElement): readonly unknown[] => kidsOf(row).map((cell) => [cell.type, classOf(cell), propsOf(cell)["aria-hidden"], textIn(cell)]);
+/** The fieldset's last row: the length line's. */
+const lengthRowIn = (tree: ReactElement): ReactElement => {
+  const kids = flatKids(one(ofType(tree, "fieldset")));
+  return kids[kids.length - 1];
+};
 /** The one element whose own text is exactly this, a button or a line: the innermost that reads it. */
 function reading(tree: ReactElement, text: string): ReactElement {
   const found = elementsOf(tree).filter((element) => textIn(element) === text)
@@ -181,8 +206,10 @@ describe("R1's take and its trim, drawn", () => {
     const ids = ofType(tree, "input").map((input) => String(propsOf(input).id));
     expect([ids.length, new Set(ids).size, ids.map((id) => markup.split(`id="${id}"`).length - 1)]).toEqual([2, 2, [1, 1]]);
     // Nothing trimmed: Play the edit on, which plays the whole take; Reset off, with no handler; no length line.
+    // Changed on purpose by the D9 fix of 14 Dec: the markup holds the line's room, which neither shows nor reads, so
+    // no line is read from what shows (it was read from the markup).
     expect(buttonsOf(tree)).toEqual([["button", undefined, "function"], ["Button", true, "undefined"]]);
-    expect(markup).not.toContain("Edit runs");
+    expect(visibleText(tree)).not.toContain("Edit runs");
   });
 
   it("R2 as the mock draws it: trimmed to 0:04 and 12:31, the kept piece between the handles, Reset on and the length line", () => {
@@ -194,35 +221,118 @@ describe("R1's take and its trim, drawn", () => {
     expect([propsOf(boxOf(tree, EDITOR_WORDS.startAt)).value, propsOf(boxOf(tree, EDITOR_WORDS.endAt)).value]).toEqual(["0:04.0", "12:31.0"]);
     expect(buttonsOf(tree)).toEqual([["button", undefined, "function"], ["Button", undefined, "function"]]);
     // Inside the fieldset, after the two rows: Play the edit and Reset, then "Edit runs 12:27 of the original 12:41".
+    // Changed on purpose by the D9 fix of 14 Dec: the line is the row's second cell, over the row's room.
     const group = one(ofType(tree, "fieldset"));
     const [buttons, length] = flatKids(group).slice(-2);
-    expect([flatKids(group).length, classOf(buttons), kidsOf(buttons).map(textIn), length.type, classOf(length), textIn(length)])
-      .toEqual([6, BUTTONS, [EDITOR_WORDS.playEdit, TAKE_TRIM.reset], "p", LENGTH, "Edit runs 12:27 of the original 12:41"]);
-    // Changed on purpose by TK's fix: R1, with nothing trimmed, has the length line's row too, empty, so it ends the
-    // fieldset as R2's line does (it was the buttons' row, the line added under it once trimmed).
+    expect([flatKids(group).length, classOf(buttons), kidsOf(buttons).map(textIn), length.type, classOf(length), cellsOf(length)[1]])
+      .toEqual([6, BUTTONS, [EDITOR_WORDS.playEdit, TAKE_TRIM.reset], "p", LENGTH, ["span", OVER_ROOM, undefined, "Edit runs 12:27 of the original 12:41"]]);
+    // Changed on purpose by TK's fix: R1, with nothing trimmed, has the length line's row too, so it ends the fieldset
+    // as R2's line does (it was the buttons' row, the line added under it once trimmed). Changed on purpose again by
+    // the D9 fix of 14 Dec: that row holds its room alone (it was empty).
     const r1Group = one(ofType(view(), "fieldset"));
     expect(flatKids(r1Group).map((kid) => classOf(kid)).slice(-2)).toEqual([BUTTONS, LENGTH]);
-    expect(textIn(flatKids(r1Group)[5])).toBe("");
+    expect(cellsOf(flatKids(r1Group)[5])).toEqual([["span", ROOM, "true", ROOM_TEXT]]);
     expect(visibleText(tree)).toContain(`${EDITOR_WORDS.setEndHere} ${EDITOR_WORDS.playEdit} ${TAKE_TRIM.reset} Edit runs 12:27 of the original 12:41 Put it in your lesson`);
   });
 
   // TK's fix (the wiring review of 11 Dec): the mousedown of a click on Use this take blurs a typed time, which commits
   // the first trim before the mouseup (D9). Had that added a row above the put box, the button would move 24 px down
   // under the pointer and the click would press nothing; the row is held, so only its text changes.
+  // Changed on purpose by the D9 fix of 14 Dec: the row holds the same room whole and trimmed, the line over it once
+  // trimmed (the row was empty while whole, and held the line alone once trimmed).
   it("the length line's row has the same element, class and place in the fieldset whether the trim is whole or touched", () => {
     const rowOf = (edit: Edit) => {
       const kids = flatKids(one(ofType(view(edit, R2_AT), "fieldset")));
       const last = kids[kids.length - 1];
-      return { count: kids.length, type: last.type, className: classOf(last), text: textIn(last) };
+      return { count: kids.length, type: last.type, className: classOf(last), cells: cellsOf(last) };
     };
     const started = moveTrim(opened(), "start", 4);
+    const room = ["span", ROOM, "true", ROOM_TEXT];
     expect([rowOf(opened()), rowOf(started), rowOf(trimmed())]).toEqual([
-      { count: 6, type: "p", className: LENGTH, text: "" },
-      { count: 6, type: "p", className: LENGTH, text: "Edit runs 12:37 of the original 12:41" },
-      { count: 6, type: "p", className: LENGTH, text: "Edit runs 12:27 of the original 12:41" },
+      { count: 6, type: "p", className: LENGTH, cells: [room] },
+      { count: 6, type: "p", className: LENGTH, cells: [room, ["span", OVER_ROOM, undefined, "Edit runs 12:37 of the original 12:41"]] },
+      { count: 6, type: "p", className: LENGTH, cells: [room, ["span", OVER_ROOM, undefined, "Edit runs 12:27 of the original 12:41"]] },
     ]);
-    // Empty, it reads as nothing, to the eye and to a screen reader.
-    expect(renderToStaticMarkup(view())).toContain(`<p class="${LENGTH}"></p></fieldset>`);
+    // Whole, it holds its room alone, which reads as nothing, to the eye and to a screen reader: the row itself is
+    // aria-hidden while it holds no line (review TKFIX-3 of 14 Dec).
+    expect(renderToStaticMarkup(view())).toContain(`<p aria-hidden="true" class="${LENGTH}"><span aria-hidden="true" class="${ROOM}">${ROOM_TEXT}</span></p></fieldset>`);
+  });
+
+  // The D9 fix of 14 Dec (board row TK-L7; check 7 of the browser checks that day): a one-line reserve, min-h-4, held
+  // the row for a line that fits on one line. Under Larger text at 360 px, the line of a take over an hour ("Edit runs
+  // 1:02:27 of the original 1:02:41") needs two, and at 320 px so does a short take's; the first trim then added a
+  // line, and Use this take moved 19 px. The row now holds the take's widest length line itself, so it is as tall as
+  // that line is at any width and text size, before the first trim as after it.
+  it("the length row holds the room of the take's widest length line, not a fixed height, from before the first trim; the room neither shows nor reads", () => {
+    const hourLong = openTakeTrim(3761, 14_400);
+    const tenSeconds = openTakeTrim(10, CAP);
+    if (hourLong === null || tenSeconds === null) throw new Error("no trim for the takes");
+    const rooms = [
+      [opened(), ROOM_TEXT], [hourLong, "Edit runs 1:02:41 of the original 1:02:41"], [tenSeconds, "Edit runs 0:10 of the original 0:10"],
+    ] as const;
+    for (const [edit, room] of rooms) {
+      const row = lengthRowIn(view(edit, 0));
+      // No height of its own, which would hold one line, or two, whatever the line needs here: the room is the reserve.
+      expect(classOf(row).split(" ").filter((name) => /^(min-|max-)?h-/.test(name))).toEqual([]);
+      // Before the first trim: the room alone, invisible (visibility: hidden) and aria-hidden, its digits the row's.
+      expect(cellsOf(row)).toEqual([["span", ROOM, "true", room]]);
+      // Holding only its room, the row itself is hidden from screen readers too: no empty paragraph (review TKFIX-3).
+      expect(propsOf(row)["aria-hidden"]).toBe("true");
+    }
+    // After the first trim: the same room, the line over it in the same cell, so the cell is as tall as the taller.
+    const trimmedRow = lengthRowIn(view(moveTrim(hourLong, "start", 4), 0));
+    expect(cellsOf(trimmedRow)).toEqual([
+      ["span", ROOM, "true", "Edit runs 1:02:41 of the original 1:02:41"], ["span", OVER_ROOM, undefined, "Edit runs 1:02:37 of the original 1:02:41"],
+    ]);
+    // Once the line shows, the row reads as the line.
+    expect(propsOf(trimmedRow)["aria-hidden"]).toBeUndefined();
+    expect(visibleText(view(hourLong, 0))).not.toContain("Edit runs");
+  });
+
+  // TKFIX-5, measured in Chrome and Edge on 15 Dec: in Inter, tabular figures change more than the digits, so a room
+  // set in them alone wrapped later than the plain line over it at some phone widths (the trim mock's R2 line, 360 px
+  // with Larger text), and the first trim grew its row by a line. Set on the row, the same digits reach both cells.
+  it("sets the room and the line it holds in the same digits: tabular on the row, on neither cell alone", () => {
+    const numsOf = (element: ReactElement): readonly string[] => classOf(element).split(" ").filter((name) => name.endsWith("-nums"));
+    const whole = lengthRowIn(view(opened(), 0));
+    const trimmedRow = lengthRowIn(view(trimmed(), R2_AT));
+    expect([numsOf(whole), numsOf(trimmedRow)]).toEqual([["tabular-nums"], ["tabular-nums"]]);
+    expect([kidsOf(whole).length, kidsOf(trimmedRow).length]).toEqual([1, 2]);
+    expect([...kidsOf(whole), ...kidsOf(trimmedRow)].flatMap(numsOf)).toEqual([]);
+  });
+
+  // The room never needs fewer lines than the line it holds: every trim's line has the room's words, and none of its
+  // times has a digit or a colon the room's lacks (held-room.ts), while both cells take the row's tabular digits, all
+  // one width. Wherever the line breaks, so the room breaks no later, at every width and text size.
+  it.each([1800, 14_400])("under a cap of %i s, the length row's room is the same for every trim of a take and holds each line it shows", (cap) => {
+    const wrong: string[] = [];
+    let lines = 0;
+    for (const seconds of [1, 12, 599.6, 761, 3761, cap + 0.5].filter((length) => length <= cap + 0.5)) {
+      const whole = openTakeTrim(seconds, cap);
+      if (whole === null) throw new Error(`no trim for a take of ${seconds} s`);
+      const [held] = kidsOf(lengthRowIn(view(whole, 0)));
+      if (held === undefined || propsOf(held)["aria-hidden"] !== "true") {
+        wrong.push(`${seconds} s: no room in the length row`);
+        continue;
+      }
+      const room = textIn(held);
+      for (const edit of trimsAcross(whole)) {
+        const [kept, line, ...more] = kidsOf(lengthRowIn(view(edit, 0)));
+        if (kept === undefined || more.length > 0 || textIn(kept) !== room || classOf(kept) !== ROOM) {
+          wrong.push(`${seconds} s, ${edit.trimStart} to ${edit.trimEnd}: the room changed`);
+        }
+        if (line === undefined) continue;
+        lines += 1;
+        wrong.push(...widerThanRoom(textIn(line), room));
+      }
+    }
+    expect(wrong).toEqual([]);
+    // The property can't pass on nothing: most of the moves trim.
+    expect(lines).toBeGreaterThan(1000);
+    // And it can fail: a kept length with a digit the room's lacks, and a line whose words aren't the room's.
+    const underTen = "Edit runs 9:59 of the original 9:59";
+    expect([widerThanRoom("Edit runs 10:00 of the original 9:59", underTen), widerThanRoom("Edit runs 9:59", underTen)].map((found) => found.length))
+      .toEqual([1, 1]);
   });
 
   it("Play the edit and Reset are the mock's small dark and ghost buttons, each handing its press to the shell", () => {

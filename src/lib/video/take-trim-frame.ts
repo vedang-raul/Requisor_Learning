@@ -1,10 +1,11 @@
 // What the recorder's trim reads for a take (board row TK; the trim mock of 11 Dec, Open Design project
 // requisor-feedback-1211, recorder-trim.html, R1 and R2; the owner took every default that day): the take's kept
-// piece, the ruler and the timeline's label, the trim's two ends, the length line once something is trimmed, whether
-// Reset is on, and the parts Play the edit plays. The trim is the editor's own Edit, opened whole on the take's length
-// from the recorder's clock (D11), so every move is trim-input.ts's and edit-cuts.ts's, and the timeline's pieces are
-// editor-frame.ts's, so a take's trim draws as the lesson's does. wireTrim gives what complete takes (take-trim.ts),
-// or null for a trim left whole, so an untouched take sends today's body (D4). Fixed words are editor-words.ts's.
+// piece, the ruler and the timeline's label, the trim's two ends, the length line once something is trimmed and the
+// room its row holds before that (D9), whether Reset is on, and the parts Play the edit plays. The trim is the editor's
+// own Edit, opened whole on the take's length from the recorder's clock (D11), so every move is trim-input.ts's and
+// edit-cuts.ts's, and the timeline's pieces are editor-frame.ts's, so a take's trim draws as the lesson's does.
+// wireTrim gives what complete takes (take-trim.ts), or null for a trim left whole, so an untouched take sends today's
+// body (D4). Fixed words are editor-words.ts's.
 import { takeEndLimitMs, type TakeTrim } from "@/lib/media/take-trim";
 import { keptOf, openEdit, type Edit } from "@/lib/video/edit-cuts";
 import { pieceOf, rulerOf, scaleOf, trimFrameOf, type RulerTick, type TimelinePiece, type TrimFrame } from "@/lib/video/editor-frame";
@@ -24,6 +25,12 @@ export type TakeTrimFrame = {
   readonly kept: TimelinePiece | null;
   /** "Edit runs 12:27 of the original 12:41" once something is trimmed, null before (R2). */
   readonly lengthLine: string | null;
+  /**
+   * The room the length line's row holds from the start, so the first trim adds no height there (D9): the line with
+   * both times the take's length, "Edit runs 12:41 of the original 12:41", the widest it can be, as the kept length is
+   * never longer than the take. The same whole and trimmed.
+   */
+  readonly lengthRoom: string;
   /** Reset is on: something is trimmed (the mock's R1 notes). */
   readonly canReset: boolean;
   /** The kept parts in seconds of the take, which Play the edit plays: keptOf's list. */
@@ -66,6 +73,7 @@ export function takeTrimFrame(edit: Edit, position: number): TakeTrimFrame {
     label: timelineLabel({ source: "take", originalSeconds: duration, cuts: [], selection: null, playhead: at, keptSeconds }),
     kept: first === undefined ? null : pieceOf(scale, "kept", first),
     lengthLine: touched ? lengthLine("take", keptSeconds, duration, 0, 0) : null,
+    lengthRoom: lengthLine("take", duration, duration, 0, 0),
     canReset: touched,
     keptSpans,
   };

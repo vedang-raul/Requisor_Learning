@@ -50,6 +50,31 @@ const BOX = "rounded-xl border border-border bg-white px-4 py-3.5";
 const PLAY = "focus-ring inline-flex h-8 items-center gap-2 rounded-lg bg-zinc-900 px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 // Reset, the mock's btn-sm btn-ghost, which the app's ghost Button draws; off by aria-disabled too, with no hover.
 const RESET = "aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-zinc-700";
+// A held line's row, in tabular digits for both of its cells (heldLine), and its two cells, one over the other: the
+// room, invisible and hidden from screen readers; and the line.
+const HELD_ROW = "grid tabular-nums";
+const ROOM = "invisible col-start-1 row-start-1";
+const OVER_ROOM = "col-start-1 row-start-1";
+
+/**
+ * A line whose room is held before it shows, so its first showing moves nothing on the page (D9). The room and the
+ * line share one grid cell, as tall as the taller of the two. The room is the widest line the place can show: the
+ * same words, its times in their longest shape. The row sets both cells in the same tabular digits, all one width, so
+ * the line's words are never wider than the room's and wherever the line wraps the room wraps no later: the cell keeps
+ * the room's height at every window width and text size, with the line or without it. The digits are the row's, not
+ * the room's alone: in Inter, tabular figures change more than the digits, and a room set in them over a plain line
+ * wrapped later than the line at some phone widths (TKFIX-5, Chrome and Edge, 15 Dec). The room neither shows
+ * (invisible) nor reads (aria-hidden); the line reads as a plain line. Holding only its room, the row is hidden from
+ * screen readers too, so the accessibility tree gets no empty paragraph.
+ */
+export function heldLine(className: string, room: string, line: string | null): ReactElement {
+  return (
+    <p aria-hidden={line === null ? "true" : undefined} className={`${HELD_ROW} ${className}`}>
+      <span aria-hidden="true" className={ROOM}>{room}</span>
+      {line === null ? null : <span className={OVER_ROOM}>{line}</span>}
+    </p>
+  );
+}
 
 // The first tick starts at its place and the last ends there, so neither runs past the timeline, as the editor's views
 // place theirs (lesson-video-editor-views.tsx).
@@ -94,10 +119,11 @@ function takeOf(props: TakeReviewViewProps): ReactElement {
 
 // Play the edit and Reset (the mock's row mt-12), then the length line (t-xs c-500 mt-8), whose words show once
 // something is trimmed. Play the edit is off while it plays, as the editor's is, and when the trim keeps nothing; Reset
-// until something is trimmed. Off, neither has a handler. The length line's row is always drawn, one text-xs line high
-// while empty, so the first trim changes only its text: a time typed and committed by the blur of the click on Use this
-// take, below this box, would otherwise move that button 24 px down between the mousedown and the mouseup, and the click
-// would press nothing (D9).
+// until something is trimmed. Off, neither has a handler. The length line's row is always drawn, holding the room of
+// the take's widest length line (heldLine), so the first trim changes only its text: a time typed and committed by the
+// blur of the click on Use this take, below this box, would otherwise move that button down between the mousedown and
+// the mouseup, and the click would press nothing (D9). The room, not one line's height, since under Larger text at
+// phone widths the line can need two (TK-L7).
 function afterRowsOf({ frame, playing, onPlayEdit, onReset }: TakeReviewViewProps): ReactElement {
   const playOff = playing || frame.keptSpans.length === 0;
   return (
@@ -113,7 +139,7 @@ function afterRowsOf({ frame, playing, onPlayEdit, onReset }: TakeReviewViewProp
           {TAKE_TRIM.reset}
         </Button>
       </div>
-      <p className="mt-2 min-h-4 text-xs text-zinc-500">{frame.lengthLine}</p>
+      {heldLine("mt-2 text-xs text-zinc-500", frame.lengthRoom, frame.lengthLine)}
     </>
   );
 }

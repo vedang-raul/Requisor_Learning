@@ -99,6 +99,19 @@ describe("takeTrimFrame on the mock's frames", () => {
     expect([frame.kept, frame.keptSpans, frame.canReset]).toEqual([null, [], true]);
     expect(frame.lengthLine).toBe("Edit runs 0:00 of the original 30:01");
   });
+
+  // The D9 fix of 14 Dec (board row TK-L7): R1's length line's row holds this room from before the first trim
+  // (take-review-views.tsx), so a first trim whose line wraps, under Larger text at phone widths, adds no height. The
+  // kept length is never longer than the take, so the line with both times the take's length is the widest it can be.
+  it("lengthRoom: the length line with both times the take's length, the same whole and trimmed", () => {
+    const room = "Edit runs 12:41 of the original 12:41";
+    expect(takeTrimFrame(opened(), R1_PLAYHEAD)).toHaveProperty("lengthRoom", room);
+    expect(takeTrimFrame(r2(), R2_PLAYHEAD)).toHaveProperty("lengthRoom", room);
+    // A take under ten minutes, one over an hour, and one half a second over the cap, whose length reads a second up.
+    expect(takeTrimFrame(opened(12), 0)).toHaveProperty("lengthRoom", "Edit runs 0:12 of the original 0:12");
+    expect(takeTrimFrame(opened(3761, 14_400), 0)).toHaveProperty("lengthRoom", "Edit runs 1:02:41 of the original 1:02:41");
+    expect(takeTrimFrame(moveTrim(opened(1800.5), "start", 1800), 0)).toHaveProperty("lengthRoom", "Edit runs 30:01 of the original 30:01");
+  });
 });
 
 describe("trimTouched", () => {

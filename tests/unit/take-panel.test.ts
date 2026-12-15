@@ -11,7 +11,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { firstScreenNote, TakePanel, type TakePanelProps } from "@/components/tutor/take-panel";
 import { TakeReview } from "@/components/tutor/take-review";
-import { openSlot, type TakeTrimHandle } from "@/components/tutor/take-trim-state";
+import { openSlot, resetTrim, type TakeTrimHandle } from "@/components/tutor/take-trim-state";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
 import {
   lessonLine, learnersSeeLine, r4Line, trimLine, trimmedOnFinishLine, uploadedTo, uploadingTo, DOT, TAKE_CONFLICT_CARD, TAKE_ENDED_CARD, TAKE_FRAME,
@@ -25,6 +25,7 @@ import type { Edit } from "@/lib/video/edit-cuts";
 import { EDITOR_WORDS } from "@/lib/video/editor-words";
 import { openTakeTrim } from "@/lib/video/take-trim-frame";
 import { moveTrim } from "@/lib/video/trim-input";
+import { trimsAcross, widerThanRoom } from "./video/fixtures/held-room";
 
 // Jest compiles JSX with the classic runtime, which looks React up globally.
 (globalThis as { React?: typeof React }).React = React;
@@ -60,8 +61,14 @@ function propsWith(over: Partial<TakePanelProps> = {}): TakePanelProps {
 }
 
 const markupOf = (props: TakePanelProps): string => renderToStaticMarkup(createElement(TakePanel, props));
-/** The markup's text, tags left out, so lines split across elements read as they show. */
-const textOf = (markup: string): string => markup.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
+/** A held row's room in the markup (D9), which shows nothing (it is invisible) and says nothing (it is aria-hidden). */
+const HIDDEN_ROOM = /<span aria-hidden="true" class="invisible [^"]*">[^<]*<\/span>/g;
+/**
+ * The markup's text, tags left out, so lines split across elements read as they show. Changed on purpose by the D9 fix
+ * of 14 Dec: a held row's room is left out, as it neither shows nor reads.
+ */
+const textOf = (markup: string): string =>
+  markup.replace(HIDDEN_ROOM, " ").replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
 /** The element tree the panel returns, with its own handlers; the components inside it aren't expanded. */
 const treeOf = (props: TakePanelProps): ReactElement => TakePanel(props) as ReactElement;
 
@@ -354,6 +361,19 @@ const CARD_BEFORE = "w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zi
 const WRAPPER = "flex flex-1 overflow-y-auto p-4";
 const NARROW = "m-auto w-full max-w-3xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl";
 const WIDE = "m-auto w-full max-w-5xl space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl";
+/**
+ * The D9 fix of 14 Dec: the trim mock's R2 line's row, held under Use this take from before the first trim, in the
+ * mock's t-xs c-800 mt-8: one grid cell, in tabular digits, with the line's room, invisible and hidden from screen
+ * readers, and the line over it once something is trimmed (take-review-views.tsx's heldLine). Changed on purpose by
+ * TKFIX-5 (15 Dec): the row sets the tabular digits for both cells; they were on the room alone.
+ */
+const HELD = "grid tabular-nums mt-2 text-xs text-zinc-800";
+const ROOM = "invisible col-start-1 row-start-1";
+const OVER_ROOM = "col-start-1 row-start-1";
+/** The held row in a put box's markup. */
+const HELD_ROW = /<p (?:aria-hidden="true" )?class="grid tabular-nums mt-2 text-xs text-zinc-800">.*?<\/p>/;
+/** The mock's take's R2 line's room: both times its length, the widest line a trim of it can show. */
+const TRIM_ROOM = "Uploads the whole take. Learners see it from 12:41 to 12:41. You can trim it again later in the lesson.";
 const piecesOf = (markup: string): readonly string[] => markup.split(/(?=<[a-zA-Z])/).filter((piece) => piece !== "");
 const classOf = (element: ReactElement): string => String(propsOf(element).className ?? "");
 const kidsOf = (element: ReactElement): readonly ReactElement[] =>
@@ -416,8 +436,10 @@ describe("the take's trim in the panel (board row TK)", () => {
     // The take is TakeReview's to draw, with its trim, beside today's put box; the panel's own tree has no video.
     const review = reviewIn(tree);
     expect([review.url, review.trim, review.waiting, ofType(tree, "video")]).toEqual([TAKE.url, trim, false, []]);
+    // Changed on purpose by the D9 fix of 14 Dec: today's put box with the R2 line's row held under Use this take, its
+    // room alone while nothing is trimmed (it was today's put box exactly).
     const put = review.put as ReactElement;
-    expect(renderToStaticMarkup(put)).toBe(renderToStaticMarkup(putIn(treeOf(propsWith()))));
+    expect(renderToStaticMarkup(put).replace(HELD_ROW, "")).toBe(renderToStaticMarkup(putIn(treeOf(propsWith()))));
     clickOn(put, TAKE_FRAME.use);
     expect((props.onUse as jest.Mock).mock.calls).toEqual([[]]);
     // The card: the head, TakeReview, then Back to the lesson, Record again and Download a copy, and the line under them.
@@ -459,18 +481,25 @@ describe("the take's trim in the panel (board row TK)", () => {
     const trim = handleOf(trimmed());
     const putOf = (props: TakePanelProps): ReactElement => reviewIn(treeOf(props)).put as ReactElement;
     const putText = (props: TakePanelProps): string => textOf(renderToStaticMarkup(putOf(props)));
-    // Found: under Use this take, before the keep-open line, in the mock's t-xs c-800 mt-8.
+    // Found: under Use this take, before the keep-open line, in the mock's t-xs c-800 mt-8. Changed on purpose by the
+    // D9 fix of 14 Dec: the line is drawn over its room, in the row held there, which has the mock's classes (the line
+    // was its own row, drawn only once trimmed).
     const found = putOf(propsWith({ trim }));
     expect(textOf(renderToStaticMarkup(found))).toBe([TAKE_FRAME.putInLesson, lessonLine(TITLES.title, TITLES.courseTitle), TAKE_FRAME.use, line, TAKE_FRAME.uploadsFromTab].join(" "));
-    expect(classOf(elementReading(found, line))).toBe("mt-2 text-xs text-zinc-800");
+    expect(classOf(elementReading(found, line))).toBe(OVER_ROOM);
+    expect(renderToStaticMarkup(found)).toContain(`<p class="${HELD}"><span aria-hidden="true" class="${ROOM}">${TRIM_ROOM}</span><span class="${OVER_ROOM}">${line}</span></p>`);
     // After a refused start's red line, which stays right under the button it explains.
     expect(putText(propsWith({ trim, refusal: "Lecture video is switched off." }))).toContain(`${TAKE_FRAME.use} Lecture video is switched off. ${line} ${TAKE_FRAME.uploadsFromTab}`);
     // While the lesson is being found the trim works, so the line shows under the waiting button (the design's section 5, item 3 a).
     expect(putText(propsWith({ frame: FINDING_FRAME, trim }))).toBe([TAKE_FRAME.putInLesson, TAKE_FRAME.use, line, TAKE_FRAME.findingLesson].join(" "));
-    // Once it can't be found, nothing can be put in it: no line.
+    // Once it can't be found, nothing can be put in it: no line, and no row held for one.
     expect(putText(propsWith({ frame: MISSING_FRAME, trim }))).not.toContain(line);
-    // Nothing trimmed: no line, the put box exactly today's.
-    expect(renderToStaticMarkup(putOf(propsWith({ trim: handleOf(opened()) })))).toBe(renderToStaticMarkup(putIn(treeOf(propsWith()))));
+    expect(renderToStaticMarkup(putOf(propsWith({ frame: MISSING_FRAME, trim })))).not.toMatch(HELD_ROW);
+    // Nothing trimmed: no line. Changed on purpose by the D9 fix of 14 Dec: the put box is today's but for the row held
+    // for the line, its room alone, which neither shows nor reads (it was today's exactly).
+    const whole = renderToStaticMarkup(putOf(propsWith({ trim: handleOf(opened()) })));
+    const today = renderToStaticMarkup(putIn(treeOf(propsWith())));
+    expect([whole.replace(HELD_ROW, ""), textOf(whole)]).toEqual([today, textOf(today)]);
   });
 
   it("the trim mock's R3 a and R3 b lines say what learners see once something is trimmed; with nothing trimmed, or no trim, today's frames", () => {
@@ -504,5 +533,103 @@ describe("the take's trim in the panel (board row TK)", () => {
       waitingIn(FOUND, false, false), waitingIn(FOUND, true, false), waitingIn(FOUND, true, true),
       waitingIn({ kind: "finding" }, false, false), waitingIn({ kind: "finding" }, true, true), waitingIn({ kind: "missing" }, false, false),
     ]).toEqual([false, false, true, false, true, true]);
+  });
+});
+
+// Check 2 of the browser checks of 14 Dec, in Chrome and Edge at 1366 x 768: the trim mock's R2 line appeared under
+// Use this take only once something was trimmed, so the card, centred in the window while it fits (m-auto), grew 40 px
+// below the button and lifted it 20 px. A time typed in Start at and committed by the blur of a click on the button's
+// lower half then pressed nothing (D9). The card stays centred (the width test above pins m-auto); the line's row is
+// held instead, from before the first trim, so the button's place never depends on whether the line shows.
+describe("D9: the first trim never moves Use this take for the lesson", () => {
+  const putOf = (props: TakePanelProps): ReactElement => reviewIn(treeOf(props)).put as ReactElement;
+  /** The put box's rows, each its tag and its class. */
+  const rowsOf = (put: ReactElement): readonly unknown[] => kidsOf(put).map((row) => [row.type, classOf(row)]);
+  type Cell = readonly [unknown, string, unknown, string];
+  /** The held row's cells: its room, then the line over it once there is one; each its tag, class, aria-hidden, text. */
+  const cellsOf = (put: ReactElement): readonly Cell[] => {
+    const held = kidsOf(put).find((row) => classOf(row) === HELD);
+    return held === undefined ? [] : kidsOf(held).map((cell): Cell => [cell.type, classOf(cell), propsOf(cell)["aria-hidden"], textIn(cell)]);
+  };
+  const ROOM_CELL: Cell = ["span", ROOM, "true", TRIM_ROOM];
+
+  it("the R2 line's row is held under Use this take before the first trim, so the first trim changes no row of the put box, only adds the line", () => {
+    // The browser checks' first trim: 0:04 typed in Start at, then Tab.
+    const whole = putOf(propsWith({ trim: handleOf(opened()) }));
+    const first = putOf(propsWith({ trim: handleOf(moveTrim(opened(), "start", 4)) }));
+    expect(rowsOf(first)).toEqual(rowsOf(whole));
+    expect(rowsOf(whole)).toEqual([
+      ["p", "font-semibold"], ["p", "mt-1 text-sm text-zinc-600"], ["div", "mt-3 flex flex-wrap gap-2"], ["p", HELD], ["p", "mt-2 text-xs text-zinc-600"],
+    ]);
+    expect([cellsOf(whole), cellsOf(first)]).toEqual([[ROOM_CELL], [ROOM_CELL, ["span", OVER_ROOM, undefined, trimLine(4, 761)]]]);
+    // Every later trim, and Reset, keep the row as it is, its room unchanged: only the line's words come and go.
+    const reset = putOf(propsWith({ trim: handleOf(resetTrim(trimmed())) }));
+    expect([rowsOf(putOf(propsWith({ trim: handleOf(trimmed()) }))), rowsOf(reset), cellsOf(reset)]).toEqual([rowsOf(whole), rowsOf(whole), [ROOM_CELL]]);
+    // While the lesson is being found the line can show (the design's section 5, item 3 a), so its row is held there.
+    const finding = (edit: Edit): ReactElement => putOf(propsWith({ frame: FINDING_FRAME, trim: handleOf(edit) }));
+    expect([rowsOf(finding(trimmed())), cellsOf(finding(opened()))]).toEqual([rowsOf(finding(opened())), [ROOM_CELL]]);
+  });
+
+  it("the held room neither shows nor reads: invisible and aria-hidden, so before the first trim the put box shows and reads as today's", () => {
+    const whole = putOf(propsWith({ trim: handleOf(opened()) }));
+    const rooms = elementsOf(whole).filter((element) => element.type === "span" && propsOf(element)["aria-hidden"] === "true");
+    // One room: visibility hidden (invisible), so it shows nothing yet keeps its room; aria-hidden, so a screen reader
+    // gets nothing from it, whatever a browser does with hidden text.
+    expect(rooms.map((room) => [classOf(room).split(" ").includes("invisible"), textIn(room)])).toEqual([[true, TRIM_ROOM]]);
+    // Holding only its room, the row itself is hidden from screen readers too, so the accessibility tree gets no empty
+    // paragraph (review TKFIX-3 of 14 Dec); once the line shows, the row reads as the line.
+    const heldRowOf = (box: ReactElement): ReactElement => {
+      const row = elementsOf(box).find((element) => element.type === "p" && classOf(element) === HELD);
+      if (row === undefined) throw new Error("no held row under Use this take");
+      return row;
+    };
+    const first = putOf(propsWith({ trim: handleOf(trimmed()) }));
+    expect([propsOf(heldRowOf(whole))["aria-hidden"], propsOf(heldRowOf(first))["aria-hidden"]]).toEqual(["true", undefined]);
+    // All the put box shows and reads, the room left out, is today's, word for word.
+    expect(textOf(renderToStaticMarkup(whole))).toBe(textOf(renderToStaticMarkup(putIn(treeOf(propsWith())))));
+  });
+
+  // TKFIX-5, measured in Chrome and Edge on 15 Dec: in Inter, tabular figures change more than the digits, so this
+  // row's room, set in them alone, wrapped later than the plain line over it at 360 px with Larger text, and the first
+  // trim grew the row by a line (in a window tall enough to centre the card, lifting Use this take under a click).
+  // Set on the row, the same digits reach both cells.
+  it("the R2 line's row sets its room and its line in the same digits: tabular on the row, on neither cell alone", () => {
+    const numsOf = (element: ReactElement): readonly string[] => classOf(element).split(" ").filter((name) => name.endsWith("-nums"));
+    const heldIn = (box: ReactElement): ReactElement | undefined => kidsOf(box).find((row) => classOf(row) === HELD);
+    const rows = [opened(), trimmed()].map((edit) => heldIn(putOf(propsWith({ trim: handleOf(edit) }))));
+    if (rows.some((row) => row === undefined)) throw new Error("no held row under Use this take");
+    const held = rows as readonly ReactElement[];
+    expect(held.map(numsOf)).toEqual([["tabular-nums"], ["tabular-nums"]]);
+    expect(held.map((row) => kidsOf(row).length)).toEqual([1, 2]);
+    expect(held.flatMap((row) => kidsOf(row)).flatMap(numsOf)).toEqual([]);
+  });
+
+  // The room never needs fewer lines than the line it holds: every trim's line has the room's words, and none of its
+  // times has a digit or a colon the room's lacks (held-room.ts), while both cells take the row's tabular digits, all
+  // one width. Wherever the line breaks, the room breaks no later, at every width and text size.
+  it.each([1800, 14_400])("under a cap of %i s, the R2 line's room is the same for every trim of a take and holds each line it shows", (cap) => {
+    const wrong: string[] = [];
+    let lines = 0;
+    for (const seconds of [1, 12, 599.6, 761, 3761, cap + 0.5].filter((length) => length <= cap + 0.5)) {
+      const whole = openTakeTrim(seconds, cap);
+      if (whole === null) throw new Error(`no trim for a take of ${seconds} s`);
+      const [room, ...extra] = cellsOf(putOf(propsWith({ trim: handleOf(whole) })));
+      if (room === undefined || extra.length > 0 || room[2] !== "true") {
+        wrong.push(`${seconds} s: no room under Use this take`);
+        continue;
+      }
+      for (const edit of trimsAcross(whole)) {
+        const [kept, line, ...more] = cellsOf(putOf(propsWith({ trim: handleOf(edit) })));
+        if (kept === undefined || kept[1] !== ROOM || kept[3] !== room[3] || more.length > 0) {
+          wrong.push(`${seconds} s, ${edit.trimStart} to ${edit.trimEnd}: the room changed`);
+        }
+        if (line === undefined) continue;
+        lines += 1;
+        wrong.push(...widerThanRoom(line[3], room[3]));
+      }
+    }
+    expect(wrong).toEqual([]);
+    // The property can't pass on nothing: most of the moves trim.
+    expect(lines).toBeGreaterThan(1000);
   });
 });

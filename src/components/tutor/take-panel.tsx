@@ -16,6 +16,7 @@
 import type { ReactNode } from "react";
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, RotateCcw, Upload } from "lucide-react";
 import { TakeReview } from "@/components/tutor/take-review";
+import { heldLine } from "@/components/tutor/take-review-views";
 import type { TakeTrimHandle } from "@/components/tutor/take-trim-state";
 import { Button } from "@/components/ui/button";
 import type { LessonFind, TakeFrame } from "@/lib/uploads/take-frame";
@@ -74,7 +75,9 @@ const OUTLINE_SIZE = { sm: "h-8 px-3 text-xs", md: "h-10 px-4 text-sm" } as cons
 // The trim mock's lines in the put box, under the button or the progress row (its t-xs c-800 mt-8).
 const TRIM_LINE = "mt-2 text-xs text-zinc-800";
 // The card, centred while it fits and scrolled from its top once the window is shorter than it (the trim mock's R1
-// notes): 1024 px for R1 with a trim, the take beside its trim, and 768 px for every other frame (D15).
+// notes): 1024 px for R1 with a trim, the take beside its trim, and 768 px for every other frame (D15). The first trim
+// changes no height in R1 (trimRow, and the length line's row in take-review-views.tsx), so the centring never moves
+// Use this take under a click (D9).
 const cardClass = (wide: boolean): string => `m-auto w-full ${wide ? "max-w-5xl" : "max-w-3xl"} space-y-3 rounded-2xl bg-white p-6 text-zinc-900 shadow-xl`;
 
 /** "Getting the lesson ready", read out as a status, with a spinner (recorder.html:373). */
@@ -165,13 +168,24 @@ function useButton(find: LessonFind, busy: boolean, onUse: () => void): ReactNod
 const trimmedOf = (trim: TakeTrimHandle | null): Edit | null => (trim !== null && trimTouched(trim.edit) ? trim.edit : null);
 
 /**
+ * The trim mock's R2 line under Use this take, in a row held from before the first trim (D9): the line once something
+ * is trimmed, over the room of the widest line the take's trim can show, both times the take's length, as neither end
+ * passes it. So the first trim adds no height under the button, and the card, centred while it fits, never lifts it
+ * under a click. Nothing for no trim, nor once the lesson can't be found, as nothing can be put in it then.
+ */
+function trimRow(trim: TakeTrimHandle | null, find: LessonFind): ReactNode {
+  if (trim === null || find.kind === "missing") return null;
+  const { duration } = trim.edit;
+  const trimmed = trimmedOf(trim);
+  return heldLine(TRIM_LINE, trimLine(duration, duration), trimmed === null ? null : trimLine(trimmed.trimStart, trimmed.trimEnd));
+}
+
+/**
  * R1's put box: the lesson's line once found, the note above the button once it can't be found, and the find's line
- * under it while it is being found. Once something is trimmed, the trim mock's R2 line sits under the button, after a
- * refused start's red line, which stays by the button it explains; not once the lesson can't be found, as nothing can
- * be put in it then.
+ * under it while it is being found. With a trim, the trim mock's R2 line's row sits under the button (trimRow), after
+ * a refused start's red line, which stays by the button it explains.
  */
 function putBox({ find, busy }: Extract<TakeFrame, { readonly kind: "choose" }>, props: TakePanelProps): ReactNode {
-  const trimmed = find.kind === "missing" ? null : trimmedOf(props.trim);
   return (
     <div className={PUT}>
       <p className="font-semibold">{TAKE_FRAME.putInLesson}</p>
@@ -179,7 +193,7 @@ function putBox({ find, busy }: Extract<TakeFrame, { readonly kind: "choose" }>,
       {find.kind === "missing" && <div className="mt-2">{noLessonNote()}</div>}
       <div className="mt-3 flex flex-wrap gap-2">{useButton(find, busy, props.onUse)}</div>
       {refusalLine(props.refusal)}
-      {trimmed !== null && <p className={TRIM_LINE}>{trimLine(trimmed.trimStart, trimmed.trimEnd)}</p>}
+      {trimRow(props.trim, find)}
       {find.kind === "finding" && <div className="mt-2">{findingLine()}</div>}
       {find.kind === "found" && <p className="mt-2 text-xs text-zinc-600">{TAKE_FRAME.uploadsFromTab}</p>}
     </div>
