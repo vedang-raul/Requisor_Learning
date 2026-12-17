@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
 
 /**
  * The partner university and the list of universities, for the browser.
@@ -12,15 +13,20 @@ export type UniversityOption = Partner & { domains: string[] };
 /** Fired after a super admin changes branding, so open pages show the change at once. */
 export const BRANDING_CHANGED_EVENT = "requisor:branding-changed";
 
-let partnerRequest: Promise<Partner | null> | null = null;
+let partnerRequest: { identity: string; promise: Promise<Partner | null> } | null = null;
 let universitiesRequest: Promise<UniversityOption[]> | null = null;
 
-function loadPartner(): Promise<Partner | null> {
-  partnerRequest ??= fetch("/api/branding/", { cache: "no-store" })
-    .then((res) => (res.ok ? res.json() : { partner: null }))
-    .then((data: { partner?: Partner | null }) => data.partner ?? null)
-    .catch(() => null);
-  return partnerRequest;
+function loadPartner(identity: string): Promise<Partner | null> {
+  if (!partnerRequest || partnerRequest.identity !== identity) {
+    partnerRequest = {
+      identity,
+      promise: fetch("/api/branding/", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : { partner: null }))
+        .then((data: { partner?: Partner | null }) => data.partner ?? null)
+        .catch(() => null),
+    };
+  }
+  return partnerRequest.promise;
 }
 
 function loadUniversities(): Promise<UniversityOption[]> {
@@ -40,15 +46,19 @@ export function refreshBranding() {
 
 /** The partner to show: undefined while loading, null when there is none. */
 export function usePartner(): Partner | null | undefined {
-  const [partner, setPartner] = useState<Partner | null | undefined>(undefined);
+  const { data: session, status } = useSession();
+  const identity = status === "authenticated"
+    ? `${session.user.id}:${session.user.universityId ?? ""}:${session.user.superAdmin}:${session.user.pending}`
+    : status;
+  const [result, setResult] = useState<{ identity: string; partner: Partner | null } | null>(null);
   useEffect(() => {
     let alive = true;
-    const read = () => { loadPartner().then((p) => { if (alive) setPartner(p); }); };
+    const read = () => { loadPartner(identity).then((partner) => { if (alive) setResult({ identity, partner }); }); };
     read();
     window.addEventListener(BRANDING_CHANGED_EVENT, read);
     return () => { alive = false; window.removeEventListener(BRANDING_CHANGED_EVENT, read); };
-  }, []);
-  return partner;
+  }, [identity]);
+  return result?.identity === identity ? result.partner : undefined;
 }
 
 export function useUniversities(): UniversityOption[] | undefined {

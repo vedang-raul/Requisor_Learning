@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, ArrowDown, ArrowUp, BookOpen, Clock, GraduationCap, Laptop, Loader2, LogIn, MapPin, RefreshCw,
-  Search, Smartphone, Tablet, UserRound, X,
+  Search, ShieldCheck, Smartphone, Tablet, UserRound, X,
 } from "lucide-react";
 import { Card, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -14,11 +14,11 @@ import type { ActivityRow } from "@/app/api/admin/activity/route";
 
 /**
  * Super admin only: who signs in, how and from where, and how much time
- * students and tutors spend where, filterable by university. Click anyone
+ * students, tutors and admins spend where, filterable by university. Click anyone
  * for their full activity profile. Data: /api/admin/activity(/[id]).
  */
 
-type Role = "student" | "tutor";
+type Role = "student" | "tutor" | "admin";
 type University = { id: number; name: string };
 type SortKey = "name" | "lastLoginAt" | "activeSeconds" | "activeDays" | "logins" | "primary" | "secondary";
 
@@ -52,6 +52,7 @@ export function ActivityPanel({ universities }: { universities: University[] }) 
   const [loading, setLoading] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "activeSeconds", desc: true });
   const [openId, setOpenId] = useState<number | null>(null);
+  const roleLabel = role === "student" ? "Students" : role === "tutor" ? "Tutors" : "Admins";
 
   const load = () => {
     setLoading(true);
@@ -123,7 +124,11 @@ export function ActivityPanel({ universities }: { universities: University[] }) 
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <div role="tablist" aria-label="Who" className="inline-flex rounded-xl bg-zinc-100 p-1 text-sm">
-          {([["student", "Students", GraduationCap], ["tutor", "Tutors", UserRound]] as const).map(([key, label, Icon]) => (
+          {([
+            ["student", "Students", GraduationCap],
+            ["tutor", "Tutors", UserRound],
+            ["admin", "Admins", ShieldCheck],
+          ] as const).map(([key, label, Icon]) => (
             <button
               key={key}
               role="tab"
@@ -175,7 +180,7 @@ export function ActivityPanel({ universities }: { universities: University[] }) 
         {error && <p role="alert" className="m-4 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[56rem] text-sm">
-            <caption className="sr-only">{role === "student" ? "Students" : "Tutors"} and their activity</caption>
+            <caption className="sr-only">{roleLabel} and their activity</caption>
             <thead className="border-b border-zinc-100 bg-zinc-50 text-xs text-zinc-500">
               <tr>
                 {header("name", "Person", "left")}
@@ -193,7 +198,7 @@ export function ActivityPanel({ universities }: { universities: University[] }) 
               {people === null || (loading && !people.length) ? (
                 <tr><td colSpan={9} className="px-3 py-10 text-center text-zinc-500"><Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />Loading…</td></tr>
               ) : shown.length === 0 ? (
-                <tr><td colSpan={9} className="px-3 py-10 text-center text-zinc-500">No {role === "student" ? "students" : "tutors"} match these filters.</td></tr>
+                <tr><td colSpan={9} className="px-3 py-10 text-center text-zinc-500">No {roleLabel.toLowerCase()} match these filters.</td></tr>
               ) : shown.map((p) => (
                 <tr key={p.id} className="cursor-pointer border-b border-zinc-50 hover:bg-primary/[0.03]" onClick={() => setOpenId(p.id)}>
                   <td className="px-3 py-2.5">
@@ -328,7 +333,9 @@ function ProfileDrawer({ userId, days, onClose }: { userId: number; days: number
       >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-zinc-200 bg-white px-5 py-4">
           <div className="min-w-0">
-            <p className="text-xs font-medium uppercase tracking-wide text-primary">{p ? (p.role === "tutor" ? "Tutor profile" : "Student profile") : "Profile"}</p>
+            <p className="text-xs font-medium uppercase tracking-wide text-primary">
+              {p ? (p.role === "admin" ? "Admin profile" : p.role === "tutor" ? "Tutor profile" : "Student profile") : "Profile"}
+            </p>
             <h2 className="truncate text-lg font-bold text-zinc-900">{p ? p.name || p.email : "Loading…"}</h2>
             {p && <p className="truncate text-sm text-zinc-500">{p.email}{p.university ? ` · ${p.university}` : ""}</p>}
           </div>
@@ -365,8 +372,8 @@ function ProfileDrawer({ userId, days, onClose }: { userId: number; days: number
                   ["Can sign in with", p.signInOptions.join(", ") || "—"],
                   ["Email verified", p.emailVerified ? "Yes" : "No"],
                   ["University", p.university ? `${p.university}${p.universityStatus === "pending" ? " (waiting for approval)" : ""}` : "None"],
-                  [p.role === "tutor" ? "Teaches" : "Background", (p.role === "tutor" ? p.position : p.qualification) || "—"],
-                  [p.role === "tutor" ? "Why Requisor" : "Goal", p.learningGoal || "—"],
+                  [p.role !== "student" ? "Teaches" : "Background", (p.role !== "student" ? p.position : p.qualification) || "—"],
+                  [p.role !== "student" ? "Why Requisor" : "Goal", p.learningGoal || "—"],
                   ["Onboarding", p.onboardingDone ? "Done" : "Not finished"],
                   ...(p.role === "student" ? [["XP · streak", `${p.xp} XP · ${p.streak}-day streak`]] : []),
                   ["Language", p.language || "English"],

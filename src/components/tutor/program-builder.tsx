@@ -2,7 +2,7 @@
 
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowRight, BookOpenCheck, Building2, Check, ChevronDown, ChevronUp, Copy, Download, FileText, GraduationCap, Layers, Link2, Loader2, MessagesSquare, Plus, Printer, RotateCcw, Sparkles, Target, Users, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpenCheck, Building2, Check, ChevronDown, ChevronUp, Copy, Download, FileText, GraduationCap, Layers, Link2, Loader2, MessagesSquare, Paperclip, Plus, Printer, RotateCcw, Sparkles, Target, Users, Wand2, X } from "lucide-react";
 import { DATA_CHANGED_EVENT } from "@/components/assistant/assistant-action-card";
 import { DEFAULT_COURSE_ICON, getCategoryCover } from "@/components/course/category-icon";
 import { Button } from "@/components/ui/button";
@@ -950,6 +950,12 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
   const [useAi, setUseAi] = useState(true);
   const [generating, setGenerating] = useState(false);
   const [analyzeNote, setAnalyzeNote] = useState<Notice>(null);
+  const [contextDocs, setContextDocs] = useState<{ name: string; text: string }[]>([]);
+  const [extracting, setExtracting] = useState(false);
+  const [extractNote, setExtractNote] = useState<Notice>(null);
+  const transcriptFileRef = useRef<HTMLInputElement | null>(null);
+  const contextFileRef = useRef<HTMLInputElement | null>(null);
+  const [transcriptFileName, setTranscriptFileName] = useState<string | null>(null);
   const [genNote, setGenNote] = useState<Notice>(null);
   const [aiGenSources, setAiGenSources] = useState<AiSource[]>([]);
   // The latest values, for commands from the assistant, which run across several awaits.
@@ -1064,6 +1070,50 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
     setAnalyzeNote({ kind: "ok", text: "Sample discovery call loaded. Review the fields below, then generate." });
   }
 
+  async function extractDocText(file: File): Promise<string | null> {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const dataUrl = reader.result as string;
+          const res = await fetch("/api/tutor/program-builder/extract-doc", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filename: file.name, dataUrl }),
+          });
+          const data = (await res.json().catch(() => ({}))) as { text?: string; error?: string };
+          if (!res.ok || !data.text) { resolve(null); return; }
+          resolve(data.text);
+        } catch {
+          resolve(null);
+        }
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleTranscriptFile(file: File) {
+    setExtracting(true);
+    setExtractNote(null);
+    const text = await extractDocText(file);
+    setExtracting(false);
+    if (!text) { setExtractNote({ kind: "warn", text: "Could not read that file. Try a PDF, Word doc, or plain text file." }); return; }
+    update("transcript", text.slice(0, 6000));
+    setTranscriptFileName(file.name);
+    setAnalyzeNote(null);
+  }
+
+  async function handleContextFile(file: File) {
+    if (contextDocs.length >= 3) return;
+    setExtracting(true);
+    setExtractNote(null);
+    const text = await extractDocText(file);
+    setExtracting(false);
+    if (!text) { setExtractNote({ kind: "warn", text: "Could not read that file. Try a PDF, Word doc, Excel, or plain text file." }); return; }
+    setContextDocs((prev) => [...prev, { name: file.name, text }]);
+  }
+
   // ── Step 2 ────────────────────────────────────────────────────────────────
   const generate = useCallback(async (from?: Discovery): Promise<Curriculum> => {
     trackEvent("program_generation_started");
@@ -1086,7 +1136,7 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
     setGenerating(true);
     setGenNote({ kind: "warn", text: "Writing the curriculum with AI…" });
     try {
-      const res = await fetch("/api/tutor/program-builder/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ form: source }) });
+      const res = await fetch("/api/tutor/program-builder/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ form: source, contextDocs }) });
       const data = (await res.json().catch(() => ({}))) as { curriculum?: Curriculum; source?: string; reason?: string; sources?: AiSource[] };
       if (!res.ok || !data.curriculum) throw new Error("unavailable");
       show(data.curriculum);
@@ -1396,10 +1446,36 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
               <div className="divide-y divide-zinc-100">
                 {/* Transcript section */}
                 <div className="px-6 py-5">
-                  <label htmlFor="pb-transcript" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                    <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />Transcript / notes
-                  </label>
-                  <Textarea id="pb-transcript" rows={6} value={form.transcript} onChange={(e) => update("transcript", e.target.value)} maxLength={6000}
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label htmlFor="pb-transcript" className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                      <MessagesSquare className="h-3.5 w-3.5" aria-hidden="true" />Transcript / notes
+                    </label>
+                    <button
+                      type="button"
+                      className="flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 transition-colors"
+                      onClick={() => transcriptFileRef.current?.click()}
+                      disabled={extracting}
+                      title="Upload a PDF, Word doc, or text file"
+                    >
+                      {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Paperclip className="h-3.5 w-3.5" />}
+                      Upload file
+                    </button>
+                    <input
+                      ref={transcriptFileRef}
+                      type="file"
+                      accept=".pdf,.docx,.txt,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                      className="hidden"
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleTranscriptFile(f); e.target.value = ""; }}
+                    />
+                  </div>
+                  {transcriptFileName && (
+                    <div className="mb-1.5 flex items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-xs text-zinc-600">
+                      <FileText className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                      <span className="truncate">{transcriptFileName}</span>
+                      <button type="button" className="ml-auto shrink-0 text-zinc-400 hover:text-zinc-700" onClick={() => { update("transcript", ""); setTranscriptFileName(null); }} aria-label="Remove uploaded file"><X className="h-3 w-3" /></button>
+                    </div>
+                  )}
+                  <Textarea id="pb-transcript" rows={6} value={form.transcript} onChange={(e) => { update("transcript", e.target.value); if (transcriptFileName) setTranscriptFileName(null); }} maxLength={6000}
                     placeholder="Paste the meeting transcript or rough notes here…"
                     className="resize-y" />
                   <div className="mt-2.5 flex flex-wrap gap-2">
@@ -1440,6 +1516,15 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
                       <select id="pb-industry" className={selectClass} value={form.industry} onChange={(e) => update("industry", e.target.value as Industry)}>
                         {INDUSTRIES.map((industry) => <option key={industry.key} value={industry.key}>{industry.label}</option>)}
                       </select>
+                      {form.industry === "custom" && (
+                        <Input
+                          className="mt-2"
+                          placeholder="e.g. Logistics & supply chain"
+                          value={form.customIndustry ?? ""}
+                          onChange={(e) => update("customIndustry", e.target.value)}
+                          maxLength={120}
+                        />
+                      )}
                     </div>
                     <div>
                       <label htmlFor="pb-level" className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-zinc-600">
@@ -1459,6 +1544,45 @@ export function ProgramBuilder({ owner, onOpenCourse }: { owner: string; onOpenC
                   </label>
                   <Textarea id="pb-pains" rows={3} value={form.pains} onChange={(e) => update("pains", e.target.value)} maxLength={1200}
                     placeholder={"e.g. estimates take too long\nbid decisions rely on gut feel"} />
+                </div>
+
+                {/* Context documents section */}
+                <div className="px-6 py-5">
+                  <div className="mb-3 flex items-center justify-between">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />Reference Documents <span className="normal-case font-normal tracking-normal text-zinc-400">(optional)</span>
+                    </p>
+                    <button
+                      type="button"
+                      className="flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 transition-colors disabled:opacity-40"
+                      onClick={() => contextFileRef.current?.click()}
+                      disabled={extracting || contextDocs.length >= 3}
+                      title={contextDocs.length >= 3 ? "Maximum 3 documents" : "Add a reference document"}
+                    >
+                      {extracting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                      Add document
+                    </button>
+                    <input
+                      ref={contextFileRef}
+                      type="file"
+                      accept=".pdf,.docx,.xlsx,.xls,.txt,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                      className="hidden"
+                      onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleContextFile(f); e.target.value = ""; }}
+                    />
+                  </div>
+                  <p className="mb-2 text-[11px] text-zinc-400">The AI will refer to these when drafting the curriculum. Up to 3 files — PDF, Word, Excel, or text.</p>
+                  {contextDocs.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {contextDocs.map((doc, i) => (
+                        <span key={i} className="flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-600">
+                          <FileText className="h-3 w-3 shrink-0 text-zinc-400" aria-hidden="true" />
+                          <span className="max-w-[160px] truncate">{doc.name}</span>
+                          <button type="button" className="ml-0.5 text-zinc-400 hover:text-zinc-700" onClick={() => setContextDocs((prev) => prev.filter((_, j) => j !== i))} aria-label={`Remove ${doc.name}`}><X className="h-3 w-3" /></button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <NoticeBox notice={extractNote} />
                 </div>
 
                 {/* Format section */}

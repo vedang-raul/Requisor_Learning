@@ -2328,6 +2328,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
   const brandIssue = brandOn ? brandProblem(brand) : null;
   const [guardrails, setGuardrails] = useState(lesson?.assignmentAi?.guardrails ?? "");
   const [aiData, setAiData] = useState<AssignmentDataKey[]>(lesson?.assignmentAi?.use ?? ASSIGNMENT_DATA.map((d) => d.key));
+  const [regenLimit, setRegenLimit] = useState<0 | 1 | 2 | 3>(lesson?.assignmentAi?.regenLimit ?? 1);
   const [aiPreview, setAiPreview] = useState<{ status: "idle" } | { status: "loading" } | { status: "error"; message: string } | { status: "ready"; assignment: string; learner: string; sample: number }>({ status: "idle" });
   const guardrailsOk = !aiAssignment || guardrails.trim().length >= GUARDRAILS_MIN_CHARS;
   // Step 4 — takeaways & resources
@@ -2421,7 +2422,7 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
       section: section.trim() || undefined, assignment: assignment.trim() || undefined, requiresSubmission,
       assignmentMarks: !requiresSubmission ? undefined : gradeWith === "rubric" ? rubricTotal : assignmentMarks ? Number(assignmentMarks) : undefined,
       assignmentDueDate: requiresSubmission && assignmentDueDate ? assignmentDueDate : undefined,
-      assignmentAi: aiAssignment ? { guardrails: guardrails.trim(), use: ASSIGNMENT_DATA.map((d) => d.key).filter((key) => aiData.includes(key)) } : undefined,
+      assignmentAi: aiAssignment ? { guardrails: guardrails.trim(), use: ASSIGNMENT_DATA.map((d) => d.key).filter((key) => aiData.includes(key)), regenLimit } : undefined,
       assignmentBrand: brandOn && !quizOn ? cleanBrand(brand) : undefined,
       keyTakeaways: takeawayList,
       resources: finalResources,
@@ -2967,6 +2968,27 @@ function LessonWizard({ courseSlug, courseTitle, coursePublished, lesson, module
                               : "Tap to include or leave out. Each learner's brief is saved the first time they open it and doesn't change after. You'll see their exact version when you grade."}
                           </p>
                         </fieldset>
+                        <div className="rounded-xl border border-zinc-200 px-3 py-2.5">
+                          <span className="block text-sm font-medium text-zinc-800">Regenerations allowed</span>
+                          <span className="mb-2 block text-xs text-zinc-500">How many times a student can regenerate their assignment. 0 means fixed — no regeneration.</span>
+                          <div className="flex gap-1.5" role="radiogroup" aria-label="Regenerations allowed">
+                            {([0, 1, 2, 3] as const).map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                role="radio"
+                                aria-checked={regenLimit === n}
+                                onClick={() => setRegenLimit(n)}
+                                className={cn(
+                                  "focus-ring h-8 w-10 rounded-lg border text-sm font-semibold transition",
+                                  regenLimit === n ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-white text-zinc-600 hover:border-zinc-300"
+                                )}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                         <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 px-3 py-2.5">
                           <span>
                             <span className="block text-sm font-medium text-zinc-800">Learners hand in a file for grading</span>

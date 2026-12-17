@@ -95,13 +95,14 @@ export async function GET(req: Request) {
   if (!user) return Response.json({ error: "Profile not found." }, { status: 404 });
   if (await ndaBlocks(user.id, lesson.id)) return Response.json({ error: "Sign the confidentiality agreement for this assignment first.", nda: true }, { status: 403 });
 
-  const { rows: cachedRows } = await db.query<{ content: string }>(
-    "SELECT content FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
+  const { rows: cachedRows } = await db.query<{ content: string; regen_count: number }>(
+    "SELECT content, regen_count FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
     [user.id, lesson.id]
   );
   if (!cachedRows[0]) return Response.json({ error: "No saved assignment." }, { status: 404 });
 
-  return Response.json({ assignment: cachedRows[0].content, cached: true, sources: sourcesFromStoredAssignment(cachedRows[0].content, lesson.title) });
+  const regenLimit = lesson.assignmentAi ? (lesson.assignmentAi.regenLimit ?? 1) : 3;
+  return Response.json({ assignment: cachedRows[0].content, cached: true, sources: sourcesFromStoredAssignment(cachedRows[0].content, lesson.title), regenCount: cachedRows[0].regen_count, regenLimit });
 }
 
 export async function POST(req: Request) {
@@ -130,13 +131,29 @@ export async function POST(req: Request) {
 
   // A repeat visit is a database read, not an AI generation: return it before
   // checking the provider key or consuming a generation rate-limit slot.
-  const { rows: cachedRows } = await db.query<{ content: string }>(
-    "SELECT content FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
+  // Curated assignments use the tutor's choice (default 1). Practice assignments
+  // (no assignmentAi) are ungraded — allow the full 3 regenerations.
+  const regenLimit = lesson.assignmentAi ? (lesson.assignmentAi.regenLimit ?? 1) : 3;
+  const { rows: cachedRows } = await db.query<{ content: string; regen_count: number }>(
+    "SELECT content, regen_count FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
     [user.id, lesson.id]
   );
   if (cachedRows[0]) {
-    return Response.json({ assignment: cachedRows[0].content, cached: true, sources: sourcesFromStoredAssignment(cachedRows[0].content, lesson.title) });
+    // If the student has used all their regenerations, return the cached copy.
+    if (cachedRows[0].regen_count >= regenLimit) {
+      if (regenLimit === 0) {
+        // regenLimit 0 means no regeneration at all — just return the cached copy.
+        return Response.json({ assignment: cachedRows[0].content, cached: true, sources: sourcesFromStoredAssignment(cachedRows[0].content, lesson.title), regenCount: cachedRows[0].regen_count, regenLimit });
+      }
+      return Response.json({ error: "You've used all your regenerations for this assignment.", code: "regen_limit_reached", regenCount: cachedRows[0].regen_count, regenLimit }, { status: 409 });
+    }
+    // Within limit: delete the cached row so a new one is generated below.
+    await db.query(
+      "DELETE FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
+      [user.id, lesson.id]
+    );
   }
+  const prevRegenCount = cachedRows[0]?.regen_count ?? 0;
 
   const { limited, retryAfterMs } = await assignmentLimiter.check(String(user.id));
   if (limited) return rateLimitResponse(retryAfterMs, { json: true });
@@ -180,21 +197,23 @@ export async function POST(req: Request) {
     const structured = await generateAssignment(apiKey, prompt, { userId: user.id, lessonId: lesson.id });
     const text = JSON.stringify(tailoredTo ? { ...structured, tailoredTo } : structured);
 
+    const newRegenCount = prevRegenCount === 0 ? 0 : prevRegenCount + 1;
     await db.query(
-      `INSERT INTO generated_assignments (user_id, lesson_id, content, created_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (user_id, lesson_id) DO NOTHING`,
-      [user.id, lesson.id, text]
+      `INSERT INTO generated_assignments (user_id, lesson_id, content, regen_count, created_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (user_id, lesson_id) DO UPDATE SET content = EXCLUDED.content, regen_count = EXCLUDED.regen_count`,
+      [user.id, lesson.id, text, newRegenCount]
     );
 
     // If simultaneous tabs raced, the first persisted assignment wins so every
     // later visit stays stable for the learner.
-    const { rows: persistedRows } = await db.query<{ content: string }>(
-      "SELECT content FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
+    const { rows: persistedRows } = await db.query<{ content: string; regen_count: number }>(
+      "SELECT content, regen_count FROM generated_assignments WHERE user_id = $1 AND lesson_id = $2",
       [user.id, lesson.id]
     );
     const finalContent = persistedRows[0]?.content ?? text;
-    return Response.json({ assignment: finalContent, cached: false, sources: sourcesFromStoredAssignment(finalContent, lesson.title) });
+    const finalRegenCount = persistedRows[0]?.regen_count ?? newRegenCount;
+    return Response.json({ assignment: finalContent, cached: false, sources: sourcesFromStoredAssignment(finalContent, lesson.title), regenCount: finalRegenCount, regenLimit });
   } catch (err) {
     if (err instanceof SemaphoreFullError) {
       return Response.json(

@@ -147,7 +147,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       id: num(p.id),
       name: p.name ?? null,
       email: p.email,
-      role: isTutor ? "tutor" : "student",
+      role: p.role === "admin" ? "admin" : isTutor ? "tutor" : "student",
       university: p.university ?? null,
       universityStatus: p.university_status ?? null,
       joinedAt: iso(p.created_at),

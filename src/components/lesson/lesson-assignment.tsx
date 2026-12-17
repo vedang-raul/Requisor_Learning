@@ -227,10 +227,12 @@ export function AssignmentBrief({ assignment: a, learnerName, wide = false }: {
 type AssignmentState =
   | { status: "idle" }
   | { status: "loading" }
-  | { status: "ready"; assignment: string; cached: boolean; sources?: AiSource[] }
+  | { status: "ready"; assignment: string; cached: boolean; sources?: AiSource[]; regenCount?: number; regenLimit?: number }
   | { status: "error"; message: string }
   /** The lesson is too thin to generate from; retrying won't help. */
-  | { status: "unavailable"; message: string };
+  | { status: "unavailable"; message: string }
+  /** The student has used all their regenerations. */
+  | { status: "regen_limit"; message: string; regenCount: number; regenLimit: number };
 
 export function LessonAssignment({ lessonId, allowSubmission = false, curated = false, graded = false, totalMarks, dueDate, embedded = false, onMinutes, onSubmissionStatus }: {
   lessonId: string; allowSubmission?: boolean;
@@ -264,11 +266,13 @@ export function LessonAssignment({ lessonId, allowSubmission = false, curated = 
           cached?: boolean;
           sources?: AiSource[];
           error?: string;
+          regenCount?: number;
+          regenLimit?: number;
         };
         if (!response.ok || !data.assignment) {
           throw new Error(data.error || "Couldn't load your saved assignment.");
         }
-        setState({ status: "ready", assignment: data.assignment, cached: Boolean(data.cached), sources: data.sources });
+        setState({ status: "ready", assignment: data.assignment, cached: Boolean(data.cached), sources: data.sources, regenCount: data.regenCount, regenLimit: data.regenLimit });
       } catch (error) {
         if (aborter.signal.aborted) return;
         setState({
@@ -297,15 +301,21 @@ export function LessonAssignment({ lessonId, allowSubmission = false, curated = 
         sources?: AiSource[];
         error?: string;
         code?: string;
+        regenCount?: number;
+        regenLimit?: number;
       };
       if (data.code === INSUFFICIENT_CONTENT_CODE && data.error) {
         setState({ status: "unavailable", message: data.error });
         return;
       }
+      if (data.code === "regen_limit_reached") {
+        setState({ status: "regen_limit", message: data.error ?? "You've used all your regenerations for this assignment.", regenCount: data.regenCount ?? 0, regenLimit: data.regenLimit ?? 0 });
+        return;
+      }
       if (!response.ok || !data.assignment) {
         throw new Error(data.error || "Couldn't prepare an assignment right now.");
       }
-      setState({ status: "ready", assignment: data.assignment, cached: Boolean(data.cached), sources: data.sources });
+      setState({ status: "ready", assignment: data.assignment, cached: Boolean(data.cached), sources: data.sources, regenCount: data.regenCount, regenLimit: data.regenLimit });
     } catch (error) {
       setState({
         status: "error",
@@ -383,6 +393,13 @@ export function LessonAssignment({ lessonId, allowSubmission = false, curated = 
         </div>
       )}
 
+      {state.status === "regen_limit" && (
+        <div role="status" className="mt-4 flex gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+          <p className="text-sm leading-relaxed text-amber-900">{state.message}</p>
+        </div>
+      )}
+
       {state.status === "ready" && (
         <div className="mt-4 space-y-4">
           {structured ? (
@@ -393,9 +410,26 @@ export function LessonAssignment({ lessonId, allowSubmission = false, curated = 
             </div>
           )}
           {state.sources?.length ? <AiSources sources={state.sources} /> : null}
-          <p className="text-xs text-zinc-500">
-            {state.cached ? "Your saved assignment for this lesson." : "Saved for your next visit to this lesson."}
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-zinc-500">
+              {state.cached ? "Your saved assignment for this lesson." : "Saved for your next visit to this lesson."}
+            </p>
+            {(() => {
+              const limit = state.regenLimit ?? 1;
+              const used = state.regenCount ?? 0;
+              const remaining = limit - used;
+              if (limit === 0) return null;
+              return remaining > 0 ? (
+                <Button size="sm" variant="outline" className="shrink-0" onClick={loadAssignment}>
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Regenerate
+                  <span className="ml-1 text-xs text-zinc-400">({remaining} left)</span>
+                </Button>
+              ) : (
+                <p className="text-xs text-zinc-400">No more regenerations available.</p>
+              );
+            })()}
+          </div>
           {allowSubmission && (
             <AssignmentSubmission
               lessonId={lessonId}

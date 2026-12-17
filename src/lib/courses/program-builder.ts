@@ -14,6 +14,7 @@ export const INDUSTRIES = [
   { key: "healthcare", label: "Healthcare" },
   { key: "manufacturing", label: "Manufacturing" },
   { key: "general", label: "General / professional services" },
+  { key: "custom", label: "Other / custom…" },
 ] as const;
 export type Industry = (typeof INDUSTRIES)[number]["key"];
 
@@ -27,6 +28,8 @@ export type Discovery = {
   transcript: string;
   employer: string;
   industry: Industry;
+  /** Free-text industry label used when industry === "custom". */
+  customIndustry?: string;
   level: Level;
   audience: string;
   topic: string;
@@ -104,6 +107,11 @@ const DOMAINS: Record<Industry, { artifacts: string[]; workflows: string[]; syst
     systems: "MES and ERP systems",
   },
   general: {
+    artifacts: ["client briefs", "SOPs and playbooks", "meeting notes and proposals", "performance reports"],
+    workflows: ["research and analysis", "document drafting and review", "reporting", "client communication"],
+    systems: "the organization's core business systems",
+  },
+  custom: {
     artifacts: ["client briefs", "SOPs and playbooks", "meeting notes and proposals", "performance reports"],
     workflows: ["research and analysis", "document drafting and review", "reporting", "client communication"],
     systems: "the organization's core business systems",

@@ -17,6 +17,8 @@ export type AssignmentAi = {
   guardrails: string;
   /** Which learner data the AI may draw on. */
   use: AssignmentDataKey[];
+  /** How many times a student may regenerate their assignment. 0 = fixed, max 3. Absent = 1. */
+  regenLimit?: 0 | 1 | 2 | 3;
 };
 
 export const GUARDRAILS_MIN_CHARS = 15;
@@ -27,10 +29,11 @@ const KEYS = new Set<string>(ASSIGNMENT_DATA.map((d) => d.key));
 export function isValidAssignmentAi(value: unknown): value is AssignmentAi {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
-  if (Object.keys(v).some((key) => key !== "guardrails" && key !== "use")) return false;
+  if (Object.keys(v).some((key) => key !== "guardrails" && key !== "use" && key !== "regenLimit")) return false;
   if (typeof v.guardrails !== "string") return false;
   const length = v.guardrails.trim().length;
   if (length < GUARDRAILS_MIN_CHARS || length > GUARDRAILS_MAX_CHARS) return false;
+  if (v.regenLimit !== undefined && (typeof v.regenLimit !== "number" || ![0, 1, 2, 3].includes(v.regenLimit as number))) return false;
   return Array.isArray(v.use) && v.use.length <= KEYS.size && v.use.every((key) => typeof key === "string" && KEYS.has(key))
     && new Set(v.use).size === v.use.length;
 }
@@ -38,7 +41,9 @@ export function isValidAssignmentAi(value: unknown): value is AssignmentAi {
 /** What is read back from storage: a valid setting, or null. */
 export function readAssignmentAi(value: unknown): AssignmentAi | null {
   if (!isValidAssignmentAi(value)) return null;
-  return { guardrails: value.guardrails.trim(), use: ASSIGNMENT_DATA.map((d) => d.key).filter((key) => value.use.includes(key)) };
+  const result: AssignmentAi = { guardrails: value.guardrails.trim(), use: ASSIGNMENT_DATA.map((d) => d.key).filter((key) => value.use.includes(key)) };
+  if (value.regenLimit !== undefined) result.regenLimit = value.regenLimit;
+  return result;
 }
 
 /** What a learner's browser is told: that the lesson is AI-curated, never the tutor's guardrails. */

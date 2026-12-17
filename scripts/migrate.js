@@ -859,4 +859,9 @@ p.query(`
   CREATE INDEX IF NOT EXISTS course_collaborators_user_idx ON course_collaborators (user_id);
   CREATE INDEX IF NOT EXISTS course_collaborators_token_idx ON course_collaborators (invite_token) WHERE invite_token IS NOT NULL;
 
+  -- Regeneration counter for AI-curated assignments. Tracks how many times a
+  -- learner has regenerated (deleted and re-generated) their assignment for a
+  -- lesson, so the server can enforce the tutor's regenLimit.
+  ALTER TABLE generated_assignments ADD COLUMN IF NOT EXISTS regen_count INT NOT NULL DEFAULT 0;
+
 `).then(()=>{console.log('DB schema up to date');process.exit(0)}).catch(e=>{console.error(e.message);process.exit(1)});

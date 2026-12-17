@@ -4,7 +4,7 @@ import { db } from "@/lib/server/db";
 import { requireAccess } from "@/lib/server/access";
 
 /**
- * The super admin's Activity tab: everyone in one role ("student" or "tutor"),
+ * The super admin's Activity tab: everyone in one role ("student", "tutor" or "admin"),
  * optionally in one university, with what they did over the last N days.
  * Each person's full profile is /api/admin/activity/[id].
  */
@@ -41,7 +41,8 @@ export async function GET(req: Request) {
   if (who instanceof Response) return who;
 
   const url = new URL(req.url);
-  const role = url.searchParams.get("role") === "tutor" ? "tutor" : "employee";
+  const requestedRole = url.searchParams.get("role");
+  const role = requestedRole === "tutor" || requestedRole === "admin" ? requestedRole : "employee";
   const days = PERIODS.has(Number(url.searchParams.get("days"))) ? Number(url.searchParams.get("days")) : 30;
   const uni = url.searchParams.get("university") ?? "all";
   // "all", "none" (no university), or a university id.
@@ -107,5 +108,5 @@ export async function GET(req: Request) {
     gradesGiven: n(r.grades_given),
     aiRequests: n(r.ai_requests),
   }));
-  return Response.json({ role: role === "tutor" ? "tutor" : "student", days, people });
+  return Response.json({ role: role === "employee" ? "student" : role, days, people });
 }
