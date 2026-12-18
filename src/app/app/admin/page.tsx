@@ -14,6 +14,7 @@ import { Course, Lesson } from "@/lib/types";
 import { cn, extractYouTubeId, formatMinutes, youTubeThumb, isPlaceholder } from "@/lib/utils";
 import { parseCanvasCartridge, type CanvasImportSummary } from "@/lib/courses/canvas-import";
 import { lessonFromAdminForm, uploadedVideoNote } from "@/lib/courses/admin-lesson-edit";
+import { courseSlugFromTitle, courseTagFromTitle } from "@/lib/courses/new-course";
 import { adminLessonLine, needsVideo, playsUploadedVideo } from "@/lib/courses/lesson-list-video";
 import { LessonPicture } from "@/components/course/lesson-picture";
 import { Card, CardTitle, CardDescription } from "@/components/ui/card";
@@ -743,20 +744,20 @@ function CourseForm({ onSave, onClose }: { onSave: (c: Course) => void | Promise
             <X className="h-4 w-4 text-zinc-500 hover:text-zinc-900" />
           </motion.button>
         </div>
-        <Input placeholder="Course title (e.g. System Design)" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <Input placeholder="One-line tagline" value={tagline} onChange={(e) => setTagline(e.target.value)} />
+        <Input placeholder="Course title (e.g. System Design)" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} />
+        <Input placeholder="One-line tagline" value={tagline} onChange={(e) => setTagline(e.target.value)} maxLength={400} />
         <CourseIconPicker value={category} onChange={setCategory} />
         <motion.div whileHover={{ scale: title.trim() ? 1.02 : 1 }} whileTap={{ scale: title.trim() ? 0.98 : 1 }}>
           <Button
             disabled={!title.trim() || !category.trim()}
             onClick={() =>
               onSave({
-                slug: title.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`,
+                slug: courseSlugFromTitle(title) || `course-${Date.now()}`,
                 title: title.trim(),
                 tagline: tagline.trim() || "New learning path.",
                 category: category.trim(),
                 level: "Beginner",
-                tags: [title.trim()],
+                tags: [courseTagFromTitle(title)],
                 cover: getCategoryCover(category.trim()),
                 addedAt: new Date().toISOString().slice(0, 10),
                 lessons: [],

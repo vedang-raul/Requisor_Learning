@@ -1,6 +1,7 @@
 "use client";
 import { isLessonLive } from "@/lib/utils";
 import { CourseSaveError } from "@/lib/courses/course-save";
+import { courseSlugAttempt } from "@/lib/courses/new-course";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useSession, signOut } from "next-auth/react";
@@ -505,7 +506,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       // "demo") must not be sent as an edit of it: create it under the next free address.
       const base = course.slug;
       for (let attempt = 1; attempt <= 20; attempt++) {
-        const slug = attempt === 1 ? base : `${base.slice(0, 74)}-${attempt}`;
+        const slug = courseSlugAttempt(base, attempt);
         const candidate: Course = {
           ...course, slug,
           lessons: course.lessons.map((lesson) => ({ ...lesson, id: lesson.id.startsWith(`${base}-`) ? `${slug}-${lesson.id.slice(base.length + 1)}` : lesson.id })),

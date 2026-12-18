@@ -43,6 +43,7 @@ import { MAX_RESOURCE_FILE_BYTES, RESOURCE_FILE_ACCEPT } from "@/lib/courses/res
 import { mergeSavedTutorCourse, openCourseChanged, reconcileTutorCourses, type TutorCourseSummary } from "@/lib/courses/tutor-course-sync";
 import { draftLesson, lessonMinutes, newLessonId } from "@/lib/courses/lesson-draft";
 import { failedSaveOutcome, type LessonSaveOutcome } from "@/lib/courses/course-save";
+import { courseSlugFromTitle, courseTagFromTitle } from "@/lib/courses/new-course";
 import { lessonVideoSave, transcriptToSave, LESSON_VIDEO_WORDS } from "@/lib/courses/lesson-video";
 import { useUploads } from "@/components/layout/uploads-provider";
 import { useLectureVideo } from "@/components/tutor/lecture-video-context";
@@ -840,12 +841,12 @@ function CourseForm({ saving, onCancel, onSave }: { saving: boolean; onCancel: (
     const cleanCategory = category.trim();
     if (!cleanTitle || !cleanCategory) return;
     void onSave({
-      slug: cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `course-${Date.now()}`,
+      slug: courseSlugFromTitle(cleanTitle) || `course-${Date.now()}`,
       title: cleanTitle,
       tagline: tagline.trim() || "New learning path.",
       category: cleanCategory,
       level: "Beginner",
-      tags: [cleanTitle],
+      tags: [courseTagFromTitle(cleanTitle)],
       cover: getCategoryCover(cleanCategory),
       addedAt: new Date().toISOString().slice(0, 10),
       lessons: [],

@@ -343,6 +343,11 @@ existing changes. New dependency: `@aws-sdk/client-translate` 3.1163.0, pinned l
 SDK packages; only caption translation calls it.
 
 ### Fixed
+- **New courses with long titles** (tutors and admins): a course whose title is longer than 50
+  characters can now be created from the New category / course form, and a second course with the
+  same long title gets its own address too. Its web address is cut to 80 characters and its first
+  tag to the title's first 50. The admin form now limits the title to 160 characters and the
+  tagline to 400, like the tutor's. No database change.
 - **Video editor: Cut this part says why it is off** (tutors, only while `MEDIA_PIPELINE` is on,
   and in no production build for now): when the end mark is less than half a second after the
   start mark, or before it, as happens when Mark start and Mark end are pressed without playing
