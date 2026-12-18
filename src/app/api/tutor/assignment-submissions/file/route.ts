@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth/next";
 import { manageReach, type Reach } from "@/lib/server/course-scope";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
+import { contentDisposition } from "@/lib/files/content-disposition";
 
 /** Streams one learner's submitted file to the tutor who owns its course (or an admin). */
 const canManage = (role: unknown) => role === "admin" || role === "tutor";
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
   return new Response(new Uint8Array(submission.content), {
     headers: {
       "Content-Type": submission.mime_type || "application/octet-stream",
-      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${encodeURIComponent(submission.file_name)}"`,
+      "Content-Disposition": contentDisposition(inline ? "inline" : "attachment", submission.file_name),
       "Cache-Control": "private, no-store",
     },
   });

@@ -3,6 +3,7 @@ export const runtime = "nodejs";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth/auth";
 import { db } from "@/lib/server/db";
+import { contentDisposition } from "@/lib/files/content-disposition";
 /** Streams back one of the signed-in learner's own submitted files. */
 export async function GET(req: Request) {
   const session = await getServerSession(authOptions);
@@ -35,7 +36,7 @@ export async function GET(req: Request) {
   return new Response(new Uint8Array(submission.content), {
     headers: {
       "Content-Type": submission.mime_type || "application/octet-stream",
-      "Content-Disposition": `attachment; filename="${encodeURIComponent(submission.file_name)}"`,
+      "Content-Disposition": contentDisposition("attachment", submission.file_name),
       "Cache-Control": "private, no-store",
     },
   });

@@ -343,6 +343,9 @@ existing changes. New dependency: `@aws-sdk/client-translate` 3.1163.0, pinned l
 SDK packages; only caption translation calls it.
 
 ### Fixed
+- **Downloaded submissions keep their file names** (learners and tutors): a downloaded assignment
+  submission keeps its file's real name, spaces and accents included, instead of showing %20 and
+  other codes. No database change.
 - **New courses with long titles** (tutors and admins): a course whose title is longer than 50
   characters can now be created from the New category / course form, and a second course with the
   same long title gets its own address too. Its web address is cut to 80 characters and its first
